@@ -1,0 +1,37 @@
+{
+  "name": "blockchain-mfa-auth",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MFA authentication demo with Google Authenticator compatible TOTP and blockchain-backed audit proofs.",
+  "workspaces": [
+    "apps/*",
+    "contracts"
+  ],
+  "scripts": {
+    "postinstall": "npm run db:generate -w apps/api",
+    "dev": "concurrently \"npm run dev -w apps/api\" \"npm run dev -w apps/web\"",
+    "dev:infra": "node scripts/check-native-infra.mjs",
+    "dev:infra:native": "node scripts/check-native-infra.mjs",
+    "db:setup:native": "powershell -ExecutionPolicy Bypass -File scripts/setup-postgres-native.ps1",
+    "build": "npm run build -w apps/api && npm run build -w apps/web",
+    "test": "npm run test -w apps/api && npm run test -w contracts",
+    "db:generate": "npm run db:generate -w apps/api",
+    "db:migrate": "npm run db:migrate -w apps/api",
+    "db:deploy": "npm run db:deploy -w apps/api",
+    "db:seed": "npm run db:seed -w apps/api",
+    "chain": "npm run node -w contracts",
+    "deploy:local": "npm run deploy:local -w contracts",
+    "test:native": "npm run test:native -w apps/api"
+  },
+  "overrides": {
+    "viem": {
+      "ws": "8.21.0"
+    },
+    "isows": {
+      "ws": "8.21.0"
+    }
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  }
+}

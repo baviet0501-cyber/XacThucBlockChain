@@ -1,0 +1,168 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  owner
+  admin
+  member
+  viewer
+}
+
+enum FactorType {
+  totp
+}
+
+enum FactorStatus {
+  pending
+  active
+  revoked
+}
+
+enum ChallengeStatus {
+  pending
+  verified
+  failed
+  expired
+}
+
+enum AuthEventOutcome {
+  success
+  failure
+}
+
+enum AuditAnchorStatus {
+  queued
+  anchored
+  simulated
+  failed
+}
+
+model User {
+  id             String          @id @default(uuid())
+  email          String          @unique
+  displayName    String
+  roles          UserRole[]      @default([member])
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  lastLoginAt    DateTime?
+  credentials    Credential[]
+  factors        Factor[]
+  recoveryCodes  RecoveryCode[]
+  refreshTokens  RefreshToken[]
+  challenges     MfaChallenge[]
+  authEvents     AuthEvent[]
+}
+
+model Credential {
+  id           String   @id @default(uuid())
+  userId       String
+  type         String
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Factor {
+  id               String       @id @default(uuid())
+  userId           String
+  type             FactorType
+  status           FactorStatus @default(pending)
+  label            String?
+  secretCiphertext String
+  secretIv         String
+  secretTag        String
+  confirmedAt      DateTime?
+  revokedAt        DateTime?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+  user             User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type, status])
+}
+
+model RecoveryCode {
+  id         String    @id @default(uuid())
+  userId     String
+  codeHash   String
+  usedAt     DateTime?
+  createdAt  DateTime  @default(now())
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model RefreshToken {
+  id         String    @id @default(uuid())
+  userId     String
+  tokenHash  String    @unique
+  sessionId  String
+  revokedAt  DateTime?
+  expiresAt  DateTime
+  createdAt  DateTime  @default(now())
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([sessionId])
+}
+
+model MfaChallenge {
+  id             String          @id @default(uuid())
+  userId         String
+  requestId      String          @unique
+  status         ChallengeStatus @default(pending)
+  attempts       Int             @default(0)
+  ipHash         String
+  userAgentHash  String
+  consumedAt     DateTime?
+  expiresAt      DateTime
+  createdAt      DateTime        @default(now())
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+  @@index([expiresAt])
+}
+
+model AuthEvent {
+  id                String           @id @default(uuid())
+  eventType         String
+  actorUserId       String?
+  outcome           AuthEventOutcome
+  reason            String?
+  eventHash         String           @unique
+  userCommitment    String
+  factorCommitment  String
+  requestCommitment String
+  requestId         String
+  ipHash            String
+  userAgentHash     String
+  anchorStatus      AuditAnchorStatus @default(queued)
+  txHash            String?
+  blockNumber       Int?
+  anchorError       String?
+  createdAt         DateTime         @default(now())
+  actor             User?            @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  anchor            AuditAnchor?
+
+  @@index([actorUserId])
+  @@index([createdAt])
+  @@index([anchorStatus])
+}
+
+model AuditAnchor {
+  id          String   @id @default(uuid())
+  authEventId String   @unique
+  mode        String
+  txHash      String
+  blockNumber Int?
+  createdAt   DateTime @default(now())
+  authEvent   AuthEvent @relation(fields: [authEventId], references: [id], onDelete: Cascade)
+}

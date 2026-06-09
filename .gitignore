@@ -1,0 +1,35 @@
+node_modules/
+dist/
+build/
+.vite/
+coverage/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+!.env*.example
+apps/*/.env
+apps/*/.env.*
+!apps/*/.env.example
+
+# Local runtime/index data
+.logs/
+.codegraph/
+.native-postgres/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Local/demo databases and generated JSON stores
+apps/api/data/*.json
+apps/api/prisma/dev.db
+apps/api/prisma/dev.db-journal
+
+# Generated contract outputs
+contracts/artifacts/
+contracts/cache/
+contracts/typechain-types/
+contracts/ignition/deployments/
