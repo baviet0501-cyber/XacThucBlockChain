@@ -1,7 +1,7 @@
 import { useEffect, useCallback, useState } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { Shell, Sidebar, Topbar } from "./components/layout";
-import { EnrollPage, LoginPage, ZkPassPage, SecurityPage, AuditsPage } from "./pages";
+import { EnrollPage, LoginPage, ZkPassPage, SecurityPage, AuditsPage, OnboardingPage } from "./pages";
 import { useSession, useHealth, useAudits, useToast } from "./hooks";
 import { apiRequest, getDefaultApiBase } from "./api";
 import type { OverviewResponse, SessionState } from "./types";
@@ -51,7 +51,8 @@ function App() {
         onDismissToast={dismiss}
       >
         <Routes>
-          <Route path="/" element={<Navigate to="/enroll" replace />} />
+          <Route path="/" element={localStorage.getItem("blockchain-mfa-onboarded") ? <Navigate to="/enroll" replace /> : <Navigate to="/welcome" replace />} />
+          <Route path="/welcome" element={<OnboardingPage />} />
           <Route path="/enroll" element={<EnrollPage apiBase={apiBase} onSuccess={() => { refreshAudits(); addToast("success", "MFA đã kích hoạt"); }} />} />
           <Route path="/login" element={<LoginPage apiBase={apiBase} session={session} onLogin={(s) => { save(s); addToast("success", "Đăng nhập thành công"); refreshAudits(); }} />} />
           <Route path="/zkpass" element={<ZkPassPage apiBase={apiBase} session={session} onLogin={handleZkPassLogin} />} />
