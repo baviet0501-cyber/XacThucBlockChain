@@ -1,0 +1,31 @@
+@import "tailwindcss";
+
+@theme {
+  --color-primary: #2077c7;
+  --color-primary-light: #3b8fd9;
+  --color-success: #188a5f;
+  --color-success-light: #e8f7ee;
+  --color-warning: #a15c00;
+  --color-warning-light: #fff4de;
+  --color-danger: #b32323;
+  --color-danger-light: #ffecec;
+  --color-sidebar: #152033;
+  --color-sidebar-hover: #24344f;
+  --color-accent: #18a999;
+  --color-surface: #ffffff;
+  --color-background: #eef2f6;
+  --color-text: #16212f;
+  --color-text-muted: #607086;
+  --color-border: #d7e0eb;
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  font-family: var(--font-sans);
+  background: var(--color-background);
+  color: var(--color-text);
+}
