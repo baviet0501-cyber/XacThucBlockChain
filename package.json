@@ -19,7 +19,8 @@
     "db:seed": "npm run db:seed -w apps/api",
     "test": "npm run test -w apps/api",
     "test:contracts": "npm run test -w apps/contracts",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "postinstall": "node scripts/patch-zksync-solc.cjs"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",

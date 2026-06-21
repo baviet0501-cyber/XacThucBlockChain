@@ -27,9 +27,12 @@ apps/api/prisma/dev.db-journal
 
 # Hardhat
 apps/contracts/artifacts/
+apps/contracts/artifacts-zk/
 apps/contracts/cache/
+apps/contracts/cache-zk/
 apps/contracts/typechain-types/
 apps/contracts/ignition/deployments/
+apps/contracts/deployments-zk/
 
 # ZK circuits
 zkp/**/*.ptau

@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Fingerprint,
   Key,
@@ -15,17 +16,42 @@ import { CodeBlock } from "../components/ui/CodeBlock";
 import { toast } from "../components/ui/Toast";
 import { factorApi } from "../api";
 import { useI18n } from "../hooks/useI18n";
+import { useSession } from "../hooks/useSession";
 
 export function EnrollZkpassPage() {
   const { t } = useI18n();
-  const [uid, setUid] = useState("");
+  const navigate = useNavigate();
+  const { user } = useSession();
+  // UID is fixed to the account email — it acts as the PBKDF2 salt.
+  const uid = user?.email ?? "";
+  const [step, setStep] = useState<"loading" | "blocked" | "enroll" | "done">("loading");
   const [passphrase, setPassphrase] = useState("");
   const [showPass, setShowPass] = useState(false);
   const [commitment, setCommitment] = useState("");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<{ factorId: string } | null>(null);
 
-  const canDerive = uid.trim().length >= 3 && passphrase.length >= 8;
+  // Check whether an active ZKPass factor already exists — block enrollment if so.
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const data = await factorApi.list();
+        if (!active) return;
+        const hasActive = data.factors.some(
+          (f) => f.type === "zk_passwordless" && f.status === "active"
+        );
+        setStep(hasActive ? "blocked" : "enroll");
+      } catch {
+        if (active) setStep("enroll");
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const canDerive = uid.length >= 3 && passphrase.length >= 8;
 
   const deriveAndShowCommitment = async () => {
     if (!canDerive) {
@@ -35,11 +61,10 @@ export function EnrollZkpassPage() {
     setLoading(true);
     try {
       const { deriveKey, computeCommitment } = await import("../zkp");
+      // Key is re-derived from (email, passphrase) — never stored anywhere.
       const privateKey = await deriveKey(uid, passphrase);
       const c = await computeCommitment(privateKey, uid);
       setCommitment(c);
-      // Keep the private key client-side only — never send it to the server.
-      localStorage.setItem("zkpass:keys", JSON.stringify({ privateKey, uid }));
       toast(t("zkpass.keysGenerated"), "success");
     } catch {
       toast(t("zkpass.genFirst"), "error");
@@ -62,10 +87,11 @@ export function EnrollZkpassPage() {
         circuitVersion: "v1.0.0",
       });
       setResult({ factorId: data.factorId });
+      setStep("done");
       toast(t("zkpass.enrolled"), "success");
     } catch (err: any) {
       if (err.code === "FACTOR_008") {
-        toast(t("enroll.totp.alreadyActive"), "error");
+        setStep("blocked");
       } else {
         toast(err.error || t("zkpass.enrollFailed"), "error");
       }
@@ -81,7 +107,40 @@ export function EnrollZkpassPage() {
     { num: 4, icon: Zap, title: t("zkpass.step4.title"), desc: t("zkpass.step4.desc") },
   ];
 
-  if (result) {
+  if (step === "loading") {
+    return (
+      <div className="mx-auto max-w-2xl animate-fade-in">
+        <Card padding="lg">
+          <p className="text-center text-sm text-text-muted">{t("common.loading")}</p>
+        </Card>
+      </div>
+    );
+  }
+
+  if (step === "blocked") {
+    return (
+      <div className="mx-auto max-w-2xl animate-fade-in">
+        <Card padding="lg">
+          <div className="text-center">
+            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-green-50 text-accent-green-600 dark:bg-accent-green-500/10 dark:text-accent-green-400">
+              <CheckCircle2 className="h-6 w-6" />
+            </div>
+            <h3 className="text-subtitle text-text">{t("enroll.zkpass.alreadyActive")}</h3>
+            <p className="mt-1 text-sm text-text-muted">
+              {t("enroll.zkpass.alreadyActiveDesc")}
+            </p>
+            <div className="mt-6">
+              <Button onClick={() => navigate("/security")}>
+                {t("enroll.totp.goToSecurity")}
+              </Button>
+            </div>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
+  if (step === "done" || result) {
     return (
       <div className="mx-auto max-w-lg animate-fade-in">
         <Card padding="lg">
@@ -102,7 +161,7 @@ export function EnrollZkpassPage() {
             </p>
           </div>
 
-          <CodeBlock value={result.factorId} label={t("zkpass.factorId")} />
+          {result && <CodeBlock value={result.factorId} label={t("zkpass.factorId")} />}
         </Card>
       </div>
     );
@@ -143,11 +202,10 @@ export function EnrollZkpassPage() {
         <form onSubmit={handleSubmit} className="space-y-4">
           <Input
             label={t("zkpass.uid")}
-            placeholder="yourname@domain"
             value={uid}
-            onChange={(e) => setUid(e.target.value)}
-            required
+            disabled
             hint={t("zkpass.uidHint")}
+            onChange={() => {}}
           />
 
           <Input

@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from "express";
 import { z } from "zod";
 import { prisma } from "../db/prisma.js";
 import { authGuard } from "../middleware/auth.js";
+import { chainClient } from "./chain/client.js";
 import {
   createTotpSecret,
   encryptSecret,
@@ -17,6 +18,11 @@ import {
   FactorType,
   FactorStatus,
 } from "@blockchain-mfa/shared";
+
+/** Fire-and-forget: log warning on failure, never reject. */
+function warnOnChain(label: string, err: unknown) {
+  console.warn(`[chain] ${label} failed (off-chain state unaffected):`, err instanceof Error ? err.message : err);
+}
 
 const wrap =
   (fn: (req: Request, res: Response, next: NextFunction) => Promise<void>) =>
@@ -259,6 +265,10 @@ export function registerFactorRoutes(router: Router): Router {
             verifierContract: verifierAddress,
           },
         });
+        // Anchor commitment on-chain (best-effort; DB write is authoritative).
+        chainClient.commitmentRegistry
+          .register({ commitment, uidHash: uid })
+          .catch((err) => warnOnChain("commitmentRegistry.register", err));
         res.status(201).json({ factorId: existing.id, status: "active" });
         return;
       }
@@ -276,6 +286,11 @@ export function registerFactorRoutes(router: Router): Router {
           verifierContract: verifierAddress,
         },
       });
+
+      // Anchor commitment on-chain (best-effort; DB write is authoritative).
+      chainClient.commitmentRegistry
+        .register({ commitment, uidHash: uid })
+        .catch((err) => warnOnChain("commitmentRegistry.register", err));
 
       res.status(201).json({
         factorId: factor.id,
@@ -332,6 +347,10 @@ export function registerFactorRoutes(router: Router): Router {
             storageUri: treeStorageUri,
           },
         });
+        // Anchor Merkle root on-chain (best-effort; DB is authoritative).
+        chainClient.merkleRootRegistry
+          .setRoot({ root: merkleRoot })
+          .catch((err) => warnOnChain("merkleRootRegistry.setRoot", err));
         res.status(201).json({
           factorId: existing.id,
           status: "pending",
@@ -366,6 +385,11 @@ export function registerFactorRoutes(router: Router): Router {
           storageUri: treeStorageUri,
         },
       });
+
+      // Anchor Merkle root on-chain (best-effort; DB is authoritative).
+      chainClient.merkleRootRegistry
+        .setRoot({ root: merkleRoot })
+        .catch((err) => warnOnChain("merkleRootRegistry.setRoot", err));
 
       res.status(201).json({
         factorId: factor.id,
@@ -443,6 +467,17 @@ export function registerFactorRoutes(router: Router): Router {
           revokedAt: new Date(),
         },
       });
+
+      // Revoke on-chain (best-effort; DB status is authoritative).
+      if (factor.type === FactorType.ZkPasswordless && factor.commitment) {
+        chainClient.commitmentRegistry
+          .revoke(factor.commitment)
+          .catch((err) => warnOnChain("commitmentRegistry.revoke", err));
+      } else if (factor.type === FactorType.ZkTotp && factor.merkleRoot) {
+        chainClient.merkleRootRegistry
+          .revokeRoot(factor.merkleRoot)
+          .catch((err) => warnOnChain("merkleRootRegistry.revokeRoot", err));
+      }
 
       res.json({ message: "factor_revoked" });
     })

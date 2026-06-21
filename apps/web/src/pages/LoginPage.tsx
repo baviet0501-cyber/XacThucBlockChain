@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Fingerprint,
 } from "lucide-react";
 import { Card } from "../components/ui/Card";
 import { Input } from "../components/ui/Input";
@@ -88,6 +89,8 @@ export function LoginPage({ onLogin }: LoginPageProps) {
   const [challengeId, setChallengeId] = useState<string | null>(null);
   const [factors, setFactors] = useState<FactorInfo[]>([]);
   const [mfaToken, setMfaToken] = useState("");
+  const [zkpassInput, setZkpassInput] = useState("");
+  const [showZkpass, setShowZkpass] = useState(false);
   const [selectedFactor, setSelectedFactor] = useState<string>("");
   const [mfaLoading, setMfaLoading] = useState(false);
   const [selectedFactorType, setSelectedFactorType] = useState<string>("");
@@ -139,19 +142,20 @@ export function LoginPage({ onLogin }: LoginPageProps) {
           }
         }
       } else if (selectedFactorType === "zk_passwordless") {
-        const keysRaw = localStorage.getItem("zkpass:keys");
-        if (!keysRaw) {
+        // UID is fixed to the account email; derive the key from the passphrase.
+        const { deriveKey } = await import("../zkp");
+        if (zkpassInput.length < 8) {
           toast(t("login.verifyFailed"), "error");
           setMfaLoading(false);
           return;
         }
-        const { privateKey, uid } = JSON.parse(keysRaw);
+        const privateKey = await deriveKey(email, zkpassInput);
         const { generateZKPassProof } = await import("../zkp");
         // The challenge nonce is minted server-side; fetch it before proving.
         const challengeRes = await fetch(`/v1/zkpass/challenge`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ uid, challengeId }),
+          body: JSON.stringify({ uid: email, challengeId }),
         });
         if (!challengeRes.ok) {
           toast(t("login.verifyFailed"), "error");
@@ -159,7 +163,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
           return;
         }
         const { nonce } = await challengeRes.json();
-        proofData = await generateZKPassProof(uid, nonce, privateKey);
+        proofData = await generateZKPassProof(email, nonce, privateKey);
         // token is unused for zk_passwordless but the schema requires the field.
         token = "zkpass";
       }
@@ -191,6 +195,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
             onClick={() => {
               setChallengeId(null);
               setMfaToken("");
+              setZkpassInput("");
             }}
             className="mb-6 flex items-center gap-1.5 text-sm font-medium text-text-subtle transition-colors hover:text-text"
           >
@@ -203,7 +208,9 @@ export function LoginPage({ onLogin }: LoginPageProps) {
             </div>
             <h2 className="text-subtitle text-text">{t("login.twoFactor")}</h2>
             <p className="mt-1 text-sm text-text-muted">
-              {t("login.enterCode")}
+              {selectedFactorType === "zk_passwordless"
+                ? t("login.zkpassEnter")
+                : t("login.enterCode")}
             </p>
           </div>
 
@@ -233,9 +240,37 @@ export function LoginPage({ onLogin }: LoginPageProps) {
 
             <div>
               <label className="mb-2 block text-caption font-medium text-text">
-                {t("login.verifyCode")}
+                {selectedFactorType === "zk_passwordless"
+                  ? t("login.zkpassEnter")
+                  : t("login.verifyCode")}
               </label>
-              <OtpInput value={mfaToken} onChange={setMfaToken} />
+              {selectedFactorType === "zk_passwordless" ? (
+                <Input
+                  type={showZkpass ? "text" : "password"}
+                  icon={Fingerprint}
+                  placeholder={t("login.zkpassPlaceholder")}
+                  value={zkpassInput}
+                  onChange={(e) => setZkpassInput(e.target.value)}
+                  required
+                  autoFocus
+                  trailingIcon={
+                    <button
+                      type="button"
+                      onClick={() => setShowZkpass((s) => !s)}
+                      className="rounded p-1 text-text-subtle hover:text-text"
+                      tabIndex={-1}
+                    >
+                      {showZkpass ? (
+                        <EyeOff className="h-4 w-4" />
+                      ) : (
+                        <Eye className="h-4 w-4" />
+                      )}
+                    </button>
+                  }
+                />
+              ) : (
+                <OtpInput value={mfaToken} onChange={setMfaToken} />
+              )}
             </div>
 
             <Button
@@ -249,8 +284,14 @@ export function LoginPage({ onLogin }: LoginPageProps) {
           </form>
 
           <p className="mt-5 flex items-center justify-center gap-1.5 text-center text-micro text-text-subtle">
-            <KeyRound className="h-3.5 w-3.5" />
-            {t("login.openAuthApp")}
+            {selectedFactorType === "zk_passwordless" ? (
+              <Fingerprint className="h-3.5 w-3.5" />
+            ) : (
+              <KeyRound className="h-3.5 w-3.5" />
+            )}
+            {selectedFactorType === "zk_passwordless"
+              ? t("login.zkpassHint")
+              : t("login.openAuthApp")}
           </p>
         </Card>
       </AuthShell>

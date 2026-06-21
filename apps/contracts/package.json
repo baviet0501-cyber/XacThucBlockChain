@@ -7,11 +7,25 @@
     "build": "npx hardhat compile",
     "test": "npx hardhat test",
     "deploy:local": "npx hardhat run scripts/deploy.ts --network localhost",
-    "deploy:sepolia": "npx hardhat run scripts/deploy.ts --network sepolia"
+    "deploy:zksync": "hardhat deploy-zksync --network zkSyncTestnet"
+  },
+  "dependencies": {
+    "zksync-ethers": "^6.21.2"
   },
   "devDependencies": {
-    "@nomicfoundation/hardhat-toolbox": "^5.0.0",
+    "@matterlabs/hardhat-zksync": "^1.0.0",
+    "@matterlabs/hardhat-zksync-deploy": "^1.0.0",
+    "@matterlabs/hardhat-zksync-ethers": "^1.0.0",
+    "@matterlabs/hardhat-zksync-solc": "^1.0.0",
+    "@matterlabs/hardhat-zksync-verify": "^1.0.0",
+    "@nomicfoundation/hardhat-ethers": "^3.0.0",
+    "@types/chai": "^4.3.0",
+    "@types/mocha": "^10.0.0",
+    "chai": "^4.4.0",
+    "dotenv": "^16.4.5",
+    "ethers": "^6.13.0",
     "hardhat": "^2.22.0",
+    "ts-node": "^10.9.0",
     "typescript": "^5.9.3"
   }
 }
