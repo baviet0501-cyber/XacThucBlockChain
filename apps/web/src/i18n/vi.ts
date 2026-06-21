@@ -208,6 +208,9 @@ export const vi: Dict = {
   "enroll.totp.recoveryCodes": "Mã khôi phục",
   "enroll.totp.enrollFailed": "Đăng ký thất bại",
   "enroll.totp.confirmFailed": "Xác nhận thất bại",
+  "enroll.totp.alreadyActive": "TOTP đã được kích hoạt",
+  "enroll.totp.alreadyActiveDesc": "Mỗi tài khoản chỉ có một mã xác thực đang hoạt động. Hãy thu hồi factor hiện tại để tạo mã mới.",
+  "enroll.totp.goToSecurity": "Đi tới Bảo mật",
   "enroll.zkpass.title": "ZKPass không mật khẩu",
   "enroll.zkpass.desc": "Xác thực không cần mật khẩu bằng zero-knowledge proofs",
   "enroll.zkpass.uid": "UID (Định danh người dùng)",
@@ -234,6 +237,11 @@ export const vi: Dict = {
   "enroll.zkauth.enterTotp": "Hãy nhập mã TOTP trước",
   "enroll.zkauth.activated": "Đã kích hoạt zkAuth!",
   "enroll.zkauth.activatedDesc": "Merkle root của bạn đã được xác thực. ZK-TOTP đang hoạt động.",
+  "enroll.zkauth.confirmCode": "Nhập mã 6 chữ số từ ứng dụng xác thực để kích hoạt zkAuth",
+  "enroll.zkauth.scanUri": "Thêm vào ứng dụng xác thực",
+  "enroll.zkauth.scanUriDesc": "Sao chép URI này vào ứng dụng xác thực, hoặc quét QR tạo từ nó.",
+  "enroll.zkauth.recoveryCodes": "Mã khôi phục",
+  "enroll.zkauth.confirmFailed": "Kích hoạt thất bại",
 
   // ── ZKPass page ────────────────────────────────────
   "zkpass.title": "Xác thực ZKPass không mật khẩu",
@@ -262,6 +270,10 @@ export const vi: Dict = {
   "zkpass.saveRecovery": "Lưu cụm từ khôi phục của bạn",
   "zkpass.recoveryNote": "Cụm từ này có thể khôi phục UID của bạn. Giữ bí mật và an toàn.",
   "zkpass.factorId": "ID yếu tố",
+  "zkpass.passphrase": "Cụm từ bí mật",
+  "zkpass.passphrasePlaceholder": "Một bí mật chỉ bạn biết",
+  "zkpass.passphraseHint": "Dùng để sinh private key. Không bao giờ gửi lên server. Hãy lưu lại — nếu mất phải thu hồi và đăng ký lại.",
+  "zkpass.saveKeysWarning": "Private key chỉ lưu trong trình duyệt này. Nếu xoá bộ nhớ trình duyệt, hãy thu hồi factor và đăng ký lại.",
 
   // ── Onboarding page ────────────────────────────────
   "onboarding.title": "Bắt đầu",

@@ -205,6 +205,9 @@ export const en = {
   "enroll.totp.recoveryCodes": "Recovery codes",
   "enroll.totp.enrollFailed": "Enrollment failed",
   "enroll.totp.confirmFailed": "Confirmation failed",
+  "enroll.totp.alreadyActive": "TOTP is already active",
+  "enroll.totp.alreadyActiveDesc": "Each account can have only one active authenticator code. Revoke the existing factor to generate a new one.",
+  "enroll.totp.goToSecurity": "Go to Security",
   "enroll.zkpass.title": "ZKPass passwordless",
   "enroll.zkpass.desc": "Authenticate without a password using zero-knowledge proofs",
   "enroll.zkpass.uid": "UID (User Identifier)",
@@ -231,6 +234,11 @@ export const en = {
   "enroll.zkauth.enterTotp": "Enter TOTP code first",
   "enroll.zkauth.activated": "zkAuth activated!",
   "enroll.zkauth.activatedDesc": "Your Merkle root is verified. Zero-trust TOTP is active.",
+  "enroll.zkauth.confirmCode": "Enter the 6-digit code from your authenticator app to activate zkAuth",
+  "enroll.zkauth.scanUri": "Add to authenticator",
+  "enroll.zkauth.scanUriDesc": "Copy this URI into your authenticator app, or scan a QR generated from it.",
+  "enroll.zkauth.recoveryCodes": "Recovery codes",
+  "enroll.zkauth.confirmFailed": "Activation failed",
 
   // ── ZKPass page ────────────────────────────────────
   "zkpass.title": "ZKPass passwordless auth",
@@ -259,6 +267,10 @@ export const en = {
   "zkpass.saveRecovery": "Save your recovery phrase",
   "zkpass.recoveryNote": "This phrase can recover your UID. Keep it secret and secure.",
   "zkpass.factorId": "Factor ID",
+  "zkpass.passphrase": "Secret passphrase",
+  "zkpass.passphrasePlaceholder": "A secret only you know",
+  "zkpass.passphraseHint": "Used to derive your private key. Never shared with the server. Save it — if lost, you must revoke and re-enroll.",
+  "zkpass.saveKeysWarning": "Your private key is stored only in this browser. If you clear browser storage, revoke this factor and re-enroll.",
 
   // ── Onboarding page ────────────────────────────────
   "onboarding.title": "Getting started",
