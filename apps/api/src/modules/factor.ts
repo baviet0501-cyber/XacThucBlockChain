@@ -61,7 +61,10 @@ export function registerFactorRoutes(router: Router): Router {
     authGuard,
     wrap(async (req, res) => {
       const factors = await prisma.factor.findMany({
-        where: { userId: req.user!.userId },
+        where: {
+          userId: req.user!.userId,
+          status: { in: [FactorStatus.Active, FactorStatus.Pending] },
+        },
         orderBy: { createdAt: "desc" },
       });
 
@@ -89,6 +92,17 @@ export function registerFactorRoutes(router: Router): Router {
         where: { id: req.user!.userId },
       });
       if (!user) throw new AppError("AUTH_001", 404, "User not found");
+
+      // Revoke any existing factor of the same type for this user (one factor per type).
+      const existing = await prisma.factor.findFirst({
+        where: { userId: user.id, type: FactorType.Totp },
+      });
+      if (existing) {
+        await prisma.factor.update({
+          where: { id: existing.id },
+          data: { status: FactorStatus.Revoked, revokedAt: new Date() },
+        });
+      }
 
       const totpSecret = createTotpSecret();
       const encrypted = encryptSecret(totpSecret, config.appEncryptionKey);
@@ -184,11 +198,22 @@ export function registerFactorRoutes(router: Router): Router {
       const { uid, commitment, publicKey, circuitVersion, verifierAddress } =
         zkpassEnrollSchema.parse(req.body);
 
-      // Check UID uniqueness
-      const existing = await prisma.factor.findFirst({
+      // Check UID uniqueness (global — a given commitment may only be enrolled once)
+      const conflict = await prisma.factor.findFirst({
         where: { commitment, type: FactorType.ZkPasswordless },
       });
-      if (existing) throw new AppError("ZK_004", 409, "UID already registered");
+      if (conflict) throw new AppError("ZK_004", 409, "UID already registered");
+
+      // Revoke any existing factor of the same type for this user (one factor per type).
+      const existing = await prisma.factor.findFirst({
+        where: { userId: req.user!.userId, type: FactorType.ZkPasswordless },
+      });
+      if (existing) {
+        await prisma.factor.update({
+          where: { id: existing.id },
+          data: { status: FactorStatus.Revoked, revokedAt: new Date() },
+        });
+      }
 
       const factor = await prisma.factor.create({
         data: {
@@ -222,6 +247,17 @@ export function registerFactorRoutes(router: Router): Router {
     wrap(async (req, res) => {
       const { merkleRoot, treeStorageUri, circuitVersion, verifierAddress, chainId } =
         zkauthEnrollSchema.parse(req.body);
+
+      // Revoke any existing factor of the same type for this user (one factor per type).
+      const existing = await prisma.factor.findFirst({
+        where: { userId: req.user!.userId, type: FactorType.ZkTotp },
+      });
+      if (existing) {
+        await prisma.factor.update({
+          where: { id: existing.id },
+          data: { status: FactorStatus.Revoked, revokedAt: new Date() },
+        });
+      }
 
       const factor = await prisma.factor.create({
         data: {

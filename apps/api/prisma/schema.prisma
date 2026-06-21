@@ -107,6 +107,7 @@ model Factor {
   user             User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, type, status])
+  @@unique([userId, type])
 }
 
 model RecoveryCode {

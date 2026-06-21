@@ -23,6 +23,9 @@ export const vi: Dict = {
   "nav.security": "Bảo mật",
   "nav.audit": "Nhật ký kiểm tra",
   "nav.enroll": "Đăng ký MFA",
+  "nav.enrollTotp": "TOTP",
+  "nav.enrollZkpass": "ZKPass",
+  "nav.enrollZkauth": "zkAuth",
   "nav.zkpass": "ZKPass",
   "nav.onboarding": "Bắt đầu",
   "nav.signIn": "Đăng nhập",
@@ -30,7 +33,7 @@ export const vi: Dict = {
   // Sidebar groups
   "sidebar.main": "Chính",
   "sidebar.authentication": "Xác thực",
-  "sidebar.account": "Tài khoản",
+  "sidebar.enrollFactors": "Đăng ký factor",
   "sidebar.systemsOperational": "Hệ thống ổn định",
   "sidebar.degraded": "Hệ thống yếu",
   "sidebar.takeTour": "Xem hướng dẫn",

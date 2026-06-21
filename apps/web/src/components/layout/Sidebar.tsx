@@ -6,12 +6,10 @@ import {
   ScrollText,
   Fingerprint,
   KeyRound,
-  UserPlus,
-  LogIn,
-  Rocket,
   ChevronLeft,
   X,
-  Activity,
+  Smartphone,
+  Rocket,
 } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { useHealth } from "../../hooks/useHealth";
@@ -28,8 +26,6 @@ interface NavItem {
 interface NavGroup {
   /** Locale dictionary key for the group heading. */
   labelKey: LocaleKey;
-  /** Marker used by the show/hide logic for the Account group. */
-  id: string;
   items: NavItem[];
 }
 
@@ -39,27 +35,22 @@ const mainNav: NavItem[] = [
   { to: "/audit", labelKey: "nav.audit", icon: ScrollText },
 ];
 
-const authNav: NavItem[] = [
-  { to: "/enroll", labelKey: "nav.enroll", icon: KeyRound },
-  { to: "/zkpass", labelKey: "nav.zkpass", icon: Fingerprint },
+// Each factor type gets its own enroll route under /enroll/* so users can
+// bookmark or deep-link a specific enrollment flow.
+const enrollNav: NavItem[] = [
+  { to: "/enroll/totp", labelKey: "nav.enrollTotp", icon: Smartphone },
+  { to: "/enroll/zkpass", labelKey: "nav.enrollZkpass", icon: Fingerprint },
+  { to: "/enroll/zkauth", labelKey: "nav.enrollZkauth", icon: KeyRound },
 ];
 
-const accountNav: NavItem[] = [
-  { to: "/login", labelKey: "common.signIn", icon: LogIn },
-  { to: "/register", labelKey: "common.createAccount", icon: UserPlus },
-  { to: "/onboarding", labelKey: "nav.onboarding", icon: Rocket },
-];
-
-const groups: { auth: boolean; group: NavGroup }[] = [
-  { auth: true, group: { id: "main", labelKey: "sidebar.main", items: mainNav } },
-  { auth: true, group: { id: "authentication", labelKey: "sidebar.authentication", items: authNav } },
-  { auth: false, group: { id: "account", labelKey: "sidebar.account", items: accountNav } },
+const groups: NavGroup[] = [
+  { labelKey: "sidebar.main", items: mainNav },
+  { labelKey: "sidebar.enrollFactors", items: enrollNav },
 ];
 
 export interface SidebarProps {
   collapsed: boolean;
   mobileOpen: boolean;
-  isAuthenticated: boolean;
   onToggleCollapse: () => void;
   onCloseMobile: () => void;
 }
@@ -97,10 +88,13 @@ function NavButton({
   const { t } = useI18n();
   const Icon = item.icon;
   const label = t(item.labelKey);
+  // Exact-match the home route; everything else (including /enroll/*)
+  // uses prefix matching so the active link tracks nested routes.
+  const isHome = item.to === "/";
   return (
     <NavLink
       to={item.to}
-      end={item.to === "/"}
+      end={isHome}
       onClick={onCloseMobile}
       title={collapsed ? label : undefined}
       className={({ isActive }) =>
@@ -169,12 +163,11 @@ function SystemStatus({ collapsed }: { collapsed: boolean }) {
 export function Sidebar({
   collapsed,
   mobileOpen,
-  isAuthenticated,
   onToggleCollapse,
   onCloseMobile,
 }: SidebarProps) {
-  const navigate = useNavigate();
   const { t } = useI18n();
+  const navigate = useNavigate();
 
   return (
     <>
@@ -188,13 +181,18 @@ export function Sidebar({
 
       <aside
         className={cn(
-          "fixed inset-y-0 left-0 z-50 flex flex-col border-r border-border-default bg-sidebar-bg transition-[width,transform] duration-300 ease-in-out lg:static lg:translate-x-0",
+          // The sidebar lives inside Shell's h-screen flex column: it occupies
+          // the full viewport height and stays put while <main> scrolls
+          // independently.
+          "flex h-full shrink-0 flex-col border-r border-border-default bg-sidebar-bg transition-[width,transform] duration-300 ease-in-out lg:static lg:translate-x-0",
           collapsed ? "w-[72px]" : "w-[260px]",
+          // Mobile: slide over content as an overlay drawer.
+          "fixed inset-y-0 left-0 z-50 lg:static",
           mobileOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0",
         )}
       >
         {/* Header */}
-        <div className="flex h-14 items-center justify-between border-b border-border-default px-4">
+        <div className="flex h-14 shrink-0 items-center justify-between border-b border-border-default px-4">
           <Logo collapsed={collapsed} />
           <button
             onClick={onCloseMobile}
@@ -207,15 +205,9 @@ export function Sidebar({
 
         {/* Nav */}
         <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-4">
-          {groups.map(({ auth, group }) => {
-            // Hide the Account group when its visibility (auth) matches
-            // the current auth state — i.e. hide login/register links once
-            // logged in, and hide them for guests too (they have the
-            // full-screen auth pages instead).
-            if (auth === isAuthenticated && group.id === "account")
-              return null;
+          {groups.map((group) => {
             return (
-              <div key={group.id}>
+              <div key={group.labelKey}>
                 {!collapsed && (
                   <p className="mb-2 px-3 text-micro font-semibold uppercase tracking-widest text-text-subtle">
                     {t(group.labelKey)}
@@ -239,15 +231,20 @@ export function Sidebar({
         {/* Footer */}
         <div className="space-y-2 border-t border-border-default p-3">
           <SystemStatus collapsed={collapsed} />
-          {!collapsed && (
-            <button
-              onClick={() => navigate("/onboarding")}
-              className="flex w-full items-center gap-2 rounded-lg border border-dashed border-border-strong px-3 py-2 text-xs font-medium text-text-muted transition-colors hover:border-primary-400 hover:text-primary-600"
-            >
-              <Activity className="h-3.5 w-3.5" />
-              {t("sidebar.takeTour")}
-            </button>
-          )}
+          <button
+            onClick={() => {
+              navigate("/onboarding");
+              onCloseMobile();
+            }}
+            title={collapsed ? t("sidebar.takeTour") : undefined}
+            className={cn(
+              "flex w-full items-center gap-2 rounded-lg border border-border-default bg-surface-card-hover px-3 py-2 text-sm font-medium text-text-muted transition-colors hover:bg-surface-card-active hover:text-text",
+              collapsed && "justify-center",
+            )}
+          >
+            <Rocket className="h-4 w-4 shrink-0 text-primary-500" />
+            {!collapsed && <span className="truncate">{t("sidebar.takeTour")}</span>}
+          </button>
           <button
             onClick={onToggleCollapse}
             className="hidden w-full items-center justify-center rounded-lg p-1.5 text-text-subtle transition-colors hover:bg-surface-card-hover hover:text-text lg:flex"

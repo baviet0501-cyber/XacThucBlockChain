@@ -1,11 +1,11 @@
 import React, { useState } from "react";
 import {
   Fingerprint,
-  CheckCircle2,
   Key,
-  ShieldCheck,
   Lock,
   Zap,
+  CheckCircle2,
+  ShieldCheck,
 } from "lucide-react";
 import { Card } from "../components/ui/Card";
 import { Input } from "../components/ui/Input";
@@ -18,7 +18,7 @@ import { factorApi } from "../api";
 import { deriveKey } from "../zkp";
 import { useI18n } from "../hooks/useI18n";
 
-export function ZKPassPage() {
+export function EnrollZkpassPage() {
   const { t } = useI18n();
   const [uid, setUid] = useState("");
   const [commitment, setCommitment] = useState("");
