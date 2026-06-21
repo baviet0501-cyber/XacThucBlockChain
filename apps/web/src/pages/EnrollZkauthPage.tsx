@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   ShieldCheck,
@@ -15,13 +15,33 @@ import { useI18n } from "../hooks/useI18n";
 export function EnrollZkauthPage() {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const [step, setStep] = useState<"intro" | "confirm" | "done">("intro");
+  const [step, setStep] = useState<"loading" | "blocked" | "intro" | "confirm" | "done">("loading");
   const [otpauthUri, setOtpauthUri] = useState("");
   const [factorId, setFactorId] = useState("");
   const [token, setToken] = useState("");
   const [loading, setLoading] = useState(false);
   const [confirmLoading, setConfirmLoading] = useState(false);
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+
+  // Check whether an active zkAuth factor already exists — block enrollment if so.
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const data = await factorApi.list();
+        if (!active) return;
+        const hasActive = data.factors.some(
+          (f) => f.type === "zk_totp" && f.status === "active"
+        );
+        setStep(hasActive ? "blocked" : "intro");
+      } catch {
+        if (active) setStep("intro");
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const generateMerkle = async () => {
     setLoading(true);
@@ -47,7 +67,7 @@ export function EnrollZkauthPage() {
       toast(t("enroll.zkauth.generated"), "success");
     } catch (err: any) {
       if (err.code === "FACTOR_008") {
-        toast(t("enroll.totp.alreadyActive"), "error");
+        setStep("blocked");
       } else {
         toast(err.error || t("enroll.zkauth.genFailed"), "error");
       }
@@ -74,6 +94,39 @@ export function EnrollZkauthPage() {
       setConfirmLoading(false);
     }
   };
+
+  if (step === "loading") {
+    return (
+      <div className="mx-auto max-w-2xl animate-fade-in">
+        <Card padding="lg">
+          <p className="text-center text-sm text-text-muted">{t("common.loading")}</p>
+        </Card>
+      </div>
+    );
+  }
+
+  if (step === "blocked") {
+    return (
+      <div className="mx-auto max-w-2xl animate-fade-in">
+        <Card padding="lg">
+          <div className="text-center">
+            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-green-50 text-accent-green-600 dark:bg-accent-green-500/10 dark:text-accent-green-400">
+              <CheckCircle2 className="h-6 w-6" />
+            </div>
+            <h3 className="text-subtitle text-text">{t("enroll.zkauth.alreadyActive")}</h3>
+            <p className="mt-1 text-sm text-text-muted">
+              {t("enroll.zkauth.alreadyActiveDesc")}
+            </p>
+            <div className="mt-6">
+              <Button onClick={() => navigate("/security")}>
+                {t("enroll.totp.goToSecurity")}
+              </Button>
+            </div>
+          </div>
+        </Card>
+      </div>
+    );
+  }
 
   if (step === "done") {
     return (

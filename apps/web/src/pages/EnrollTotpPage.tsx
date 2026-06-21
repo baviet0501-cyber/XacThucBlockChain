@@ -4,7 +4,6 @@ import {
   Smartphone,
   QrCode,
   CheckCircle2,
-  ShieldAlert,
 } from "lucide-react";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
@@ -95,8 +94,8 @@ export function EnrollTotpPage() {
       <div className="mx-auto max-w-2xl animate-fade-in">
         <Card padding="lg">
           <div className="text-center">
-            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-yellow-50 text-accent-yellow-600 dark:bg-accent-yellow-500/10 dark:text-accent-yellow-400">
-              <ShieldAlert className="h-6 w-6" />
+            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-green-50 text-accent-green-600 dark:bg-accent-green-500/10 dark:text-accent-green-400">
+              <CheckCircle2 className="h-6 w-6" />
             </div>
             <h3 className="text-subtitle text-text">{t("enroll.totp.alreadyActive")}</h3>
             <p className="mt-1 text-sm text-text-muted">
