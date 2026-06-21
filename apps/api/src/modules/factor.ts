@@ -61,7 +61,10 @@ export function registerFactorRoutes(router: Router): Router {
     authGuard,
     wrap(async (req, res) => {
       const factors = await prisma.factor.findMany({
-        where: { userId: req.user!.userId },
+        where: {
+          userId: req.user!.userId,
+          status: { in: [FactorStatus.Active, FactorStatus.Pending] },
+        },
         orderBy: { createdAt: "desc" },
       });
 

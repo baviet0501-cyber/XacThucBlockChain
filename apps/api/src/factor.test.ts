@@ -26,6 +26,7 @@ vi.mock("./security.js", async (importOriginal) => ({
   ...(await importOriginal()),
   signAccessToken: vi.fn(() => "mock-access-token"),
   signRefreshToken: vi.fn(() => "mock-refresh-token"),
+  verifyToken: vi.fn(() => ({ userId: "user-1" })),
 }));
 
 import request from "supertest";
@@ -100,6 +101,27 @@ describe("Factor API", () => {
       const res = await request(app)
         .delete("/v1/factors/00000000-0000-0000-0000-000000000000");
       expect(res.status).toBe(401);
+    });
+  });
+
+  describe("GET /v1/factors hides revoked", () => {
+    it("should exclude revoked factors from the list", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      // Capture the where-clause passed to findMany to assert revoked is excluded
+      let capturedWhere: any;
+      (prisma.factor.findMany as any).mockImplementation((args: any) => {
+        capturedWhere = args.where;
+        return Promise.resolve([]);
+      });
+
+      const res = await request(app)
+        .get("/v1/factors")
+        .set("Authorization", "Bearer mock-token");
+
+      expect(res.status).toBe(200);
+      expect(capturedWhere.status).toBeDefined();
+      // status filter must NOT match "revoked" — i.e. it's an in-list of active/pending
+      expect(JSON.stringify(capturedWhere.status)).not.toContain("revoked");
     });
   });
 });
