@@ -22,6 +22,9 @@ export const en = {
   "nav.security": "Security",
   "nav.audit": "Audit Trail",
   "nav.enroll": "Enroll MFA",
+  "nav.enrollTotp": "TOTP",
+  "nav.enrollZkpass": "ZKPass",
+  "nav.enrollZkauth": "zkAuth",
   "nav.zkpass": "ZKPass",
   "nav.onboarding": "Getting Started",
   "nav.signIn": "Sign In",
@@ -29,7 +32,7 @@ export const en = {
   // Sidebar groups
   "sidebar.main": "Main",
   "sidebar.authentication": "Authentication",
-  "sidebar.account": "Account",
+  "sidebar.enrollFactors": "Enroll factors",
   "sidebar.systemsOperational": "Systems operational",
   "sidebar.degraded": "Degraded",
   "sidebar.takeTour": "Take the tour",

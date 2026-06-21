@@ -14,9 +14,10 @@ import { RegisterPage } from "./pages/RegisterPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { SecurityPage } from "./pages/SecurityPage";
 import { AuditPage } from "./pages/AuditPage";
-import { ZKPassPage } from "./pages/ZKPassPage";
-import { EnrollMFAPage } from "./pages/EnrollMFAPage";
 import { OnboardingPage } from "./pages/OnboardingPage";
+import { EnrollTotpPage } from "./pages/EnrollTotpPage";
+import { EnrollZkpassPage } from "./pages/EnrollZkpassPage";
+import { EnrollZkauthPage } from "./pages/EnrollZkauthPage";
 
 function AppRoutes() {
   const { user, loading, isAuthenticated, setTokens, logout } = useSession();
@@ -64,7 +65,6 @@ function AppRoutes() {
           element={
             <Shell
               user={user}
-              isAuthenticated={isAuthenticated}
               onLogout={logout}
             >
               <Routes>
@@ -85,11 +85,46 @@ function AppRoutes() {
                   path="/enroll"
                   element={
                     isAuthenticated ? (
-                      <EnrollMFAPage />
+                      <Navigate to="/enroll/totp" replace />
                     ) : (
                       <Navigate to="/login" replace />
                     )
                   }
+                />
+                <Route
+                  path="/enroll/totp"
+                  element={
+                    isAuthenticated ? (
+                      <EnrollTotpPage />
+                    ) : (
+                      <Navigate to="/login" replace />
+                    )
+                  }
+                />
+                <Route
+                  path="/enroll/zkpass"
+                  element={
+                    isAuthenticated ? (
+                      <EnrollZkpassPage />
+                    ) : (
+                      <Navigate to="/login" replace />
+                    )
+                  }
+                />
+                <Route
+                  path="/enroll/zkauth"
+                  element={
+                    isAuthenticated ? (
+                      <EnrollZkauthPage />
+                    ) : (
+                      <Navigate to="/login" replace />
+                    )
+                  }
+                />
+                {/* Legacy /zkpass deep-link → canonical enroll route. */}
+                <Route
+                  path="/zkpass"
+                  element={<Navigate to="/enroll/zkpass" replace />}
                 />
                 <Route
                   path="/security"
@@ -106,16 +141,6 @@ function AppRoutes() {
                   element={
                     isAuthenticated ? (
                       <AuditPage />
-                    ) : (
-                      <Navigate to="/login" replace />
-                    )
-                  }
-                />
-                <Route
-                  path="/zkpass"
-                  element={
-                    isAuthenticated ? (
-                      <ZKPassPage />
                     ) : (
                       <Navigate to="/login" replace />
                     )

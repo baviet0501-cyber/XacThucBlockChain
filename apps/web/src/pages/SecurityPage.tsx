@@ -120,7 +120,7 @@ export function SecurityPage() {
               {t("security.activeCount", { n: activeCount })}
             </CardDescription>
           </div>
-          <Button size="sm" onClick={() => navigate("/enroll")}>
+          <Button size="sm" onClick={() => navigate("/enroll/totp")}>
             <Plus className="h-3.5 w-3.5" />
             {t("security.addFactor")}
           </Button>
@@ -138,7 +138,7 @@ export function SecurityPage() {
             title={t("security.noFactors")}
             description={t("security.noFactorsDesc")}
             action={
-              <Button size="sm" onClick={() => navigate("/enroll")}>
+              <Button size="sm" onClick={() => navigate("/enroll/totp")}>
                 <Plus className="h-3.5 w-3.5" />
                 {t("security.enrollFactor")}
               </Button>

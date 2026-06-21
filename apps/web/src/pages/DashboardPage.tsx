@@ -126,7 +126,7 @@ export function DashboardPage({
         <Button
           variant="subtle"
           size="sm"
-          onClick={() => navigate("/enroll")}
+          onClick={() => navigate("/enroll/totp")}
         >
           <KeyRound className="h-3.5 w-3.5" />
           {t("dashboard.enrollMfa")}
@@ -190,7 +190,7 @@ export function DashboardPage({
             <Button
               size="sm"
               variant="secondary"
-              onClick={() => navigate("/enroll")}
+              onClick={() => navigate("/enroll/totp")}
             >
               <Plus className="h-3.5 w-3.5" />
               {t("dashboard.add")}
@@ -209,7 +209,7 @@ export function DashboardPage({
               title={t("dashboard.noFactors")}
               description={t("dashboard.noFactorsDesc")}
               action={
-                <Button size="sm" onClick={() => navigate("/enroll")}>
+                <Button size="sm" onClick={() => navigate("/enroll/totp")}>
                   <Plus className="h-3.5 w-3.5" />
                   {t("dashboard.enrollFactor")}
                 </Button>

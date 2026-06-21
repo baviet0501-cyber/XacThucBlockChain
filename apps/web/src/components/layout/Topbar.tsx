@@ -33,9 +33,12 @@ const titleMap: Record<string, LocaleKey> = {
   "/login": "nav.signIn",
   "/register": "common.createAccount",
   "/enroll": "nav.enroll",
+  "/enroll/totp": "nav.enrollTotp",
+  "/enroll/zkpass": "nav.enrollZkpass",
+  "/enroll/zkauth": "nav.enrollZkauth",
   "/security": "nav.security",
   "/audit": "nav.audit",
-  "/zkpass": "nav.zkpass",
+  "/zkpass": "nav.enrollZkpass",
   "/onboarding": "nav.onboarding",
 };
 
@@ -67,7 +70,7 @@ export function Topbar({ user, onLogout, onOpenMobile }: TopbarProps) {
   return (
     <header
       className={cn(
-        "sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-border-default px-4 backdrop-blur-xl md:px-6",
+        "z-30 flex h-14 shrink-0 items-center justify-between gap-4 border-b border-border-default px-4 backdrop-blur-xl md:px-6",
       )}
       style={{ backgroundColor: "var(--topbar-bg)" }}
     >
@@ -128,12 +131,9 @@ export function Topbar({ user, onLogout, onOpenMobile }: TopbarProps) {
             </DropdownItem>
           </Dropdown>
         ) : (
-          <button
-            onClick={() => navigate("/login")}
-            className="rounded-lg px-3 py-1.5 text-sm font-medium text-text-muted transition-colors hover:bg-surface-card-hover hover:text-text"
-          >
-            {t("common.signIn")}
-          </button>
+          // Guests land on full-screen /login; the in-app "Sign in" button
+          // is removed so the Topbar stays clean for unauthenticated views.
+          null
         )}
       </div>
     </header>
