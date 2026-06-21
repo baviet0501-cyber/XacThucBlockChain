@@ -124,4 +124,31 @@ describe("Factor API", () => {
       expect(JSON.stringify(capturedWhere.status)).not.toContain("revoked");
     });
   });
+
+  describe("POST /v1/factors/totp/enroll replaces existing", () => {
+    it("should revoke any existing totp factor before creating a new one", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      (prisma.user.findUnique as any).mockResolvedValue({ id: "user-1", email: "a@b.co" });
+      const existing = { id: "old-factor", userId: "user-1", type: "totp", status: "active" };
+      (prisma.factor.findFirst as any).mockResolvedValue(existing);
+      (prisma.factor.update as any).mockResolvedValue({});
+      (prisma.factor.create as any).mockResolvedValue({
+        id: "new-factor", userId: "user-1", type: "totp", status: "pending",
+      });
+
+      const res = await request(app)
+        .post("/v1/factors/totp/enroll")
+        .set("Authorization", "Bearer mock-token")
+        .send({});
+
+      expect(res.status).toBe(201);
+      // Old factor was revoked
+      expect(prisma.factor.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: "old-factor" },
+          data: expect.objectContaining({ status: "revoked" }),
+        })
+      );
+    });
+  });
 });

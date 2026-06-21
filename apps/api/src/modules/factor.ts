@@ -93,6 +93,17 @@ export function registerFactorRoutes(router: Router): Router {
       });
       if (!user) throw new AppError("AUTH_001", 404, "User not found");
 
+      // Revoke any existing factor of the same type for this user (one factor per type).
+      const existing = await prisma.factor.findFirst({
+        where: { userId: user.id, type: FactorType.Totp },
+      });
+      if (existing) {
+        await prisma.factor.update({
+          where: { id: existing.id },
+          data: { status: FactorStatus.Revoked, revokedAt: new Date() },
+        });
+      }
+
       const totpSecret = createTotpSecret();
       const encrypted = encryptSecret(totpSecret, config.appEncryptionKey);
 
