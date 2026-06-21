@@ -60,6 +60,7 @@ export const ErrorCodes = {
   FACTOR_005: "Invalid ZK proof",
   FACTOR_006: "Invalid Merkle proof",
   FACTOR_007: "Circuit version not supported",
+  FACTOR_008: "Active factor already exists — revoke it first",
 
   // ZK
   ZK_001: "Proving key not found",
@@ -206,7 +207,7 @@ export interface TotpConfirmRequest {
 export interface ZkPassEnrollRequest {
   uid: string;
   commitment: string;
-  publicKey: string;
+  publicKey?: string;
   circuitVersion: string;
   verifierAddress?: string;
 }
@@ -216,7 +217,14 @@ export interface ZkAuthEnrollRequest {
   treeStorageUri: string;
   circuitVersion: string;
   verifierAddress?: string;
+  totpSecret?: string;
+  otpauthUri?: string;
   chainId: number;
+}
+
+export interface ZkAuthConfirmRequest {
+  factorId: string;
+  token: string;
 }
 
 export interface ZkPassChallengeRequest {
