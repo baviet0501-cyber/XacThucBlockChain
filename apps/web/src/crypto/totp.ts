@@ -54,13 +54,13 @@ export async function generateTotp(
 
   const cryptoKey = await crypto.subtle.importKey(
     "raw",
-    key,
+    key as BufferSource,
     { name: "HMAC", hash: "SHA-1" },
     false,
     ["sign"]
   );
   const hmac = new Uint8Array(
-    await crypto.subtle.sign("HMAC", cryptoKey, msg)
+    await crypto.subtle.sign("HMAC", cryptoKey, msg as BufferSource)
   );
 
   // Dynamic truncation (RFC 4226)
