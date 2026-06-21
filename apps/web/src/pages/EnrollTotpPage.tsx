@@ -1,8 +1,10 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Smartphone,
   QrCode,
   CheckCircle2,
+  ShieldAlert,
 } from "lucide-react";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
@@ -14,7 +16,8 @@ import { useI18n } from "../hooks/useI18n";
 
 export function EnrollTotpPage() {
   const { t } = useI18n();
-  const [step, setStep] = useState<"enroll" | "confirm" | "done">("enroll");
+  const navigate = useNavigate();
+  const [step, setStep] = useState<"loading" | "blocked" | "enroll" | "confirm" | "done">("loading");
   const [qrCode, setQrCode] = useState("");
   const [factorId, setFactorId] = useState("");
   const [secret, setSecret] = useState("");
@@ -22,6 +25,26 @@ export function EnrollTotpPage() {
   const [loading, setLoading] = useState(false);
   const [confirmLoading, setConfirmLoading] = useState(false);
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+
+  // Check whether an active TOTP factor already exists — block enrollment if so.
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const data = await factorApi.list();
+        if (!active) return;
+        const hasActiveTotp = data.factors.some(
+          (f) => f.type === "totp" && f.status === "active"
+        );
+        setStep(hasActiveTotp ? "blocked" : "enroll");
+      } catch {
+        if (active) setStep("enroll");
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleEnroll = async () => {
     setLoading(true);
@@ -32,7 +55,11 @@ export function EnrollTotpPage() {
       setFactorId(data.factorId);
       setStep("confirm");
     } catch (err: any) {
-      toast(err.error || t("enroll.totp.enrollFailed"), "error");
+      if (err.code === "FACTOR_008") {
+        setStep("blocked");
+      } else {
+        toast(err.error || t("enroll.totp.enrollFailed"), "error");
+      }
     } finally {
       setLoading(false);
     }
@@ -52,6 +79,39 @@ export function EnrollTotpPage() {
       setConfirmLoading(false);
     }
   };
+
+  if (step === "loading") {
+    return (
+      <div className="mx-auto max-w-2xl animate-fade-in">
+        <Card padding="lg">
+          <p className="text-center text-sm text-text-muted">{t("common.loading")}</p>
+        </Card>
+      </div>
+    );
+  }
+
+  if (step === "blocked") {
+    return (
+      <div className="mx-auto max-w-2xl animate-fade-in">
+        <Card padding="lg">
+          <div className="text-center">
+            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-yellow-50 text-accent-yellow-600 dark:bg-accent-yellow-500/10 dark:text-accent-yellow-400">
+              <ShieldAlert className="h-6 w-6" />
+            </div>
+            <h3 className="text-subtitle text-text">{t("enroll.totp.alreadyActive")}</h3>
+            <p className="mt-1 text-sm text-text-muted">
+              {t("enroll.totp.alreadyActiveDesc")}
+            </p>
+            <div className="mt-6">
+              <Button onClick={() => navigate("/security")}>
+                {t("enroll.totp.goToSecurity")}
+              </Button>
+            </div>
+          </div>
+        </Card>
+      </div>
+    );
+  }
 
   if (step === "done") {
     return (
