@@ -1,37 +1,32 @@
-import { BlockchainAuditService } from "./blockchain.js";
-import { createApp } from "./app.js";
 import { config } from "./config.js";
-import { createRedisClient, MemoryRateStore, RedisRateStore } from "./db/redis.js";
-import { prisma } from "./db/prisma.js";
+import { createApp } from "./app.js";
+import { checkDatabaseConnection } from "./db/prisma.js";
 
-const redisClient = config.redisUrl ? createRedisClient(config.redisUrl) : undefined;
-const redis = redisClient ? new RedisRateStore(redisClient) : new MemoryRateStore();
-const blockchain = new BlockchainAuditService({
-  rpcUrl: config.rpcUrl,
-  privateKey: config.privateKey,
-  contractAddress: config.auditContractAddress
-});
+async function main() {
+  // Check database connection
+  const dbConnected = await checkDatabaseConnection();
+  if (!dbConnected) {
+    console.warn("⚠️  Database connection failed. Starting in degraded mode.");
+  } else {
+    console.log("✅ Database connected");
+  }
 
-const app = createApp({
-  prisma,
-  redis,
-  blockchain,
-  config
-});
+  const app = createApp();
 
-app.listen(config.port, () => {
-  console.log(`Blockchain MFA API listening on http://localhost:${config.port}`);
-});
+  app.listen(config.port, () => {
+    console.log(`
+🚀 Blockchain MFA API
+   Port:      ${config.port}
+   Web:       ${config.webOrigin}
+   Mode:      ${config.isDev ? "development" : "production"}
+   DB:        ${dbConnected ? "connected" : "disconnected"}
+   Store:     ${config.redisUrl ? "redis" : "memory"}
+   Blockchain: ${config.rpcUrl ? "configured" : "simulated (no RPC)"}
+    `);
+  });
+}
 
-const shutdown = async () => {
-  await prisma.$disconnect();
-  redisClient?.disconnect();
-};
-
-process.on("SIGINT", () => {
-  shutdown().finally(() => process.exit(0));
-});
-
-process.on("SIGTERM", () => {
-  shutdown().finally(() => process.exit(0));
+main().catch((err) => {
+  console.error("❌ Failed to start server:", err);
+  process.exit(1);
 });

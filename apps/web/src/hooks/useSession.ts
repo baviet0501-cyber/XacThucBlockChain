@@ -1,56 +1,69 @@
-import { useState, useCallback } from "react";
-import { apiRequest } from "../api";
-import type { SessionState, RefreshResponse } from "../types";
+import { useState, useEffect, useCallback } from "react";
+import { PublicUser, UserRole } from "@blockchain-mfa/shared";
+import { authApi } from "../api";
 
-const STORAGE_KEY = "blockchain-mfa-session";
-
-function loadSession(): SessionState | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
+interface AuthState {
+  user: PublicUser | null;
+  loading: boolean;
+  error: string | null;
 }
 
-export function useSession(apiBase: string) {
-  const [session, setSession] = useState<SessionState | null>(loadSession);
+export function useSession() {
+  const [state, setState] = useState<AuthState>({
+    user: null,
+    loading: true,
+    error: null,
+  });
 
-  const save = useCallback((next: SessionState | null) => {
-    setSession(next);
-    if (next) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } else {
-      localStorage.removeItem(STORAGE_KEY);
+  const token = localStorage.getItem("accessToken");
+
+  const fetchUser = useCallback(async () => {
+    if (!token) {
+      setState({ user: null, loading: false, error: null });
+      return;
     }
-  }, []);
 
-  const refresh = useCallback(async () => {
-    if (!session?.refreshToken) return;
     try {
-      const payload = await apiRequest<RefreshResponse>(apiBase, "/v1/auth/refresh", {
-        method: "POST",
-        body: JSON.stringify({ refreshToken: session.refreshToken })
-      });
-      save({ ...payload });
+      const data = await authApi.me();
+      setState({ user: data.user, loading: false, error: null });
     } catch {
-      save(null);
+      localStorage.removeItem("accessToken");
+      localStorage.removeItem("refreshToken");
+      setState({ user: null, loading: false, error: null });
     }
-  }, [apiBase, session?.refreshToken, save]);
+  }, [token]);
 
-  const logout = useCallback(async () => {
-    if (!session) return;
+  useEffect(() => {
+    fetchUser();
+  }, [fetchUser]);
+
+  const setTokens = (accessToken: string, refreshToken: string) => {
+    localStorage.setItem("accessToken", accessToken);
+    localStorage.setItem("refreshToken", refreshToken);
+    // Re-fetch user
+    setState((prev) => ({ ...prev, loading: true }));
+  };
+
+  const logout = async () => {
+    const refreshToken = localStorage.getItem("refreshToken");
     try {
-      await apiRequest(apiBase, "/v1/auth/logout", {
-        method: "POST",
-        token: session.accessToken,
-        body: JSON.stringify({ refreshToken: session.refreshToken })
-      });
+      await authApi.logout(refreshToken ?? undefined);
     } catch {
-      // Local logout still clears session
+      // Ignore errors on logout
     }
-    save(null);
-  }, [apiBase, session, save]);
+    localStorage.removeItem("accessToken");
+    localStorage.removeItem("refreshToken");
+    setState({ user: null, loading: false, error: null });
+  };
 
-  return { session, save, refresh, logout };
+  return {
+    user: state.user,
+    loading: state.loading,
+    error: state.error,
+    isAuthenticated: !!state.user,
+    isAdmin: (state.user?.roles?.includes(UserRole.Admin) || state.user?.roles?.includes(UserRole.Owner)) ?? false,
+    setTokens,
+    logout,
+    refetch: fetchUser,
+  };
 }

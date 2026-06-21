@@ -1,22 +1,27 @@
-import { useState, useCallback, useEffect } from "react";
-import { apiRequest } from "../api";
+import { useState, useEffect, useCallback } from "react";
+import { healthApi } from "../api";
+import type { HealthResponse } from "@blockchain-mfa/shared";
 
-export type HealthStatus = "checking" | "online" | "offline";
-
-export function useHealth(apiBase: string) {
-  const [health, setHealth] = useState<HealthStatus>("checking");
+export function useHealth() {
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [loading, setLoading] = useState(true);
 
   const check = useCallback(async () => {
-    setHealth("checking");
     try {
-      const payload = await apiRequest<{ ok: boolean; dependencies?: { database?: string } }>(apiBase, "/health");
-      setHealth(payload.ok && payload.dependencies?.database === "online" ? "online" : "offline");
+      const data = await healthApi.check();
+      setHealth(data);
     } catch {
-      setHealth("offline");
+      setHealth(null);
+    } finally {
+      setLoading(false);
     }
-  }, [apiBase]);
+  }, []);
 
-  useEffect(() => { check(); }, [check]);
+  useEffect(() => {
+    check();
+    const interval = setInterval(check, 30000);
+    return () => clearInterval(interval);
+  }, [check]);
 
-  return { health, check };
+  return { health, loading, refetch: check };
 }

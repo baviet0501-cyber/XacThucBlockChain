@@ -1,0 +1,288 @@
+import { Router, Request, Response, NextFunction } from "express";
+import { z } from "zod";
+import { prisma } from "../db/prisma.js";
+import { authGuard } from "../middleware/auth.js";
+import {
+  createTotpSecret,
+  encryptSecret,
+  decryptSecret,
+  generateTotpQrUrl,
+  verifyTotpToken,
+  generateTotpToken,
+  createRecoveryCodes,
+  createRecoveryCodeHash,
+  sha256Hex,
+} from "../security.js";
+import { config } from "../config.js";
+import {
+  AppError,
+  FactorType,
+  FactorStatus,
+} from "@blockchain-mfa/shared";
+
+const wrap =
+  (fn: (req: Request, res: Response, next: NextFunction) => Promise<void>) =>
+  (req: Request, res: Response, next: NextFunction) =>
+    fn(req, res, next).catch(next);
+
+const totpEnrollSchema = z.object({
+  label: z.string().max(50).optional(),
+});
+
+const totpConfirmSchema = z.object({
+  factorId: z.string().uuid(),
+  token: z.string().length(6),
+});
+
+const revokeFactorSchema = z.object({
+  id: z.string().uuid(),
+});
+
+const zkpassEnrollSchema = z.object({
+  uid: z.string().min(3).max(100),
+  commitment: z.string(),
+  publicKey: z.string(),
+  circuitVersion: z.string(),
+  verifierAddress: z.string().optional(),
+});
+
+const zkauthEnrollSchema = z.object({
+  merkleRoot: z.string(),
+  treeStorageUri: z.string(),
+  circuitVersion: z.string(),
+  verifierAddress: z.string().optional(),
+  chainId: z.number(),
+});
+
+export function registerFactorRoutes(router: Router): Router {
+  // ── List factors ─────────────────────────────────
+  router.get(
+    "/factors",
+    authGuard,
+    wrap(async (req, res) => {
+      const factors = await prisma.factor.findMany({
+        where: { userId: req.user!.userId },
+        orderBy: { createdAt: "desc" },
+      });
+
+      res.json({
+        factors: factors.map((f) => ({
+          id: f.id,
+          type: f.type,
+          status: f.status,
+          label: f.label,
+          confirmedAt: f.confirmedAt?.toISOString() ?? null,
+          createdAt: f.createdAt.toISOString(),
+        })),
+        mfaRequired: factors.some((f) => f.status === "active"),
+      });
+    })
+  );
+
+  // ── TOTP Enroll ──────────────────────────────────
+  router.post(
+    "/factors/totp/enroll",
+    authGuard,
+    wrap(async (req, res) => {
+      const { label } = totpEnrollSchema.parse(req.body);
+      const user = await prisma.user.findUnique({
+        where: { id: req.user!.userId },
+      });
+      if (!user) throw new AppError("AUTH_001", 404, "User not found");
+
+      const totpSecret = createTotpSecret();
+      const encrypted = encryptSecret(totpSecret, config.appEncryptionKey);
+
+      const factor = await prisma.factor.create({
+        data: {
+          userId: user.id,
+          type: FactorType.Totp,
+          status: FactorStatus.Pending,
+          label: label ?? config.issuerName,
+          secretCiphertext: encrypted.ciphertext,
+          secretIv: encrypted.iv,
+          secretTag: encrypted.tag,
+        },
+      });
+
+      const qrUrl = generateTotpQrUrl(totpSecret, user.email);
+      const qrModule = await import("qrcode");
+      const qrCode = await qrModule.default.toDataURL(qrUrl);
+
+      // Generate a verification code for the user to prove they scanned
+      const verificationCode = generateTotpToken(totpSecret);
+
+      res.status(201).json({
+        factorId: factor.id,
+        secret: totpSecret,
+        qrCode,
+        verificationCode,
+      });
+    })
+  );
+
+  // ── TOTP Confirm ─────────────────────────────────
+  router.post(
+    "/factors/totp/confirm",
+    authGuard,
+    wrap(async (req, res) => {
+      const { factorId, token } = totpConfirmSchema.parse(req.body);
+
+      const factor = await prisma.factor.findUnique({
+        where: { id: factorId },
+      });
+
+      if (!factor) throw new AppError("FACTOR_001", 404, "Factor not found");
+      if (factor.userId !== req.user!.userId)
+        throw new AppError("FACTOR_003", 403, "Factor not owned by user");
+      if (factor.status !== "pending")
+        throw new AppError("FACTOR_002", 400, "Factor already confirmed");
+
+      const secret = decryptSecret(
+        {
+          ciphertext: factor.secretCiphertext!,
+          iv: factor.secretIv!,
+          tag: factor.secretTag!,
+        },
+        config.appEncryptionKey
+      );
+
+      if (!verifyTotpToken(token, secret)) {
+        throw new AppError("FACTOR_004", 401, "Invalid TOTP token");
+      }
+
+      await prisma.factor.update({
+        where: { id: factorId },
+        data: {
+          status: FactorStatus.Active,
+          confirmedAt: new Date(),
+        },
+      });
+
+      // Generate recovery codes
+      const recoveryCodes = createRecoveryCodes();
+      await prisma.recoveryCode.createMany({
+        data: recoveryCodes.map((code) => ({
+          userId: req.user!.userId,
+          factorId,
+          codeHash: createRecoveryCodeHash(code, config.appEncryptionKey),
+        })),
+      });
+
+      res.json({
+        status: "active",
+        recoveryCodes,
+      });
+    })
+  );
+
+  // ── ZKPass Enroll ────────────────────────────────
+  router.post(
+    "/factors/zkpass/enroll",
+    authGuard,
+    wrap(async (req, res) => {
+      const { uid, commitment, publicKey, circuitVersion, verifierAddress } =
+        zkpassEnrollSchema.parse(req.body);
+
+      // Check UID uniqueness
+      const existing = await prisma.factor.findFirst({
+        where: { commitment, type: FactorType.ZkPasswordless },
+      });
+      if (existing) throw new AppError("ZK_004", 409, "UID already registered");
+
+      const factor = await prisma.factor.create({
+        data: {
+          userId: req.user!.userId,
+          type: FactorType.ZkPasswordless,
+          status: FactorStatus.Active,
+          confirmedAt: new Date(),
+          label: uid,
+          commitment,
+          publicKey,
+          circuitVersion,
+          verifierContract: verifierAddress,
+        },
+      });
+
+      // Generate recovery phrase
+      const recoveryPhrase = `${uid}-${sha256Hex(uid + config.appEncryptionKey).slice(0, 12)}`;
+
+      res.status(201).json({
+        factorId: factor.id,
+        status: "active",
+        recoveryPhrase,
+      });
+    })
+  );
+
+  // ── zkAuth Enroll ────────────────────────────────
+  router.post(
+    "/factors/zkauth/enroll",
+    authGuard,
+    wrap(async (req, res) => {
+      const { merkleRoot, treeStorageUri, circuitVersion, verifierAddress, chainId } =
+        zkauthEnrollSchema.parse(req.body);
+
+      const factor = await prisma.factor.create({
+        data: {
+          userId: req.user!.userId,
+          type: FactorType.ZkTotp,
+          status: FactorStatus.Pending,
+          label: `zkAuth-${chainId}`,
+          merkleRoot,
+          treeStorageUri,
+          circuitVersion,
+          verifierContract: verifierAddress,
+        },
+      });
+
+      // Cache Merkle tree
+      await prisma.merkleTreeCache.upsert({
+        where: { factorId: factor.id },
+        update: { root: merkleRoot, storageUri: treeStorageUri },
+        create: {
+          factorId: factor.id,
+          root: merkleRoot,
+          treeJson: "{}", // Will be filled when tree is uploaded
+          storageUri: treeStorageUri,
+        },
+      });
+
+      // Generate a confirmation TOTP
+      const confirmSecret = createTotpSecret();
+      const confirmToken = generateTotpToken(confirmSecret);
+
+      res.status(201).json({
+        factorId: factor.id,
+        status: "pending",
+        confirmToken,
+      });
+    })
+  );
+
+  // ── Revoke factor ────────────────────────────────
+  router.delete(
+    "/factors/:id",
+    authGuard,
+    wrap(async (req, res) => {
+      const id = req.params.id as string;
+
+      const factor = await prisma.factor.findUnique({ where: { id } });
+      if (!factor) throw new AppError("FACTOR_001", 404, "Factor not found");
+      if (factor.userId !== req.user!.userId)
+        throw new AppError("FACTOR_003", 403, "Factor not owned by user");
+
+      await prisma.factor.update({
+        where: { id },
+        data: {
+          status: FactorStatus.Revoked,
+          revokedAt: new Date(),
+        },
+      });
+
+      res.json({ message: "factor_revoked" });
+    })
+  );
+
+  return router;
+}

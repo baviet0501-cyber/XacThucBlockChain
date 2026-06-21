@@ -1,22 +1,38 @@
-import { type ReactNode } from "react";
+import React from "react";
+import { cn } from "../../lib/cn";
 
-interface EmptyStateProps {
-  icon?: ReactNode;
+export interface EmptyStateProps {
+  icon?: React.ComponentType<{ className?: string }>;
   title: string;
   description?: string;
-  action?: ReactNode;
-  compact?: boolean;
+  action?: React.ReactNode;
+  className?: string;
 }
 
-export function EmptyState({ icon, title, description, action, compact = false }: EmptyStateProps) {
+export function EmptyState({
+  icon: Icon,
+  title,
+  description,
+  action,
+  className,
+}: EmptyStateProps) {
   return (
-    <div className={`grid place-items-center gap-3 border border-dashed border-border rounded-xl text-text-muted text-center ${compact ? "min-h-40 p-5" : "min-h-56 p-6"}`}>
-      {icon && <span className="w-9 h-9 opacity-50">{icon}</span>}
-      <div>
-        <p className="font-medium">{title}</p>
-        {description && <p className="text-sm mt-1">{description}</p>}
-      </div>
-      {action}
+    <div
+      className={cn(
+        "flex flex-col items-center justify-center py-12 text-center",
+        className,
+      )}
+    >
+      {Icon && (
+        <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-surface-card-hover text-text-muted">
+          <Icon className="h-6 w-6" />
+        </div>
+      )}
+      <h3 className="text-sm font-semibold text-text">{title}</h3>
+      {description && (
+        <p className="mt-1 max-w-sm text-caption text-text-muted">{description}</p>
+      )}
+      {action && <div className="mt-5">{action}</div>}
     </div>
   );
 }

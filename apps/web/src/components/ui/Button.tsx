@@ -1,51 +1,65 @@
-import { type ButtonHTMLAttributes, type ReactNode } from "react";
+import React from "react";
+import { Loader2 } from "lucide-react";
+import { cn } from "../../lib/cn";
 
-type ButtonVariant = "primary" | "secondary" | "icon" | "danger";
-type ButtonSize = "sm" | "md" | "lg";
+type Variant = "primary" | "secondary" | "outline" | "ghost" | "danger" | "subtle";
+type Size = "sm" | "md" | "lg" | "icon";
 
-interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: ButtonVariant;
-  size?: ButtonSize;
+export interface ButtonProps
+  extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: Variant;
+  size?: Size;
   loading?: boolean;
-  icon?: ReactNode;
-  children?: ReactNode;
 }
 
-const variantStyles: Record<ButtonVariant, string> = {
-  primary: "bg-primary text-white font-semibold hover:brightness-110 active:brightness-95",
-  secondary: "border border-border bg-surface text-text hover:bg-gray-50 font-semibold",
-  icon: "w-10 h-10 flex items-center justify-center bg-gray-100 text-text hover:bg-gray-200",
-  danger: "bg-danger text-white font-semibold hover:brightness-110"
+const base =
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg font-medium transition-all duration-200 " +
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 " +
+  "focus-visible:ring-offset-bg disabled:opacity-40 disabled:pointer-events-none " +
+  "active:scale-[0.97] select-none cursor-pointer";
+
+const variants: Record<Variant, string> = {
+  primary:
+    "bg-gradient-to-b from-primary-500 to-primary-600 text-white shadow-sm shadow-primary-500/20 " +
+    "hover:from-primary-600 hover:to-primary-700 hover:shadow-md hover:shadow-primary-500/25",
+  secondary:
+    "bg-surface-card text-text border border-border-default shadow-xs " +
+    "hover:bg-surface-card-hover hover:border-border-strong",
+  outline:
+    "bg-transparent text-text border border-border-strong " +
+    "hover:bg-surface-card-hover hover:border-border-default",
+  ghost: "text-text-muted hover:bg-surface-card-hover hover:text-text",
+  danger:
+    "bg-gradient-to-b from-accent-red-500 to-accent-red-600 text-white shadow-sm shadow-accent-red-500/20 " +
+    "hover:from-accent-red-600 hover:to-accent-red-700 hover:shadow-md",
+  subtle:
+    "bg-primary-50 text-primary-700 hover:bg-primary-100 dark:bg-primary-500/10 dark:text-primary-300 dark:hover:bg-primary-500/20",
 };
 
-const sizeStyles: Record<ButtonSize, string> = {
-  sm: "h-8 px-3 text-sm rounded-md gap-1.5",
-  md: "h-10 px-4 text-sm rounded-lg gap-2",
-  lg: "h-12 px-5 text-base rounded-lg gap-2"
+const sizes: Record<Size, string> = {
+  sm: "h-8 px-3 text-xs gap-1.5",
+  md: "h-10 px-4 text-sm gap-2",
+  lg: "h-11 px-6 text-sm gap-2",
+  icon: "h-10 w-10 p-0",
 };
 
 export function Button({
   variant = "primary",
   size = "md",
   loading = false,
-  icon,
-  children,
-  className = "",
   disabled,
+  className,
+  children,
   ...props
 }: ButtonProps) {
   return (
     <button
-      className={`inline-flex items-center justify-center transition-all duration-150 cursor-pointer disabled:opacity-60 disabled:cursor-wait ${variantStyles[variant]} ${sizeStyles[size]} ${className}`}
+      className={cn(base, variants[variant], sizes[size], className)}
       disabled={disabled || loading}
       {...props}
     >
-      {loading ? (
-        <span className="animate-spin w-4 h-4 border-2 border-current border-t-transparent rounded-full" />
-      ) : icon ? (
-        <span className="w-4 h-4">{icon}</span>
-      ) : null}
-      {children && <span>{children}</span>}
+      {loading && <Loader2 className="h-4 w-4 animate-spin" />}
+      {children}
     </button>
   );
 }

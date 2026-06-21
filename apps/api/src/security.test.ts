@@ -1,94 +1,184 @@
-import { describe, expect, it } from "vitest";
-import crypto from "node:crypto";
+import { describe, it, expect } from "vitest";
 import {
-  bytes32Hash,
-  createAuditEventHash,
-  createOtpAuthUrl,
-  createRecoveryCodeHash,
+  hashPassword,
+  verifyPassword,
   createTotpSecret,
-  decryptSecret,
+  generateTotpToken,
+  verifyTotpToken,
+  generateTotpQrUrl,
   encryptSecret,
+  decryptSecret,
   signAccessToken,
-  verifyAccessToken,
-  verifyTotpToken
+  signRefreshToken,
+  verifyToken,
+  randomToken,
+  sha256Hex,
+  randomId,
+  createRecoveryCodes,
+  createRecoveryCodeHash,
 } from "./security.js";
-import { authenticator } from "otplib";
 
-describe("security helpers", () => {
-  it("creates bytes32 hashes for blockchain commitments", () => {
-    const hash = bytes32Hash("demo");
+describe("Security: Password Hashing", () => {
+  it("should hash and verify a password", async () => {
+    const password = "TestPass123!";
+    const hash = await hashPassword(password);
+    expect(hash).toBeTruthy();
+    expect(hash).not.toBe(password);
 
-    expect(hash).toMatch(/^0x[a-f0-9]{64}$/);
+    const valid = await verifyPassword(password, hash);
+    expect(valid).toBe(true);
   });
 
-  it("verifies a current TOTP token", () => {
-    const secret = createTotpSecret();
-    const token = authenticator.generate(secret);
+  it("should reject wrong password", async () => {
+    const hash = await hashPassword("RealPass123!");
+    const valid = await verifyPassword("WrongPass123!", hash);
+    expect(valid).toBe(false);
+  });
+});
 
-    expect(verifyTotpToken(token, secret)).toBe(true);
+describe("Security: TOTP", () => {
+  it("should generate a valid TOTP secret", () => {
+    const secret = createTotpSecret();
+    expect(secret).toBeTruthy();
+    expect(typeof secret).toBe("string");
+    expect(secret.length).toBeGreaterThan(10);
   });
 
-  it("builds otpauth urls compatible with authenticator apps", () => {
+  it("should generate and verify a TOTP token", () => {
     const secret = createTotpSecret();
-    const url = createOtpAuthUrl("demo@example.com", "Blockchain MFA Demo", secret);
+    const token = generateTotpToken(secret);
+    expect(token).toBeTruthy();
+    expect(token.length).toBe(6);
+    expect(/^\d{6}$/.test(token)).toBe(true);
 
+    const valid = verifyTotpToken(token, secret);
+    expect(valid).toBe(true);
+  });
+
+  it("should reject invalid TOTP token", () => {
+    const secret = createTotpSecret();
+    const valid = verifyTotpToken("000000", secret);
+    expect(valid).toBe(false);
+  });
+
+  it("should generate proper otpauth URL", () => {
+    const secret = createTotpSecret();
+    const url = generateTotpQrUrl(secret, "test@example.com");
     expect(url).toContain("otpauth://totp/");
-    expect(url).toContain("secret=");
+    expect(url).toContain("test%40example.com"); // percent-encoded
+    expect(url).toContain("Blockchain");
+  });
+});
+
+describe("Security: AES-256-GCM Encryption", () => {
+  const key = "test-encryption-key-32-bytes-long!";
+
+  it("should encrypt and decrypt a secret", () => {
+    const plaintext = "JBSWY3DPEHPK3PXP";
+    const encrypted = encryptSecret(plaintext, key);
+
+    expect(encrypted.ciphertext).toBeTruthy();
+    expect(encrypted.iv).toBeTruthy();
+    expect(encrypted.tag).toBeTruthy();
+    expect(encrypted.ciphertext).not.toBe(plaintext);
+
+    const decrypted = decryptSecret(encrypted, key);
+    expect(decrypted).toBe(plaintext);
   });
 
-  it("creates deterministic event hashes", () => {
-    const input = {
-      userCommitment: bytes32Hash("user"),
-      factorCommitment: bytes32Hash("totp"),
-      requestCommitment: bytes32Hash("challenge"),
-      outcome: "success" as const,
-      occurredAt: "2026-06-09T00:00:00.000Z",
-      ipHash: bytes32Hash("ip"),
-      userAgentHash: bytes32Hash("ua")
-    };
+  it("should produce different ciphertexts for same input", () => {
+    const plaintext = "JBSWY3DPEHPK3PXP";
+    const enc1 = encryptSecret(plaintext, key);
+    const enc2 = encryptSecret(plaintext, key);
 
-    expect(createAuditEventHash(input)).toBe(createAuditEventHash(input));
+    expect(enc1.ciphertext).not.toBe(enc2.ciphertext);
+    expect(enc1.iv).not.toBe(enc2.iv);
   });
 
-  it("encrypts and decrypts TOTP secrets with AES-GCM", () => {
-    const key = "test-encryption-key-material";
-    const encrypted = encryptSecret("SUPERSECRET", key);
+  it("should fail to decrypt with wrong key", () => {
+    const plaintext = "JBSWY3DPEHPK3PXP";
+    const encrypted = encryptSecret(plaintext, key);
 
-    expect(encrypted.ciphertext).not.toBe("SUPERSECRET");
-    expect(decryptSecret(encrypted, key)).toBe("SUPERSECRET");
+    expect(() => decryptSecret(encrypted, "wrong-key-length!")).toThrow();
+  });
+});
+
+describe("Security: JWT", () => {
+  const payload = {
+    userId: "test-user-id",
+    email: "test@example.com",
+    roles: ["member"],
+    sessionId: "test-session",
+  };
+
+  it("should sign and verify access token", () => {
+    const token = signAccessToken(payload);
+    expect(token).toBeTruthy();
+    expect(token.split(".").length).toBe(3);
+
+    const decoded = verifyToken(token);
+    expect(decoded.userId).toBe(payload.userId);
+    expect(decoded.email).toBe(payload.email);
   });
 
-  it("hashes recovery codes with key material", () => {
-    const first = createRecoveryCodeHash("ABC123-DEF456", "key-a");
-    const second = createRecoveryCodeHash("abc123-def456", "key-a");
-    const third = createRecoveryCodeHash("ABC123-DEF456", "key-b");
+  it("should sign and verify refresh token", () => {
+    const token = signRefreshToken(payload);
+    expect(token).toBeTruthy();
 
-    expect(first).toBe(second);
-    expect(first).not.toBe(third);
+    const decoded = verifyToken(token);
+    expect(decoded.sessionId).toBe(payload.sessionId);
+  });
+});
+
+describe("Security: Random Helpers", () => {
+  it("should generate random tokens", () => {
+    const token1 = randomToken();
+    const token2 = randomToken();
+    expect(token1).toBeTruthy();
+    expect(token1).not.toBe(token2);
+    expect(token1.length).toBe(64);
   });
 
-  it("signs and verifies RS256 access tokens", () => {
-    const keyPair = crypto.generateKeyPairSync("rsa", {
-      modulusLength: 2048,
-      publicKeyEncoding: { type: "spki", format: "pem" },
-      privateKeyEncoding: { type: "pkcs8", format: "pem" }
+  it("should generate UUIDs", () => {
+    const id1 = randomId();
+    const id2 = randomId();
+    expect(id1).not.toBe(id2);
+    expect(id1).toMatch(/^[0-9a-f-]+$/);
+  });
+
+  it("should compute SHA256 hex", () => {
+    const hash = sha256Hex("test-data");
+    expect(hash).toBeTruthy();
+    expect(hash.length).toBe(64);
+    expect(/^[0-9a-f]+$/.test(hash)).toBe(true);
+  });
+});
+
+describe("Security: Recovery Codes", () => {
+  it("should generate recovery codes", () => {
+    const codes = createRecoveryCodes();
+    expect(codes.length).toBe(8);
+    codes.forEach((code) => {
+      expect(code.length).toBe(8);
+      expect(/^[0-9A-F]+$/.test(code)).toBe(true);
     });
-    const token = signAccessToken(
-      {
-        sub: "user-1",
-        email: "demo@example.com",
-        roles: ["member"],
-        sessionId: "session-1",
-        mfaVerified: true
-      },
-      keyPair.privateKey,
-      "1h"
-    );
+  });
 
-    const claims = verifyAccessToken(token, keyPair.publicKey);
+  it("should generate unique codes each time", () => {
+    const codes1 = createRecoveryCodes();
+    const codes2 = createRecoveryCodes();
+    expect(codes1).not.toEqual(codes2);
+  });
 
-    expect(claims.sub).toBe("user-1");
-    expect(claims.iss).toBe("blockchain-mfa");
-    expect(claims.mfaVerified).toBe(true);
+  it("should create hashed recovery codes", () => {
+    const code = "ABC12345";
+    const key = "test-key";
+    const hash = createRecoveryCodeHash(code, key);
+    expect(hash).toBeTruthy();
+    expect(hash.length).toBe(64);
+
+    // Same input = same hash
+    const hash2 = createRecoveryCodeHash(code, key);
+    expect(hash).toBe(hash2);
   });
 });

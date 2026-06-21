@@ -1,64 +1,47 @@
+# Setup PostgreSQL for Blockchain MFA
 param(
-  [string]$PostgresPassword = $env:POSTGRES_PASSWORD
+    [string]$PostgresPassword = "postgres",
+    [string]$DbUser = "mfa",
+    [string]$DbPass = "mfa_dev_password",
+    [string]$DbName = "blockchain_mfa",
+    [string]$TestDbName = "blockchain_mfa_test"
 )
 
-$ErrorActionPreference = "Stop"
+Write-Host "Setting up PostgreSQL database..." -ForegroundColor Cyan
 
-$psqlCandidates = @(
-  "C:\Program Files\PostgreSQL\16\bin\psql.exe",
-  "C:\Program Files\PostgreSQL\17\bin\psql.exe",
-  "C:\Program Files\PostgreSQL\15\bin\psql.exe"
-)
+# Set password for temporary use
+$env:PGPASSWORD = $PostgresPassword
 
-$psql = $psqlCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-
+# Check if psql is available
+$psql = Get-Command psql -ErrorAction SilentlyContinue
 if (-not $psql) {
-  $command = Get-Command psql -ErrorAction SilentlyContinue
-  if ($command) {
-    $psql = $command.Source
-  }
+    Write-Host "psql not found. Please add PostgreSQL bin to PATH." -ForegroundColor Red
+    exit 1
 }
 
-if (-not $psql) {
-  Write-Error "psql.exe was not found. Install PostgreSQL first: winget install -e --id PostgreSQL.PostgreSQL.16"
-}
+# Create user if not exists
+Write-Host "Creating user $DbUser..." -ForegroundColor Yellow
+psql -U postgres -c "DO \$do\$ BEGIN IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '$DbUser') THEN CREATE ROLE $DbUser LOGIN PASSWORD '$DbPass'; END IF; END \$do\$;" 2>$null
 
-$sql = @"
-DO `$`$
-BEGIN
-  IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'mfa') THEN
-    CREATE USER mfa WITH PASSWORD 'mfa_dev_password';
-  ELSE
-    ALTER USER mfa WITH PASSWORD 'mfa_dev_password';
-  END IF;
-END
-`$`$;
+# Create databases
+Write-Host "Creating database $DbName..." -ForegroundColor Yellow
+psql -U postgres -c "CREATE DATABASE $DbName OWNER $DbUser;" 2>$null
 
-SELECT 'CREATE DATABASE blockchain_mfa OWNER mfa'
-WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'blockchain_mfa')\gexec
+Write-Host "Creating test database $TestDbName..." -ForegroundColor Yellow
+psql -U postgres -c "CREATE DATABASE $TestDbName OWNER $DbUser;" 2>$null
 
-SELECT 'CREATE DATABASE blockchain_mfa_test OWNER mfa'
-WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'blockchain_mfa_test')\gexec
+# Grant permissions
+Write-Host "Granting permissions..." -ForegroundColor Yellow
+psql -U postgres -c "GRANT ALL PRIVILEGES ON DATABASE $DbName TO $DbUser;"
+psql -U postgres -c "GRANT ALL PRIVILEGES ON DATABASE $TestDbName TO $DbUser;"
 
-ALTER ROLE mfa CREATEDB;
-ALTER DATABASE blockchain_mfa OWNER TO mfa;
-ALTER DATABASE blockchain_mfa_test OWNER TO mfa;
-"@
+Remove-Item Env:\PGPASSWORD
 
-$tempSql = Join-Path $env:TEMP "doantn-setup-postgres.sql"
-$utf8NoBom = New-Object System.Text.UTF8Encoding $false
-[System.IO.File]::WriteAllText($tempSql, $sql, $utf8NoBom)
+Write-Host @"
 
-Write-Host "Using psql: $psql"
-if ($PostgresPassword) {
-  $env:PGPASSWORD = $PostgresPassword
-  Write-Host "Using POSTGRES_PASSWORD from environment/parameter for postgres superuser authentication."
-} else {
-  Write-Host "You may be prompted for the postgres superuser password created during PostgreSQL installation."
-}
-& $psql -v ON_ERROR_STOP=1 -U postgres -d postgres -f $tempSql
-if ($LASTEXITCODE -ne 0) {
-  throw "PostgreSQL setup failed. Check the postgres superuser password and try again."
-}
+✅ PostgreSQL setup complete!
 
-Write-Host "PostgreSQL dev and test role/databases are ready."
+Connection strings:
+  DATABASE_URL=postgresql://${DbUser}:${DbPass}@localhost:5432/${DbName}?schema=public
+  TEST_DATABASE_URL=postgresql://${DbUser}:${DbPass}@localhost:5432/${TestDbName}?schema=public
+"@ -ForegroundColor Green

@@ -1,0 +1,17 @@
+{
+  "name": "@blockchain-mfa/contracts",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "npx hardhat node",
+    "build": "npx hardhat compile",
+    "test": "npx hardhat test",
+    "deploy:local": "npx hardhat run scripts/deploy.ts --network localhost",
+    "deploy:sepolia": "npx hardhat run scripts/deploy.ts --network sepolia"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-toolbox": "^5.0.0",
+    "hardhat": "^2.22.0",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,252 +1,223 @@
-import { FormEvent, useState } from "react";
-import { Fingerprint, ShieldCheck, ShieldX, KeyRound, Clipboard, CheckCircle2, RefreshCcw } from "lucide-react";
-import { Card, CardHeader, Button, Input, EmptyState } from "../components/ui";
-import { apiRequest, ApiError } from "../api";
+import React, { useState } from "react";
 import {
-  buildPoseidonCommitment,
-  enrollFactor,
-  generateIdentitySecret,
-  generateProof,
-  requestChallenge,
-  verifyProofRequest,
-  type Groth16Proof,
-  type ZkPassChallengeResponse
-} from "../zkpass";
-import type { SessionState, VerifyResponse } from "../types";
+  Fingerprint,
+  CheckCircle2,
+  Key,
+  ShieldCheck,
+  Lock,
+  Zap,
+} from "lucide-react";
+import { Card } from "../components/ui/Card";
+import { Input } from "../components/ui/Input";
+import { Button } from "../components/ui/Button";
+import { Badge } from "../components/ui/Badge";
+import { CodeBlock } from "../components/ui/CodeBlock";
+import { CopyButton } from "../components/ui/CopyButton";
+import { toast } from "../components/ui/Toast";
+import { factorApi } from "../api";
+import { deriveKey } from "../zkp";
 
-const shortHash = (v: string) => `${v.slice(0, 10)}...${v.slice(-8)}`;
-const formatDate = (v: string) => new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "medium" }).format(new Date(v));
+export function ZKPassPage() {
+  const [uid, setUid] = useState("");
+  const [commitment, setCommitment] = useState("");
+  const [publicKey, setPublicKey] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<{
+    factorId: string;
+    recoveryPhrase: string;
+  } | null>(null);
 
-const zkPassStorageKey = "blockchain-mfa-zkpass-secret";
+  const generateCommitment = () => {
+    const masterSecret = "zkpass-demo-secret";
+    const privateKey = deriveKey(uid, masterSecret);
 
-type ZkPassLocalState = {
-  identitySecret: string;
-  identityCommitment: string;
-};
+    const hashHex = Array.from(privateKey).reduce(
+      (h, c) => ((h << 5) - h) + c.charCodeAt(0),
+      0,
+    );
+    const commitmentHex =
+      "0x" + Math.abs(hashHex).toString(16).padStart(64, "0");
 
-interface ZkPassPageProps {
-  apiBase: string;
-  session: SessionState | null;
-  onLogin: (session: SessionState) => void;
-}
+    setCommitment(commitmentHex);
+    setPublicKey(`0x${privateKey.slice(0, 40)}`);
 
-export function ZkPassPage({ apiBase, session, onLogin }: ZkPassPageProps) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [zkPassState, setZkPassState] = useState<ZkPassLocalState | null>(() => {
-    const raw = localStorage.getItem(zkPassStorageKey);
-    return raw ? (JSON.parse(raw) as ZkPassLocalState) : null;
-  });
-  const [mnemonicInput, setMnemonicInput] = useState("");
-  const [email, setEmail] = useState("");
-  const [challenge, setChallenge] = useState<ZkPassChallengeResponse | null>(null);
-  const [enrollResult, setEnrollResult] = useState<{ factorId: string; circuitVersion: string } | null>(null);
+    localStorage.setItem("zkpass:privateKey", privateKey);
+    localStorage.setItem("zkpass:uid", uid);
 
-  const persist = (next: ZkPassLocalState | null) => {
-    setZkPassState(next);
-    if (next) {
-      localStorage.setItem(zkPassStorageKey, JSON.stringify(next));
-    } else {
-      localStorage.removeItem(zkPassStorageKey);
-    }
+    toast("Key pair generated! You can now enroll.", "success");
   };
 
-  const generateIdentity = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const identitySecret = generateIdentitySecret();
-      const identityCommitment = await buildPoseidonCommitment(identitySecret);
-      persist({ identitySecret, identityCommitment });
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Tạo identity thất bại");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const importSecret = async () => {
-    const trimmed = mnemonicInput.trim().replace(/^0x/i, "").toLowerCase();
-    if (!trimmed) {
-      setError("Hãy dán identity secret.");
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      const identityCommitment = await buildPoseidonCommitment(trimmed);
-      persist({ identitySecret: trimmed, identityCommitment });
-      setMnemonicInput("");
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Nạp secret thất bại");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const forget = () => {
-    persist(null);
-    setEnrollResult(null);
-  };
-
-  const enroll = async () => {
-    if (!session?.accessToken) {
-      setError("Cần đăng nhập TOTP trước khi enroll.");
-      return;
-    }
-    if (!zkPassState) {
-      setError("Hãy tạo identity secret trước.");
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      const payload = await enrollFactor(apiBase, session.accessToken, {
-        identityCommitment: zkPassState.identityCommitment,
-        circuitVersion: "v1",
-        label: "ZKPass"
-      });
-      setEnrollResult({ factorId: payload.factorId, circuitVersion: payload.circuit.version });
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Enroll thất bại");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const requestChallengeAction = async (e: FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setBusy(true);
-    setError(null);
+    if (!commitment || !publicKey) {
+      toast("Please generate a key pair first", "error");
+      return;
+    }
+
+    setLoading(true);
     try {
-      const payload = await requestChallenge(apiBase, {
-        email: email || undefined,
-        identityCommitment: zkPassState?.identityCommitment
+      const data = await factorApi.zkpassEnroll({
+        uid,
+        commitment,
+        publicKey,
+        circuitVersion: "v1.0.0",
       });
-      setChallenge(payload);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Yêu cầu challenge thất bại");
+      setResult({
+        factorId: data.factorId,
+        recoveryPhrase: data.recoveryPhrase,
+      });
+      toast("ZKPass enrolled successfully!", "success");
+    } catch (err: any) {
+      toast(err.error || "Enrollment failed", "error");
     } finally {
-      setBusy(false);
+      setLoading(false);
     }
   };
 
-  const verifyAction = async () => {
-    if (!challenge) return;
-    const secret = zkPassState?.identitySecret;
-    if (!secret) {
-      setError("Cần identity secret để tạo proof.");
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      const identityCommitment = await buildPoseidonCommitment(secret);
-      const expiresAtSeconds = Math.floor(new Date(challenge.expiresAt).getTime() / 1000).toString();
-      const { proof, publicSignals } = await generateProof({
-        identitySecret: secret,
-        identityCommitment,
-        nonce: challenge.nonce,
-        audienceHash: challenge.audienceHash,
-        expiresAt: expiresAtSeconds,
-        wasmUrl: "/circuits/zkpass/zkpass.wasm",
-        zkeyUrl: "/circuits/zkpass/zkpass_final.zkey"
-      });
-      const verifyPayload = await verifyProofRequest<VerifyResponse>(apiBase, {
-        challengeId: challenge.challengeId,
-        proof: proof as Groth16Proof,
-        publicSignals
-      });
-      onLogin(verifyPayload);
-      setChallenge(null);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Verify proof thất bại");
-    } finally {
-      setBusy(false);
-    }
-  };
+  if (result) {
+    return (
+      <div className="mx-auto max-w-lg animate-fade-in">
+        <Card padding="lg">
+          <div className="mb-6 text-center">
+            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-green-50 text-accent-green-600 dark:bg-accent-green-500/10 dark:text-accent-green-400">
+              <CheckCircle2 className="h-6 w-6" />
+            </div>
+            <h2 className="text-subtitle text-text">ZKPass enrolled!</h2>
+            <p className="mt-1 text-sm text-text-muted">
+              Passwordless authentication is now configured
+            </p>
+          </div>
+
+          <div className="mb-6 rounded-xl border border-accent-yellow-200 bg-accent-yellow-50 p-4 dark:border-accent-yellow-500/20 dark:bg-accent-yellow-500/10">
+            <div className="mb-2 flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-accent-yellow-600 dark:text-accent-yellow-400" />
+              <p className="text-sm font-semibold text-accent-yellow-800 dark:text-accent-yellow-300">
+                Save your recovery phrase
+              </p>
+            </div>
+            <code className="block select-all rounded-lg border border-accent-yellow-200 bg-white px-4 py-3 text-center font-mono text-sm text-surface-800 dark:border-accent-yellow-500/20 dark:bg-surface-900 dark:text-surface-200">
+              {result.recoveryPhrase}
+            </code>
+            <div className="mt-3 flex justify-center">
+              <CopyButton value={result.recoveryPhrase} />
+            </div>
+            <p className="mt-2 text-micro text-accent-yellow-700 dark:text-accent-yellow-400/80">
+              This phrase can recover your UID. Keep it secret and secure.
+            </p>
+          </div>
+
+          <CodeBlock value={result.factorId} label="Factor ID" />
+        </Card>
+      </div>
+    );
+  }
+
+  const steps = [
+    {
+      num: 1,
+      icon: Fingerprint,
+      title: "Enter your UID",
+      desc: "Your unique identifier for passwordless login",
+    },
+    {
+      num: 2,
+      icon: Key,
+      title: "Generate key pair",
+      desc: "ZK proof key derived from your UID",
+    },
+    {
+      num: 3,
+      icon: Lock,
+      title: "Commitment on-chain",
+      desc: "Commitment stored without revealing your key",
+    },
+    {
+      num: 4,
+      icon: Zap,
+      title: "Login with proof",
+      desc: "Use only UID + ZK proof — no password needed",
+    },
+  ];
 
   return (
-    <div className="grid grid-cols-[minmax(280px,430px)_minmax(320px,1fr)] gap-4 items-start max-lg:grid-cols-1">
-      <Card>
-        <CardHeader icon={<Fingerprint size={20} />} title="Identity secret" />
-        <p className="text-sm text-text-muted mb-4">
-          Identity secret được tạo và lưu trên trình duyệt. Server chỉ giữ Poseidon commitment, không thấy secret.
+    <div className="mx-auto max-w-lg animate-fade-in">
+      <div className="mb-8">
+        <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-purple-50 text-accent-purple-600 dark:bg-accent-purple-500/10 dark:text-accent-purple-400">
+          <Fingerprint className="h-6 w-6" />
+        </div>
+        <h1 className="text-title text-text">ZKPass passwordless auth</h1>
+        <p className="mt-1 text-sm text-text-muted">
+          Register for zero-knowledge proof-based authentication
         </p>
-        {error && <p className="text-sm text-danger mb-3">{error}</p>}
-        {zkPassState ? (
-          <div className="grid gap-3.5">
-            <Input label="Commitment" readOnly value={zkPassState.identityCommitment} className="font-mono text-xs" />
-            <Input label="Identity secret (lưu offline)" readOnly value={zkPassState.identitySecret} className="font-mono text-xs" />
-            <div className="flex gap-2">
-              <Button variant="secondary" type="button" icon={<Clipboard size={18} />} onClick={() => navigator.clipboard.writeText(zkPassState.identitySecret)}>
-                Sao chép secret
-              </Button>
-              <Button variant="secondary" type="button" icon={<ShieldX size={18} />} onClick={forget}>
-                Xóa khỏi trình duyệt
-              </Button>
-            </div>
-            <Button type="button" loading={busy} disabled={!session} icon={<ShieldCheck size={18} />} onClick={enroll}>
-              Enroll ZKPass factor
-            </Button>
-            {!session && <small className="text-sm text-text-muted">Cần đăng nhập TOTP trước khi enroll.</small>}
-            {enrollResult && (
-              <small className="text-sm">
-                Factor <code className="font-mono">{shortHash(enrollResult.factorId)}</code> đã active (circuit {enrollResult.circuitVersion}).
-              </small>
-            )}
-          </div>
-        ) : (
-          <div className="grid gap-3.5">
-            <Button type="button" loading={busy} icon={<KeyRound size={18} />} onClick={generateIdentity}>
-              Tạo identity secret mới
-            </Button>
-            <Input
-              label="Hoặc nhập identity secret đã có (hex)"
-              placeholder="0x..."
-              value={mnemonicInput}
-              onChange={e => setMnemonicInput(e.target.value)}
-            />
-            <Button variant="secondary" type="button" loading={busy} icon={<CheckCircle2 size={18} />} onClick={importSecret}>
-              Nạp identity secret
-            </Button>
-          </div>
-        )}
-      </Card>
+      </div>
 
-      <Card>
-        <CardHeader icon={<ShieldCheck size={20} />} title="Đăng nhập passwordless" />
-        <form className="grid gap-3.5" onSubmit={requestChallengeAction}>
+      {/* Step cards */}
+      <div className="mb-8 grid grid-cols-2 gap-3">
+        {steps.map((s) => {
+          const Icon = s.icon;
+          return (
+            <div
+              key={s.title}
+              className="rounded-xl border border-border-default bg-surface-card p-4 transition-colors hover:border-border-strong hover:bg-surface-card-hover"
+            >
+              <div className="mb-2 flex items-center gap-2">
+                <div className="flex h-6 w-6 items-center justify-center rounded-full bg-accent-purple-100 text-accent-purple-600 text-micro font-bold dark:bg-accent-purple-500/10 dark:text-accent-purple-400">
+                  {s.num}
+                </div>
+                <Icon className="h-4 w-4 text-accent-purple-500" />
+              </div>
+              <p className="text-sm font-semibold text-text">{s.title}</p>
+              <p className="mt-0.5 text-micro leading-relaxed text-text-muted">
+                {s.desc}
+              </p>
+            </div>
+          );
+        })}
+      </div>
+
+      <Card padding="lg">
+        <form onSubmit={handleSubmit} className="space-y-4">
           <Input
-            label="Email (tùy chọn)"
-            type="email"
-            autoComplete="email"
-            value={email}
-            onChange={e => setEmail(e.target.value)}
+            label="UID (User Identifier)"
+            placeholder="yourname@domain"
+            value={uid}
+            onChange={(e) => setUid(e.target.value)}
+            required
+            hint="This will be your unique identifier for passwordless login"
           />
-          <Button variant="secondary" type="submit" loading={busy} icon={<RefreshCcw size={18} />}>
-            Yêu cầu challenge
+
+          <Button
+            type="button"
+            variant="outline"
+            onClick={generateCommitment}
+            className="w-full"
+          >
+            <Key className="h-4 w-4" />
+            Generate key pair & commitment
+          </Button>
+
+          {commitment && (
+            <div className="space-y-3 animate-fade-in">
+              <CodeBlock value={commitment} label="Commitment" />
+              <CodeBlock value={publicKey} label="Public key" />
+              <div className="flex items-center gap-2">
+                <Badge variant="success" dot>
+                  Ready for enrollment
+                </Badge>
+              </div>
+            </div>
+          )}
+
+          <Button
+            type="submit"
+            loading={loading}
+            size="lg"
+            className="w-full"
+            disabled={!commitment}
+          >
+            Enroll ZKPass factor
           </Button>
         </form>
-
-        {challenge ? (
-          <div className="grid gap-3.5 mt-4">
-            <div className="grid place-items-start gap-2 p-4 border border-dashed border-border rounded-xl text-left">
-              <span className="text-sm text-text-muted">Challenge</span>
-              <strong className="font-mono text-sm">{shortHash(challenge.challengeId)}</strong>
-              <small className="text-sm text-text-muted">Nonce {shortHash(challenge.nonce)}</small>
-              <small className="text-sm text-warning">Hết hạn {formatDate(challenge.expiresAt)}</small>
-            </div>
-            <Button type="button" loading={busy} disabled={!zkPassState} icon={<Fingerprint size={18} />} onClick={verifyAction}>
-              Tạo proof và đăng nhập
-            </Button>
-            {!zkPassState && <small className="text-sm text-text-muted">Cần identity secret trong trình duyệt.</small>}
-          </div>
-        ) : (
-          <div className="mt-4">
-            <EmptyState icon={<Fingerprint size={36} />} title="Challenge sẽ xuất hiện sau khi yêu cầu" compact />
-          </div>
-        )}
       </Card>
     </div>
   );

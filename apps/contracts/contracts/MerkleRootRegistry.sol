@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+/// @title MerkleRootRegistry
+/// @notice Stores Merkle tree roots for zkAuth ZK-TOTP verification
+/// @dev Each user deploys a Merkle tree from TOTP hashes and stores the root here
+contract MerkleRootRegistry {
+    // ─── Events ──────────────────────────────────────
+    event RootSet(bytes32 indexed root, address indexed user, uint256 timestamp, uint256 chainId);
+    event RootRevoked(bytes32 indexed root, address indexed user, uint256 timestamp);
+    event ProofVerified(bytes32 indexed root, bytes32 indexed leaf, bool result, uint256 timestamp);
+
+    // ─── State ───────────────────────────────────────
+    address public owner;
+
+    struct RootEntry {
+        bytes32 root;
+        address user;
+        bool active;
+        uint256 timestamp;
+        uint256 chainId;
+        uint256 usedCount;
+    }
+
+    mapping(bytes32 => RootEntry) public roots;
+    bytes32[] public rootList;
+
+    // ─── Modifiers ───────────────────────────────────
+    modifier onlyOwner() {
+        require(msg.sender == owner, "MerkleRootRegistry: not owner");
+        _;
+    }
+
+    // ─── Constructor ─────────────────────────────────
+    constructor() {
+        owner = msg.sender;
+    }
+
+    // ─── Core Functions ──────────────────────────────
+
+    /// @notice Register a new Merkle root
+    /// @param root The Merkle tree root hash
+    function setRoot(bytes32 root) external {
+        require(root != bytes32(0), "MerkleRootRegistry: invalid root");
+        require(!roots[root].active, "MerkleRootRegistry: root already set");
+
+        roots[root] = RootEntry({
+            root: root,
+            user: msg.sender,
+            active: true,
+            timestamp: block.timestamp,
+            chainId: block.chainid,
+            usedCount: 0
+        });
+
+        rootList.push(root);
+        emit RootSet(root, msg.sender, block.timestamp, block.chainid);
+    }
+
+    /// @notice Verify a Merkle proof against a registered root
+    /// @param proof The Merkle proof (concatenated sibling hashes)
+    /// @param root The registered Merkle root
+    /// @param leaf The leaf hash to verify
+    /// @return isValid Whether the proof is valid
+    function verify(
+        bytes32[] calldata proof,
+        bytes32 root,
+        bytes32 leaf
+    ) external view returns (bool isValid) {
+        RootEntry memory entry = roots[root];
+        require(entry.active, "MerkleRootRegistry: root not found");
+
+        bytes32 computedHash = leaf;
+        for (uint256 i = 0; i < proof.length; i++) {
+            if (computedHash < proof[i]) {
+                computedHash = keccak256(abi.encodePacked(computedHash, proof[i]));
+            } else {
+                computedHash = keccak256(abi.encodePacked(proof[i], computedHash));
+            }
+        }
+
+        return computedHash == root;
+    }
+
+    /// @notice Verify a Merkle proof with update (increments used count)
+    function verifyAndConsume(
+        bytes32[] calldata proof,
+        bytes32 root,
+        bytes32 leaf
+    ) external returns (bool isValid) {
+        require(roots[root].user == msg.sender || msg.sender == owner,
+            "MerkleRootRegistry: not authorized");
+
+        isValid = this.verify(proof, root, leaf);
+        if (isValid) {
+            roots[root].usedCount++;
+        }
+
+        emit ProofVerified(root, leaf, isValid, block.timestamp);
+        return isValid;
+    }
+
+    /// @notice Revoke a Merkle root
+    function revokeRoot(bytes32 root) external {
+        require(
+            roots[root].user == msg.sender || msg.sender == owner,
+            "MerkleRootRegistry: not authorized"
+        );
+        require(roots[root].active, "MerkleRootRegistry: not active");
+
+        roots[root].active = false;
+        emit RootRevoked(root, msg.sender, block.timestamp);
+    }
+
+    /// @notice Get root details
+    function getRoot(bytes32 root) external view returns (
+        address user,
+        bool active,
+        uint256 timestamp,
+        uint256 chainId,
+        uint256 usedCount
+    ) {
+        RootEntry memory r = roots[root];
+        return (r.user, r.active, r.timestamp, r.chainId, r.usedCount);
+    }
+}

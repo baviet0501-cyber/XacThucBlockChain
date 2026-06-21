@@ -1,100 +1,339 @@
-import { FormEvent, useState } from "react";
-import { KeyRound, Smartphone, ShieldCheck, CheckCircle2 } from "lucide-react";
-import { Card, CardHeader, Button, Input } from "../components/ui";
-import { apiRequest, ApiError } from "../api";
-import type { LoginResponse, VerifyResponse, SessionState } from "../types";
-
-const shortHash = (v: string) => `${v.slice(0, 10)}...${v.slice(-8)}`;
-const formatDate = (v: string) => new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "medium" }).format(new Date(v));
+import React, { useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import {
+  Mail,
+  Lock,
+  ShieldCheck,
+  ArrowLeft,
+  Eye,
+  EyeOff,
+  KeyRound,
+} from "lucide-react";
+import { Card } from "../components/ui/Card";
+import { Input } from "../components/ui/Input";
+import { Button } from "../components/ui/Button";
+import { toast } from "../components/ui/Toast";
+import { BrandPanel } from "../components/auth/BrandPanel";
+import { authApi } from "../api";
+import type { FactorInfo } from "@blockchain-mfa/shared";
+import { cn } from "../lib/cn";
 
 interface LoginPageProps {
-  apiBase: string;
-  session: SessionState | null;
-  onLogin: (session: SessionState) => void;
+  onLogin: (accessToken: string, refreshToken: string) => void;
 }
 
-export function LoginPage({ apiBase, session, onLogin }: LoginPageProps) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [form, setForm] = useState({ email: "", password: "" });
-  const [challenge, setChallenge] = useState<LoginResponse | null>(null);
-  const [token, setToken] = useState("");
+/** 6-box OTP input that auto-advances. */
+function OtpInput({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  const refs = useRef<(HTMLInputElement | null)[]>([]);
+  const digits = Array.from({ length: 6 }, (_, i) => value[i] || "");
 
-  const login = async (e: FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      const payload = await apiRequest<LoginResponse>(apiBase, "/v1/auth/login", {
-        method: "POST",
-        body: JSON.stringify(form)
-      });
-      setChallenge(payload);
-      setToken("");
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Đăng nhập thất bại");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const verify = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!challenge) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const payload = await apiRequest<VerifyResponse>(apiBase, "/v1/auth/mfa/verify", {
-        method: "POST",
-        body: JSON.stringify({ challengeId: challenge.challengeId, token })
-      });
-      onLogin(payload);
-      setChallenge(null);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Xác minh thất bại");
-    } finally {
-      setBusy(false);
-    }
+  const setDigit = (i: number, d: string) => {
+    const clean = d.replace(/\D/g, "");
+    const arr = digits.slice();
+    arr[i] = clean.slice(-1);
+    onChange(arr.join(""));
+    if (clean && i < 5) refs.current[i + 1]?.focus();
   };
 
   return (
-    <div className="grid grid-cols-[minmax(280px,430px)_minmax(320px,1fr)] gap-4 items-start max-lg:grid-cols-1">
-      <Card>
-        <CardHeader icon={<KeyRound size={20} />} title="Mật khẩu" />
-        <form className="grid gap-3.5" onSubmit={login}>
-          <Input label="Email" type="email" autoComplete="email" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} required />
-          <Input label="Mật khẩu" type="password" autoComplete="current-password" value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} required />
-          {error && <p className="text-sm text-danger">{error}</p>}
-          <Button type="submit" loading={busy} icon={<ShieldCheck size={18} />}>Tiếp tục</Button>
-        </form>
-      </Card>
+    <div className="flex justify-center gap-3">
+      {digits.map((d, i) => (
+        <input
+          key={i}
+          ref={(el) => {
+            refs.current[i] = el;
+          }}
+          type="text"
+          inputMode="numeric"
+          maxLength={1}
+          value={d}
+          autoFocus={i === 0}
+          onChange={(e) => setDigit(i, e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Backspace" && !digits[i] && i > 0) {
+              refs.current[i - 1]?.focus();
+            }
+          }}
+          className={cn(
+            "h-14 w-14 rounded-xl border bg-input-bg text-center text-xl font-semibold text-text transition-all shadow-xs",
+            "focus:border-transparent focus:outline-none focus:ring-2 focus:ring-ring",
+            d
+              ? "border-primary-500 dark:border-primary-400"
+              : "border-border-default hover:border-border-strong",
+          )}
+        />
+      ))}
+    </div>
+  );
+}
 
-      <Card>
-        <CardHeader icon={<Smartphone size={20} />} title="Mã TOTP" />
-        {challenge ? (
-          <form className="grid gap-3.5" onSubmit={verify}>
-            <div className="grid place-items-start gap-2.5 min-h-[110px] p-5 border border-dashed border-border rounded-xl text-left">
-              <span className="text-text-muted text-sm">{challenge.user.displayName}</span>
-              <strong className="text-text">{challenge.user.email}</strong>
-              <small className="text-warning font-bold text-sm">Hết hạn {formatDate(challenge.expiresAt)}</small>
+export function LoginPage({ onLogin }: LoginPageProps) {
+  const navigate = useNavigate();
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  // MFA state
+  const [challengeId, setChallengeId] = useState<string | null>(null);
+  const [factors, setFactors] = useState<FactorInfo[]>([]);
+  const [mfaToken, setMfaToken] = useState("");
+  const [selectedFactor, setSelectedFactor] = useState<string>("");
+  const [mfaLoading, setMfaLoading] = useState(false);
+  const [selectedFactorType, setSelectedFactorType] = useState<string>("");
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError("");
+
+    try {
+      const result = await authApi.login({ email, password });
+
+      if (result.status === "requires_mfa") {
+        setChallengeId(result.challengeId);
+        setFactors(result.factors);
+        setSelectedFactor(result.factors[0]?.id || "");
+        setSelectedFactorType(result.factors[0]?.type || "");
+        setLoading(false);
+      } else if (result.status === "authenticated") {
+        onLogin(result.accessToken, result.refreshToken);
+        toast("Login successful!", "success");
+        navigate("/");
+      }
+    } catch (err: any) {
+      setError(err.error || "Login failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleMfaVerify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMfaLoading(true);
+
+    try {
+      let merkleProof: any = undefined;
+      if (selectedFactorType === "zk_totp") {
+        const { generateMerkleProofFromTree } = await import("../zkp/zkauth");
+        const treeJson = localStorage.getItem("zkauth:tree");
+        if (treeJson) {
+          merkleProof = generateMerkleProofFromTree(treeJson, mfaToken);
+        }
+      }
+
+      const result = await authApi.verifyChallenge({
+        challengeId: challengeId!,
+        factorId: selectedFactor,
+        token: mfaToken,
+        merkleProof,
+      });
+
+      onLogin(result.accessToken, result.refreshToken);
+      toast("Authentication successful!", "success");
+      navigate("/");
+    } catch (err: any) {
+      toast(err.error || "Verification failed", "error");
+    } finally {
+      setMfaLoading(false);
+    }
+  };
+
+  // ---- MFA verify view ----
+  if (challengeId) {
+    return (
+      <AuthShell>
+        <Card padding="lg" className="animate-fade-in">
+          <button
+            onClick={() => {
+              setChallengeId(null);
+              setMfaToken("");
+            }}
+            className="mb-6 flex items-center gap-1.5 text-sm font-medium text-text-subtle transition-colors hover:text-text"
+          >
+            <ArrowLeft className="h-4 w-4" /> Back
+          </button>
+
+          <div className="mb-6 text-center">
+            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary-50 text-primary-600 dark:bg-primary-500/10 dark:text-primary-400">
+              <ShieldCheck className="h-6 w-6" />
             </div>
-            <Input label="Mã 6 số" autoFocus inputMode="numeric" maxLength={7} placeholder="123 456" value={token} onChange={e => setToken(e.target.value)} required />
-            <Button type="submit" loading={busy} icon={<CheckCircle2 size={18} />}>Xác minh</Button>
+            <h2 className="text-subtitle text-text">Two-factor authentication</h2>
+            <p className="mt-1 text-sm text-text-muted">
+              Enter the code from your authenticator app
+            </p>
+          </div>
+
+          <form onSubmit={handleMfaVerify} className="space-y-5">
+            {factors.length > 1 && (
+              <div>
+                <label className="mb-1.5 block text-caption font-medium text-text">
+                  Authentication method
+                </label>
+                <select
+                  value={selectedFactor}
+                  onChange={(e) => {
+                    setSelectedFactor(e.target.value);
+                    const f = factors.find((f) => f.id === e.target.value);
+                    if (f) setSelectedFactorType(f.type);
+                  }}
+                  className="h-11 w-full rounded-lg border border-border-default bg-input-bg px-3.5 text-sm text-text transition-all shadow-xs focus:border-transparent focus:outline-none focus:ring-2 focus:ring-ring hover:border-border-strong"
+                >
+                  {factors.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.label || f.type} ({f.type})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label className="mb-2 block text-caption font-medium text-text">
+                Verification code
+              </label>
+              <OtpInput value={mfaToken} onChange={setMfaToken} />
+            </div>
+
+            <Button
+              type="submit"
+              loading={mfaLoading}
+              size="lg"
+              className="w-full"
+            >
+              Verify & sign in
+            </Button>
           </form>
-        ) : session ? (
-          <div className="grid place-items-center gap-2.5 min-h-56 border border-dashed border-border rounded-xl text-success">
-            <CheckCircle2 size={36} />
-            <strong>{session.user.displayName}</strong>
-            <code className="font-mono text-xs">{shortHash(session.accessToken)}</code>
-            <span className="text-sm text-text-muted">{session.audit ? shortHash(session.audit.eventHash) : "Session refreshed"}</span>
+
+          <p className="mt-5 flex items-center justify-center gap-1.5 text-center text-micro text-text-subtle">
+            <KeyRound className="h-3.5 w-3.5" />
+            Open Google Authenticator and enter the 6-digit code
+          </p>
+        </Card>
+      </AuthShell>
+    );
+  }
+
+  // ---- Credentials view ----
+  return (
+    <AuthShell>
+      <Card padding="lg" className="animate-fade-in">
+        <div className="mb-8">
+          <h2 className="text-subtitle text-text">Welcome back</h2>
+          <p className="mt-1 text-sm text-text-muted">
+            Sign in to your BlockMFA account
+          </p>
+        </div>
+
+        <form onSubmit={handleLogin} className="space-y-4">
+          <Input
+            label="Email"
+            type="email"
+            icon={Mail}
+            placeholder="demo@example.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+          />
+
+          <Input
+            label="Password"
+            type={showPassword ? "text" : "password"}
+            icon={Lock}
+            placeholder="••••••••"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            trailingIcon={
+              <button
+                type="button"
+                onClick={() => setShowPassword((s) => !s)}
+                className="rounded p-1 text-text-subtle hover:text-text"
+                tabIndex={-1}
+              >
+                {showPassword ? (
+                  <EyeOff className="h-4 w-4" />
+                ) : (
+                  <Eye className="h-4 w-4" />
+                )}
+              </button>
+            }
+          />
+
+          {error && (
+            <div className="rounded-lg border border-accent-red-200 bg-accent-red-50 px-3.5 py-2.5 text-sm text-accent-red-700 dark:border-accent-red-500/20 dark:bg-accent-red-500/10 dark:text-accent-red-400">
+              {error}
+            </div>
+          )}
+
+          <Button
+            type="submit"
+            loading={loading}
+            size="lg"
+            className="w-full"
+          >
+            Sign in
+          </Button>
+        </form>
+
+        <p className="mt-6 text-center text-sm text-text-muted">
+          Don't have an account?{" "}
+          <button
+            onClick={() => navigate("/register")}
+            className="font-semibold text-primary-600 hover:underline dark:text-primary-400"
+          >
+            Create one
+          </button>
+        </p>
+
+        <div className="mt-5 rounded-xl border border-border-default bg-surface-card-hover p-4">
+          <p className="mb-2 text-micro font-semibold uppercase tracking-wider text-text-subtle">
+            Demo accounts
+          </p>
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 rounded-lg bg-surface-card px-3 py-2">
+              <code className="text-xs font-mono text-text">
+                demo@example.com
+              </code>
+              <span className="text-text-subtle">·</span>
+              <code className="text-xs font-mono text-text-muted">
+                DemoPass123!
+              </code>
+            </div>
+            <div className="flex items-center gap-2 rounded-lg bg-surface-card px-3 py-2">
+              <code className="text-xs font-mono text-text">
+                alice@example.com
+              </code>
+              <span className="text-text-subtle">·</span>
+              <code className="text-xs font-mono text-text-muted">
+                DemoPass123!
+              </code>
+            </div>
           </div>
-        ) : (
-          <div className="grid place-items-center gap-3 min-h-56 border border-dashed border-border rounded-xl text-text-muted">
-            <Smartphone size={36} className="opacity-50" />
-            <span>Challenge sẽ xuất hiện tại đây</span>
-          </div>
-        )}
+        </div>
       </Card>
+    </AuthShell>
+  );
+}
+
+/** Two-column auth layout */
+function AuthShell({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex min-h-screen">
+      <BrandPanel
+        title="Secure, passwordless authentication"
+        subtitle="BlockMFA combines multi-factor auth with zero-knowledge proofs and an on-chain audit trail."
+      />
+      <div className="flex w-full flex-col items-center justify-center bg-bg p-6 lg:w-1/2">
+        <div className="w-full max-w-[420px]">{children}</div>
+      </div>
     </div>
   );
 }

@@ -1,37 +1,32 @@
 {
-  "name": "blockchain-mfa-auth",
-  "version": "0.1.0",
+  "name": "blockchain-mfa",
+  "version": "1.0.0",
   "private": true,
-  "description": "MFA authentication demo with Google Authenticator compatible TOTP and blockchain-backed audit proofs.",
+  "type": "module",
   "workspaces": [
-    "apps/*",
-    "contracts"
+    "packages/*",
+    "apps/*"
   ],
   "scripts": {
-    "postinstall": "npm run db:generate -w apps/api",
-    "dev": "concurrently \"npm run dev -w apps/api\" \"npm run dev -w apps/web\"",
-    "dev:infra": "node scripts/check-native-infra.mjs",
-    "dev:infra:native": "node scripts/check-native-infra.mjs",
-    "db:setup:native": "powershell -ExecutionPolicy Bypass -File scripts/setup-postgres-native.ps1",
-    "build": "npm run build -w apps/api && npm run build -w apps/web",
-    "test": "npm run test -w apps/api && npm run test -w contracts",
+    "dev": "concurrently \"npm run dev:api\" \"npm run dev:web\"",
+    "dev:api": "npm run dev -w apps/api",
+    "dev:web": "npm run dev -w apps/web",
+    "dev:contracts": "npm run dev -w apps/contracts",
+    "build": "npm run build -w packages/shared && npm run build -w apps/api && npm run build -w apps/web",
+    "build:contracts": "npm run build -w apps/contracts",
     "db:generate": "npm run db:generate -w apps/api",
     "db:migrate": "npm run db:migrate -w apps/api",
-    "db:deploy": "npm run db:deploy -w apps/api",
     "db:seed": "npm run db:seed -w apps/api",
-    "chain": "npm run node -w contracts",
-    "deploy:local": "npm run deploy:local -w contracts",
-    "test:native": "npm run test:native -w apps/api"
-  },
-  "overrides": {
-    "viem": {
-      "ws": "8.21.0"
-    },
-    "isows": {
-      "ws": "8.21.0"
-    }
+    "test": "npm run test -w apps/api",
+    "test:contracts": "npm run test -w apps/contracts",
+    "lint": "tsc --noEmit"
   },
   "devDependencies": {
-    "concurrently": "^9.2.1"
+    "concurrently": "^9.1.2",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "circomlib": "^2.0.5",
+    "snarkjs": "^0.7.6"
   }
 }

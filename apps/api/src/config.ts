@@ -1,66 +1,42 @@
-import crypto from "node:crypto";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import dotenv from "dotenv";
-import { z } from "zod";
+import { config as dotEnvConfig } from "dotenv";
+dotEnvConfig();
 
-const apiRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-
-dotenv.config({ path: path.join(apiRoot, ".env") });
-
-const keyPair = crypto.generateKeyPairSync("rsa", {
-  modulusLength: 2048,
-  publicKeyEncoding: {
-    type: "spki",
-    format: "pem"
-  },
-  privateKeyEncoding: {
-    type: "pkcs8",
-    format: "pem"
-  }
-});
-
-const normalizePem = (value: string | undefined) => value?.replace(/\\n/g, "\n").trim();
-
-const optionalString = z.preprocess(
-  (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
-  z.string().optional()
-);
-
-const envSchema = z.object({
-  PORT: z.coerce.number().int().positive().default(4000),
-  WEB_ORIGIN: z.string().default("http://localhost:5173"),
-  ISSUER_NAME: z.string().default("Blockchain MFA Demo"),
-  DATABASE_URL: z
-    .string()
-    .default("postgresql://mfa:mfa_dev_password@localhost:5432/blockchain_mfa?schema=public"),
-  REDIS_URL: optionalString,
-  JWT_PRIVATE_KEY: z.string().optional(),
-  JWT_PUBLIC_KEY: z.string().optional(),
-  APP_ENCRYPTION_KEY: z.string().min(16).default("dev-only-change-me-32-byte-secret!"),
-  RPC_URL: z.string().optional(),
-  PRIVATE_KEY: z.string().optional(),
-  AUDIT_CONTRACT_ADDRESS: z.string().optional()
-});
-
-const env = envSchema.parse(process.env);
-process.env.DATABASE_URL ??= env.DATABASE_URL;
-if (env.REDIS_URL) {
-  process.env.REDIS_URL ??= env.REDIS_URL;
+function required(key: string): string {
+  const val = process.env[key];
+  if (!val) throw new Error(`Missing required env var: ${key}`);
+  return val;
 }
-const jwtPrivateKey = normalizePem(env.JWT_PRIVATE_KEY) ?? keyPair.privateKey;
-const jwtPublicKey = normalizePem(env.JWT_PUBLIC_KEY) ?? keyPair.publicKey;
+
+function optional(key: string, fallback: string): string {
+  return process.env[key] || fallback;
+}
+
+function optionalInt(key: string, fallback: number): number {
+  const v = process.env[key];
+  return v ? parseInt(v, 10) : fallback;
+}
 
 export const config = {
-  port: env.PORT,
-  webOrigin: env.WEB_ORIGIN,
-  issuerName: env.ISSUER_NAME,
-  databaseUrl: env.DATABASE_URL,
-  redisUrl: env.REDIS_URL,
-  jwtPrivateKey,
-  jwtPublicKey,
-  appEncryptionKey: env.APP_ENCRYPTION_KEY,
-  rpcUrl: env.RPC_URL,
-  privateKey: env.PRIVATE_KEY,
-  auditContractAddress: env.AUDIT_CONTRACT_ADDRESS
-};
+  port: optionalInt("PORT", 4000),
+  webOrigin: optional("WEB_ORIGIN", "http://localhost:5173"),
+  issuerName: optional("ISSUER_NAME", "Blockchain MFA Demo"),
+
+  databaseUrl: required("DATABASE_URL"),
+  appEncryptionKey: required("APP_ENCRYPTION_KEY"),
+
+  redisUrl: process.env.REDIS_URL,
+
+  jwtSecret: required("JWT_SECRET"),
+  jwtExpiresIn: optional("JWT_EXPIRES_IN", "15m"),
+  refreshExpiresIn: optional("REFRESH_EXPIRES_IN", "30d"),
+
+  rpcUrl: process.env.RPC_URL,
+  privateKey: process.env.PRIVATE_KEY,
+  auditContractAddress: process.env.AUDIT_CONTRACT_ADDRESS,
+  merkleRootRegistryAddress: process.env.MERKLE_ROOT_REGISTRY_ADDRESS,
+
+  nodeEnv: optional("NODE_ENV", "development"),
+  get isDev() {
+    return this.nodeEnv === "development";
+  },
+} as const;

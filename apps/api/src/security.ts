@@ -1,139 +1,162 @@
 import bcrypt from "bcryptjs";
-import crypto from "node:crypto";
-import jwt from "jsonwebtoken";
+import jwt, { SignOptions } from "jsonwebtoken";
 import { authenticator } from "otplib";
-import type { AuditOutcome } from "./types.js";
+import crypto from "node:crypto";
+import { config } from "./config.js";
+import {
+  TOTP_DIGITS,
+  TOTP_STEP,
+  RECOVERY_CODES_COUNT,
+} from "@blockchain-mfa/shared";
+
+// ─── Password ───────────────────────────────────────
+
+export async function hashPassword(password: string): Promise<string> {
+  return bcrypt.hash(password, 12);
+}
+
+export async function verifyPassword(
+  password: string,
+  hash: string
+): Promise<boolean> {
+  return bcrypt.compare(password, hash);
+}
+
+// ─── TOTP ───────────────────────────────────────────
 
 authenticator.options = {
-  digits: 6,
-  step: 30,
-  window: 1
+  digits: TOTP_DIGITS,
+  step: TOTP_STEP,
+  window: 1,
 };
 
-export type EncryptedSecret = {
+export function createTotpSecret(): string {
+  return authenticator.generateSecret();
+}
+
+export function generateTotpToken(secret: string): string {
+  return authenticator.generate(secret);
+}
+
+export function verifyTotpToken(token: string, secret: string): boolean {
+  return authenticator.verify({ token, secret });
+}
+
+export function generateTotpQrUrl(
+  secret: string,
+  email: string
+): string {
+  return authenticator.keyuri(email, config.issuerName, secret);
+}
+
+// ─── Encryption (AES-256-GCM) ───────────────────────
+
+export interface EncryptedData {
   ciphertext: string;
   iv: string;
   tag: string;
-};
+}
 
-export type AccessTokenClaims = {
-  sub: string;
+export function encryptSecret(
+  plaintext: string,
+  key: string
+): EncryptedData {
+  const keyBuffer = crypto.scryptSync(key, "salt", 32);
+  const iv = crypto.randomBytes(16);
+  const cipher = crypto.createCipheriv("aes-256-gcm", keyBuffer, iv);
+  let ciphertext = cipher.update(plaintext, "utf8", "hex");
+  ciphertext += cipher.final("hex");
+  const tag = cipher.getAuthTag().toString("hex");
+  return { ciphertext, iv: iv.toString("hex"), tag };
+}
+
+/** Deterministic encryption with a fixed IV — used only for seeding demo data
+    so the same TOTP secret always produces the same ciphertext. */
+export function encryptSecretDeterministic(
+  plaintext: string,
+  key: string
+): EncryptedData {
+  const keyBuffer = crypto.scryptSync(key, "salt", 32);
+  // Fixed 16-byte IV — NOT secure for production, but deterministic for seeds
+  const iv = Buffer.alloc(16, 0x44);
+  const cipher = crypto.createCipheriv("aes-256-gcm", keyBuffer, iv);
+  let ciphertext = cipher.update(plaintext, "utf8", "hex");
+  ciphertext += cipher.final("hex");
+  const tag = cipher.getAuthTag().toString("hex");
+  return { ciphertext, iv: iv.toString("hex"), tag };
+}
+
+export function decryptSecret(
+  data: EncryptedData,
+  key: string
+): string {
+  const keyBuffer = crypto.scryptSync(key, "salt", 32);
+  const decipher = crypto.createDecipheriv(
+    "aes-256-gcm",
+    keyBuffer,
+    Buffer.from(data.iv, "hex")
+  );
+  decipher.setAuthTag(Buffer.from(data.tag, "hex"));
+  let plaintext = decipher.update(data.ciphertext, "hex", "utf8");
+  plaintext += decipher.final("utf8");
+  return plaintext;
+}
+
+// ─── JWT ────────────────────────────────────────────
+
+export interface JwtPayload {
+  userId: string;
   email: string;
   roles: string[];
   sessionId: string;
-  mfaVerified: boolean;
-  iss: "blockchain-mfa";
-};
+}
 
-export const normalizeEmail = (email: string) => email.trim().toLowerCase();
+export function signAccessToken(payload: JwtPayload): string {
+  const options = {
+    expiresIn: config.jwtExpiresIn,
+  } as SignOptions;
+  return jwt.sign({ ...payload }, config.jwtSecret, options);
+}
 
-export const hashPassword = (password: string) => bcrypt.hash(password, 12);
+export function signRefreshToken(payload: JwtPayload): string {
+  const options = {
+    expiresIn: config.refreshExpiresIn,
+  } as SignOptions;
+  return jwt.sign({ ...payload }, config.jwtSecret, options);
+}
 
-export const verifyPassword = (password: string, passwordHash: string) => bcrypt.compare(password, passwordHash);
+export function verifyToken(token: string): JwtPayload {
+  return jwt.verify(token, config.jwtSecret) as JwtPayload;
+}
 
-export const createTotpSecret = () => authenticator.generateSecret();
+// ─── Random Helpers ─────────────────────────────────
 
-export const createOtpAuthUrl = (email: string, issuer: string, secret: string) =>
-  authenticator.keyuri(email, issuer, secret);
+export function randomToken(bytes = 32): string {
+  return crypto.randomBytes(bytes).toString("hex");
+}
 
-export const verifyTotpToken = (token: string, secret: string) => {
-  const normalizedToken = token.replace(/\s/g, "");
-  return authenticator.verify({ token: normalizedToken, secret });
-};
+export function randomId(): string {
+  return crypto.randomUUID();
+}
 
-export const sha256Hex = (value: string) => crypto.createHash("sha256").update(value, "utf8").digest("hex");
+export function sha256Hex(data: string): string {
+  return crypto.createHash("sha256").update(data).digest("hex");
+}
 
-export const bytes32Hash = (value: string) => `0x${sha256Hex(value)}`;
+// ─── Recovery Codes ─────────────────────────────────
 
-export const randomId = () => crypto.randomUUID();
+export function createRecoveryCodes(): string[] {
+  const codes: string[] = [];
+  for (let i = 0; i < RECOVERY_CODES_COUNT; i++) {
+    const code = crypto.randomBytes(4).toString("hex").toUpperCase();
+    codes.push(code);
+  }
+  return codes;
+}
 
-export const randomToken = (bytes = 32) => crypto.randomBytes(bytes).toString("hex");
-
-export const hashRequestMetadata = (value: string | undefined) =>
-  bytes32Hash(value && value.length > 0 ? value : "unknown");
-
-export const createRecoveryCodes = (count = 8) =>
-  Array.from({ length: count }, () => {
-    const left = crypto.randomBytes(3).toString("hex").toUpperCase();
-    const right = crypto.randomBytes(3).toString("hex").toUpperCase();
-    return `${left}-${right}`;
-  });
-
-export const hashRecoveryCode = (code: string) => bytes32Hash(code.trim().toUpperCase());
-
-const deriveKey = (keyMaterial: string) => crypto.createHash("sha256").update(keyMaterial, "utf8").digest();
-
-export const encryptSecret = (secret: string, keyMaterial: string): EncryptedSecret => {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", deriveKey(keyMaterial), iv);
-  const ciphertext = Buffer.concat([cipher.update(secret, "utf8"), cipher.final()]);
-  const tag = cipher.getAuthTag();
-
-  return {
-    ciphertext: ciphertext.toString("base64"),
-    iv: iv.toString("base64"),
-    tag: tag.toString("base64")
-  };
-};
-
-export const decryptSecret = (encrypted: EncryptedSecret, keyMaterial: string) => {
-  const decipher = crypto.createDecipheriv(
-    "aes-256-gcm",
-    deriveKey(keyMaterial),
-    Buffer.from(encrypted.iv, "base64")
-  );
-  decipher.setAuthTag(Buffer.from(encrypted.tag, "base64"));
-
-  return Buffer.concat([
-    decipher.update(Buffer.from(encrypted.ciphertext, "base64")),
-    decipher.final()
-  ]).toString("utf8");
-};
-
-export const createRecoveryCodeHash = (code: string, keyMaterial: string) =>
-  crypto
-    .createHmac("sha256", deriveKey(keyMaterial))
-    .update(code.trim().toUpperCase(), "utf8")
-    .digest("hex");
-
-export const createRefreshTokenHash = (token: string) => bytes32Hash(`refresh:${token}`);
-
-export const signAccessToken = (
-  claims: Omit<AccessTokenClaims, "iss">,
-  privateKey: string,
-  expiresIn: jwt.SignOptions["expiresIn"] = "15m"
-) =>
-  jwt.sign({ ...claims, iss: "blockchain-mfa" as const }, privateKey, {
-    algorithm: "RS256",
-    expiresIn
-  });
-
-export const verifyAccessToken = (token: string, publicKey: string): AccessTokenClaims & jwt.JwtPayload =>
-  jwt.verify(token, publicKey, {
-    algorithms: ["RS256"],
-    issuer: "blockchain-mfa"
-  }) as AccessTokenClaims & jwt.JwtPayload;
-
-type AuditHashInput = {
-  userCommitment: string;
-  factorCommitment: string;
-  requestCommitment: string;
-  outcome: AuditOutcome;
-  occurredAt: string;
-  ipHash: string;
-  userAgentHash: string;
-};
-
-export const createAuditEventHash = (input: AuditHashInput) => {
-  const canonical = [
-    input.userCommitment,
-    input.factorCommitment,
-    input.requestCommitment,
-    input.outcome,
-    input.occurredAt,
-    input.ipHash,
-    input.userAgentHash
-  ].join("|");
-
-  return bytes32Hash(canonical);
-};
+export function createRecoveryCodeHash(
+  code: string,
+  key: string
+): string {
+  return sha256Hex(code + key);
+}

@@ -15,7 +15,10 @@ enum UserRole {
 }
 
 enum FactorType {
+  password
   totp
+  zk_passwordless
+  zk_totp
 }
 
 enum FactorStatus {
@@ -51,10 +54,11 @@ model User {
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
   lastLoginAt    DateTime?
+
   credentials    Credential[]
   factors        Factor[]
   recoveryCodes  RecoveryCode[]
-  refreshTokens  RefreshToken[]
+  sessions       Session[]
   challenges     MfaChallenge[]
   authEvents     AuthEvent[]
 }
@@ -62,8 +66,9 @@ model User {
 model Credential {
   id           String   @id @default(uuid())
   userId       String
-  type         String
-  passwordHash String
+  type         String                    // "password" | "zk_passwordless"
+  passwordHash String?                   // null for ZKPass
+  uidHash      String?                   // UID commitment for ZKPass
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -77,9 +82,24 @@ model Factor {
   type             FactorType
   status           FactorStatus @default(pending)
   label            String?
-  secretCiphertext String
-  secretIv         String
-  secretTag        String
+
+  // TOTP (encrypted)
+  secretCiphertext String?
+  secretIv         String?
+  secretTag        String?
+
+  // ZKPass
+  circuitVersion   String?
+  verifierContract String?
+  commitment       String?
+  publicKey        String?
+
+  // zkAuth
+  merkleRoot       String?
+  treeStorageUri   String?
+  lastUsedStep     Int?
+
+  // Metadata
   confirmedAt      DateTime?
   revokedAt        DateTime?
   createdAt        DateTime     @default(now())
@@ -92,6 +112,7 @@ model Factor {
 model RecoveryCode {
   id         String    @id @default(uuid())
   userId     String
+  factorId   String?                   // null = account recovery, specific = factor recovery
   codeHash   String
   usedAt     DateTime?
   createdAt  DateTime  @default(now())
@@ -100,35 +121,41 @@ model RecoveryCode {
   @@index([userId])
 }
 
-model RefreshToken {
-  id         String    @id @default(uuid())
-  userId     String
-  tokenHash  String    @unique
-  sessionId  String
-  revokedAt  DateTime?
-  expiresAt  DateTime
-  createdAt  DateTime  @default(now())
-  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+model Session {
+  id              String    @id @default(uuid())
+  userId          String
+  tokenHash       String    @unique
+  factorsUsed     Int       @default(0)
+  factorsRequired Int       @default(1)
+  ipHash          String
+  userAgentHash   String
+  revokedAt       DateTime?
+  expiresAt       DateTime
+  createdAt       DateTime  @default(now())
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
-  @@index([sessionId])
+  @@index([tokenHash])
 }
 
 model MfaChallenge {
-  id             String          @id @default(uuid())
-  userId         String
-  requestId      String          @unique
-  status         ChallengeStatus @default(pending)
-  attempts       Int             @default(0)
-  ipHash         String
-  userAgentHash  String
-  consumedAt     DateTime?
-  expiresAt      DateTime
-  createdAt      DateTime        @default(now())
-  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id            String          @id @default(uuid())
+  userId        String
+  sessionId     String?
+  requestId     String          @unique
+  factorType    FactorType?
+  status        ChallengeStatus @default(pending)
+  attempts      Int             @default(0)
+  ipHash        String
+  userAgentHash String
+  consumedAt    DateTime?
+  expiresAt     DateTime
+  createdAt     DateTime        @default(now())
+  user          User            @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, status])
   @@index([expiresAt])
+  @@index([sessionId])
 }
 
 model AuthEvent {
@@ -137,17 +164,28 @@ model AuthEvent {
   actorUserId       String?
   outcome           AuthEventOutcome
   reason            String?
+
+  // Commitments
   eventHash         String           @unique
   userCommitment    String
   factorCommitment  String
   requestCommitment String
-  requestId         String
-  ipHash            String
-  userAgentHash     String
+
+  // ZK-specific
+  proofHash         String?
+  merkleRoot        String?
+
+  // Blockchain
   anchorStatus      AuditAnchorStatus @default(queued)
   txHash            String?
   blockNumber       Int?
+  chainId           Int?
   anchorError       String?
+
+  // Metadata
+  requestId         String
+  ipHash            String
+  userAgentHash     String
   createdAt         DateTime         @default(now())
   actor             User?            @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
   anchor            AuditAnchor?
@@ -155,14 +193,39 @@ model AuthEvent {
   @@index([actorUserId])
   @@index([createdAt])
   @@index([anchorStatus])
+  @@index([eventType])
 }
 
 model AuditAnchor {
+  id              String    @id @default(uuid())
+  authEventId     String    @unique
+  mode            String
+  txHash          String
+  blockNumber     Int?
+  chainId         Int?
+  contractAddress String?
+  createdAt       DateTime  @default(now())
+  authEvent       AuthEvent @relation(fields: [authEventId], references: [id], onDelete: Cascade)
+}
+
+model ContractState {
+  id            String   @id @default(uuid())
+  name          String   @unique
+  address       String
+  chainId       Int
+  deployTxHash  String
+  abiJson       String
+  version       String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+model MerkleTreeCache {
   id          String   @id @default(uuid())
-  authEventId String   @unique
-  mode        String
-  txHash      String
-  blockNumber Int?
+  factorId    String   @unique
+  root        String
+  treeJson    String
+  storageUri  String?
   createdAt   DateTime @default(now())
-  authEvent   AuthEvent @relation(fields: [authEventId], references: [id], onDelete: Cascade)
+  updatedAt   DateTime @updatedAt
 }

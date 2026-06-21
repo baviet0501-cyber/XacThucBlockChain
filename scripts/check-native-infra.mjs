@@ -1,49 +1,32 @@
-import net from "node:net";
+// Script to check native infrastructure before running tests
+import { execSync } from "child_process";
 
-const canConnect = (port) =>
-  new Promise((resolve) => {
-    const socket = net.createConnection({ host: "127.0.0.1", port, timeout: 1500 });
+const checks = [
+  { name: "PostgreSQL", cmd: "psql --version", optional: false },
+  { name: "Node.js", cmd: "node --version", optional: false },
+  { name: "npm", cmd: "npm --version", optional: false },
+];
 
-    socket.on("connect", () => {
-      socket.end();
-      resolve(true);
-    });
-    socket.on("timeout", () => {
-      socket.destroy();
-      resolve(false);
-    });
-    socket.on("error", () => resolve(false));
-  });
+let allPassed = true;
 
-const postgresOnline = await canConnect(5432);
-const redisOnline = await canConnect(6379);
+console.log("🔍 Checking infrastructure...\n");
 
-if (!postgresOnline) {
-  console.error("PostgreSQL is not reachable at localhost:5432.");
-  console.error("");
-  console.error("This project no longer uses Docker for local infrastructure.");
-  console.error("Install PostgreSQL locally, or point DATABASE_URL to a managed PostgreSQL service such as Neon or Supabase.");
-  console.error("");
-  console.error("Native Windows setup:");
-  console.error("  winget install -e --id PostgreSQL.PostgreSQL.16");
-  console.error("");
-  console.error("Then create the dev role/database with psql:");
-  console.error("  CREATE USER mfa WITH PASSWORD 'mfa_dev_password';");
-  console.error("  CREATE DATABASE blockchain_mfa OWNER mfa;");
-  console.error("  CREATE DATABASE blockchain_mfa_test OWNER mfa;");
-  console.error("");
-  console.error("After PostgreSQL is running:");
-  console.error("  npm.cmd run db:setup:native");
-  console.error("  npm.cmd run db:migrate");
-  console.error("  npm.cmd run test:native");
-  console.error("  npm.cmd run dev");
-  process.exit(1);
+for (const check of checks) {
+  try {
+    const output = execSync(check.cmd, { encoding: "utf8", timeout: 5000 });
+    console.log(`  ✅ ${check.name}: ${output.trim()}`);
+  } catch (err) {
+    console.log(`  ❌ ${check.name}: Not found`);
+    if (!check.optional) {
+      allPassed = false;
+    }
+  }
 }
 
-console.log("PostgreSQL is reachable at localhost:5432.");
-
-if (redisOnline) {
-  console.log("Redis is reachable at localhost:6379.");
+console.log("");
+if (allPassed) {
+  console.log("✅ All infrastructure checks passed!\n");
 } else {
-  console.log("Redis is not running at localhost:6379; the API will use in-memory local dev storage unless REDIS_URL is configured.");
+  console.log("⚠️  Some checks failed. Install missing dependencies and try again.\n");
+  process.exit(1);
 }

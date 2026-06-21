@@ -1,27 +1,63 @@
-import { useState, useCallback, useMemo, useEffect } from "react";
-import { apiRequest, ApiError } from "../api";
-import type { Audit } from "../types";
+import { useState, useEffect, useCallback } from "react";
+import { auditApi } from "../api";
+import type { AuditEventResponse, AuditStatsResponse } from "@blockchain-mfa/shared";
 
-export function useAudits(apiBase: string, onError: (msg: string) => void) {
-  const [audits, setAudits] = useState<Audit[]>([]);
+interface AuditState {
+  events: AuditEventResponse[];
+  stats: AuditStatsResponse | null;
+  pagination: { page: number; limit: number; total: number; totalPages: number } | null;
+  loading: boolean;
+  error: string | null;
+}
 
-  const refresh = useCallback(async () => {
+export function useAudits() {
+  const [state, setState] = useState<AuditState>({
+    events: [],
+    stats: null,
+    pagination: null,
+    loading: true,
+    error: null,
+  });
+
+  const [page, setPage] = useState(1);
+  const [filter, setFilter] = useState<string | undefined>();
+
+  const fetch = useCallback(async () => {
+    setState((prev) => ({ ...prev, loading: true }));
     try {
-      const payload = await apiRequest<{ events: Audit[] }>(apiBase, "/v1/audit/events");
-      setAudits(payload.events);
-    } catch (error) {
-      if (error instanceof ApiError) onError(error.message);
-      else if (error instanceof Error) onError(error.message);
+      const [eventsData, statsData] = await Promise.all([
+        auditApi.events({ page, limit: 20, type: filter }),
+        auditApi.stats(),
+      ]);
+      setState({
+        events: eventsData.events,
+        stats: statsData,
+        pagination: eventsData.pagination,
+        loading: false,
+        error: null,
+      });
+    } catch (err: any) {
+      setState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err.error || "Failed to fetch audits",
+      }));
     }
-  }, [apiBase, onError]);
+  }, [page, filter]);
 
-  useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => {
+    fetch();
+  }, [fetch]);
 
-  const stats = useMemo(() => ({
-    total: audits.length,
-    success: audits.filter(a => a.outcome === "success").length,
-    anchored: audits.filter(a => a.chainMode === "evm").length
-  }), [audits]);
-
-  return { audits, stats, refresh };
+  return {
+    ...state,
+    page,
+    setPage,
+    filter,
+    setFilter: (f: string | undefined) => {
+      setFilter(f);
+      setPage(1);
+    },
+    refetch: fetch,
+  };
 }

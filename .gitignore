@@ -8,28 +8,39 @@ coverage/
 .env
 .env.*
 !.env.example
-!.env*.example
 apps/*/.env
 apps/*/.env.*
 !apps/*/.env.example
 
-# Local runtime/index data
+# Local runtime data
 .logs/
-.codegraph/
-.native-postgres/
 *.log
 npm-debug.log*
 pnpm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# Local/demo databases and generated JSON stores
-apps/api/data/*.json
+# Database
 apps/api/prisma/dev.db
 apps/api/prisma/dev.db-journal
 
-# Generated contract outputs
-contracts/artifacts/
-contracts/cache/
-contracts/typechain-types/
-contracts/ignition/deployments/
+# Hardhat
+apps/contracts/artifacts/
+apps/contracts/cache/
+apps/contracts/typechain-types/
+apps/contracts/ignition/deployments/
+
+# ZK circuits
+zkp/**/*.ptau
+zkp/**/*.zkey
+zkp/**/*.wasm
+zkp/**/*.r1cs
+zkp/**/*.sym
+
+# IDE
+.codegraph/
+.idea/
+.vscode/
+*.swp
+*.swo
+nul

@@ -1,153 +1,205 @@
-import type { AuthEventOutcome } from "@prisma/client";
-import type { BlockchainAuditService } from "../blockchain.js";
-import type { PrismaClientInstance } from "../db/prisma.js";
+import { Router, Request, Response, NextFunction } from "express";
+import { z } from "zod";
+import { prisma } from "../db/prisma.js";
+import { authGuard } from "../middleware/auth.js";
 import {
-  bytes32Hash,
-  createAuditEventHash,
-  hashRequestMetadata,
-  randomId
-} from "../security.js";
+  AppError,
+} from "@blockchain-mfa/shared";
 
-export type PublicAuditEvent = {
-  id: string;
-  userId?: string;
-  eventType: string;
-  eventHash: string;
-  txHash: string;
-  outcome: "success" | "failure";
-  reason?: string;
-  occurredAt: string;
-  chainMode: "evm" | "simulated" | "failed";
-  anchorStatus: "queued" | "anchored" | "simulated" | "failed";
-  blockNumber?: number;
-};
+const wrap =
+  (fn: (req: Request, res: Response, next: NextFunction) => Promise<void>) =>
+  (req: Request, res: Response, next: NextFunction) =>
+    fn(req, res, next).catch(next);
 
-export type AuditDraft = {
-  eventType: string;
-  actorUserId?: string;
-  userCommitmentSource: string;
-  factor: "password" | "totp" | "totp-enrollment" | "refresh" | "logout";
-  requestId: string;
-  outcome: "success" | "failure";
-  reason?: string;
-  ip?: string;
-  userAgent?: string;
-};
-
-const outcomeCode = (outcome: "success" | "failure") => (outcome === "success" ? 1 : 0);
-
-const anchorStatusFromMode = (mode: "evm" | "simulated" | "failed") => {
-  if (mode === "evm") {
-    return "anchored" as const;
-  }
-
-  return mode;
-};
-
-export const toPublicAudit = (event: {
-  id: string;
-  actorUserId: string | null;
-  eventType: string;
-  eventHash: string;
-  txHash: string | null;
-  outcome: AuthEventOutcome;
-  reason: string | null;
-  createdAt: Date;
-  anchorStatus: string;
-  blockNumber: number | null;
-  anchorError: string | null;
-}): PublicAuditEvent => ({
-  id: event.id,
-  userId: event.actorUserId ?? undefined,
-  eventType: event.eventType,
-  eventHash: event.eventHash,
-  txHash: event.txHash ?? bytes32Hash(`queued:${event.eventHash}`),
-  outcome: event.outcome,
-  reason: event.reason ?? event.anchorError ?? undefined,
-  occurredAt: event.createdAt.toISOString(),
-  chainMode:
-    event.anchorStatus === "anchored" ? "evm" : event.anchorStatus === "failed" ? "failed" : "simulated",
-  anchorStatus: event.anchorStatus as PublicAuditEvent["anchorStatus"],
-  blockNumber: event.blockNumber ?? undefined
+const eventsQuerySchema = z.object({
+  page: z.coerce.number().int().positive().default(1),
+  limit: z.coerce.number().int().positive().max(100).default(20),
+  type: z.string().optional(),
+  outcome: z.string().optional(),
+  from: z.string().optional(),
+  to: z.string().optional(),
+  anchorStatus: z.string().optional(),
 });
 
-export class AuditService {
-  constructor(
-    private readonly prisma: PrismaClientInstance,
-    private readonly blockchain: BlockchainAuditService
-  ) {}
+export function registerAuditRoutes(router: Router): Router {
+  // ── Latest events (paginated) ────────────────────
+  router.get(
+    "/audit/events",
+    authGuard,
+    wrap(async (req, res) => {
+      const { page, limit, type, outcome, from, to, anchorStatus } =
+        eventsQuerySchema.parse(req.query as any);
 
-  async create(draft: AuditDraft): Promise<PublicAuditEvent> {
-    const occurredAt = new Date().toISOString();
-    const ipHash = hashRequestMetadata(draft.ip);
-    const userAgentHash = hashRequestMetadata(draft.userAgent);
-    const userCommitment = bytes32Hash(`user:${draft.userCommitmentSource}`);
-    const factorCommitment = bytes32Hash(`factor:${draft.factor}`);
-    const requestCommitment = bytes32Hash(`request:${draft.requestId}`);
-    const eventHash = createAuditEventHash({
-      userCommitment,
-      factorCommitment,
-      requestCommitment,
-      outcome: draft.outcome,
-      occurredAt,
-      ipHash,
-      userAgentHash
-    });
-    const anchor = await this.blockchain.anchor({
-      eventHash,
-      userCommitment,
-      factorCommitment,
-      requestCommitment,
-      outcomeCode: outcomeCode(draft.outcome)
-    });
-    const authEvent = await this.prisma.authEvent.create({
-      data: {
-        id: randomId(),
-        eventType: draft.eventType,
-        actorUserId: draft.actorUserId,
-        outcome: draft.outcome,
-        reason: draft.reason,
-        eventHash,
-        userCommitment,
-        factorCommitment,
-        requestCommitment,
-        requestId: draft.requestId,
-        ipHash,
-        userAgentHash,
-        anchorStatus: anchorStatusFromMode(anchor.chainMode),
-        txHash: anchor.txHash,
-        blockNumber: anchor.blockNumber,
-        anchorError: anchor.error,
-        createdAt: new Date(occurredAt),
-        anchor: {
-          create: {
-            mode: anchor.chainMode,
-            txHash: anchor.txHash,
-            blockNumber: anchor.blockNumber
-          }
-        }
+      const where: any = {};
+
+      if (type) where.eventType = { contains: type };
+      if (outcome) where.outcome = outcome;
+      if (anchorStatus) where.anchorStatus = anchorStatus;
+      if (from || to) {
+        where.createdAt = {};
+        if (from) where.createdAt.gte = new Date(from);
+        if (to) where.createdAt.lte = new Date(to);
       }
-    });
 
-    return toPublicAudit(authEvent);
-  }
+      // Admin can see all events, regular users see only their own
+      const isAdmin = req.user?.roles?.includes("admin") || req.user?.roles?.includes("owner");
+      if (!isAdmin) {
+        where.actorUserId = req.user!.userId;
+      }
 
-  async latest(limit = 25) {
-    const events = await this.prisma.authEvent.findMany({
-      orderBy: { createdAt: "desc" },
-      take: limit
-    });
+      const events = await prisma.authEvent.findMany({
+        where,
+        include: {
+          actor: { select: { id: true, email: true } },
+        } as any,
+        orderBy: { createdAt: "desc" },
+        skip: (page - 1) * limit,
+        take: limit,
+      });
+      const total = await prisma.authEvent.count({ where });
 
-    return events.map(toPublicAudit);
-  }
+      res.json({
+        events: events.map((e: any) => ({
+          id: e.id,
+          eventType: e.eventType,
+          actor: e.actor ?? null,
+          outcome: e.outcome,
+          reason: e.reason,
+          anchorStatus: e.anchorStatus,
+          txHash: e.txHash,
+          proofHash: e.proofHash,
+          merkleRoot: e.merkleRoot,
+          createdAt: e.createdAt.toISOString(),
+        })),
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.ceil(total / limit),
+        },
+      });
+    })
+  );
 
-  async latestForUser(userId: string, limit = 10) {
-    const events = await this.prisma.authEvent.findMany({
-      where: { actorUserId: userId },
-      orderBy: { createdAt: "desc" },
-      take: limit
-    });
+  // ── Event detail ─────────────────────────────────
+  router.get(
+    "/audit/events/:id",
+    authGuard,
+    wrap(async (req, res) => {
+      const eventId = req.params.id as string;
+      const event = await prisma.authEvent.findUnique({
+        where: { id: eventId },
+        include: {
+          actor: { select: { id: true, email: true } },
+          anchor: true,
+        } as any,
+      }) as any;
 
-    return events.map(toPublicAudit);
-  }
+      if (!event) {
+        throw new AppError("AUTH_001", 404, "Event not found");
+      }
+
+      res.json({
+        event: {
+          id: event.id,
+          eventType: event.eventType,
+          actor: event.actor ?? null,
+          outcome: event.outcome,
+          reason: event.reason,
+          eventHash: event.eventHash,
+          userCommitment: event.userCommitment,
+          factorCommitment: event.factorCommitment,
+          requestCommitment: event.requestCommitment,
+          proofHash: event.proofHash,
+          merkleRoot: event.merkleRoot,
+          anchorStatus: event.anchorStatus,
+          anchor: event.anchor
+            ? {
+                mode: event.anchor.mode,
+                txHash: event.anchor.txHash,
+                blockNumber: event.anchor.blockNumber,
+                chainId: event.anchor.chainId,
+                contractAddress: event.anchor.contractAddress,
+                createdAt: event.anchor.createdAt.toISOString(),
+              }
+            : null,
+          createdAt: event.createdAt.toISOString(),
+        },
+      });
+    })
+  );
+
+  // ── Audit stats ──────────────────────────────────
+  router.get(
+    "/audit/stats",
+    authGuard,
+    wrap(async (req, res) => {
+      const isAdmin = req.user?.roles?.includes("admin") || req.user?.roles?.includes("owner");
+      const userFilter = isAdmin ? {} : { actorUserId: req.user!.userId };
+
+      const [totalEvents, successCount, failureCount, anchoredCount, simulatedCount, failedAnchor] =
+        await Promise.all([
+          prisma.authEvent.count({ where: userFilter }),
+          prisma.authEvent.count({
+            where: { ...userFilter, outcome: "success" },
+          }),
+          prisma.authEvent.count({
+            where: { ...userFilter, outcome: "failure" },
+          }),
+          prisma.authEvent.count({
+            where: { ...userFilter, anchorStatus: "anchored" },
+          }),
+          prisma.authEvent.count({
+            where: { ...userFilter, anchorStatus: "simulated" },
+          }),
+          prisma.authEvent.count({
+            where: { ...userFilter, anchorStatus: "failed" },
+          }),
+        ]);
+
+      // Get event type distribution
+      const eventsByTypeRaw = await prisma.authEvent.groupBy({
+        by: ["eventType"],
+        where: userFilter,
+        _count: true,
+        orderBy: { _count: { eventType: "desc" } },
+      });
+
+      const eventsByType: Record<string, number> = {};
+      eventsByTypeRaw.forEach((e) => {
+        eventsByType[e.eventType] = e._count;
+      });
+
+      // Get daily stats (last 30 days)
+      const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      const eventsByDayRaw = await prisma.authEvent.groupBy({
+        by: ["createdAt"],
+        where: { ...userFilter, createdAt: { gte: thirtyDaysAgo } },
+        _count: true,
+      });
+
+      // Aggregate by day
+      const dayMap = new Map<string, number>();
+      eventsByDayRaw.forEach((e) => {
+        const day = e.createdAt.toISOString().slice(0, 10);
+        dayMap.set(day, (dayMap.get(day) || 0) + e._count);
+      });
+
+      const eventsByDay = Array.from(dayMap.entries())
+        .map(([date, count]) => ({ date, count }))
+        .sort((a, b) => a.date.localeCompare(b.date));
+
+      res.json({
+        totalEvents,
+        successRate: totalEvents > 0 ? (successCount / totalEvents) * 100 : 0,
+        anchoredCount,
+        simulatedCount,
+        failedCount: failedAnchor,
+        eventsByType,
+        eventsByDay,
+      });
+    })
+  );
+
+  return router;
 }

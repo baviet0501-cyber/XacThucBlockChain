@@ -1,0 +1,292 @@
+// ─── Enums ───────────────────────────────────────────
+
+export enum UserRole {
+  Owner = "owner",
+  Admin = "admin",
+  Member = "member",
+  Viewer = "viewer",
+}
+
+export enum FactorType {
+  Password = "password",
+  Totp = "totp",
+  ZkPasswordless = "zk_passwordless",
+  ZkTotp = "zk_totp",
+}
+
+export enum FactorStatus {
+  Pending = "pending",
+  Active = "active",
+  Revoked = "revoked",
+}
+
+export enum ChallengeStatus {
+  Pending = "pending",
+  Verified = "verified",
+  Failed = "failed",
+  Expired = "expired",
+}
+
+export enum AuthEventOutcome {
+  Success = "success",
+  Failure = "failure",
+}
+
+export enum AuditAnchorStatus {
+  Queued = "queued",
+  Anchored = "anchored",
+  Simulated = "simulated",
+  Failed = "failed",
+}
+
+// ─── Error Codes ────────────────────────────────────
+
+export const ErrorCodes = {
+  // Auth
+  AUTH_001: "Invalid credentials",
+  AUTH_002: "Account locked",
+  AUTH_003: "Email already registered",
+  AUTH_004: "Invalid or expired challenge",
+  AUTH_005: "MFA required",
+  AUTH_006: "Invalid MFA token",
+  AUTH_007: "Challenge expired",
+  AUTH_008: "Too many MFA attempts",
+
+  // Factor
+  FACTOR_001: "Factor not found",
+  FACTOR_002: "Factor already active",
+  FACTOR_003: "Factor not owned by user",
+  FACTOR_004: "Invalid TOTP token",
+  FACTOR_005: "Invalid ZK proof",
+  FACTOR_006: "Invalid Merkle proof",
+  FACTOR_007: "Circuit version not supported",
+
+  // ZK
+  ZK_001: "Proving key not found",
+  ZK_002: "Verification failed",
+  ZK_003: "Invalid UID format",
+  ZK_004: "UID already registered",
+
+  // Blockchain
+  BLOCKCHAIN_001: "Contract not deployed",
+  BLOCKCHAIN_002: "Transaction failed",
+  BLOCKCHAIN_003: "Network not connected",
+
+  // Rate limit
+  RATE_001: "Rate limit exceeded",
+} as const;
+
+export type ErrorCode = keyof typeof ErrorCodes;
+
+// ─── API Types ──────────────────────────────────────
+
+export interface PublicUser {
+  id: string;
+  email: string;
+  displayName: string;
+  roles: UserRole[];
+  mfaEnabled: boolean;
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+export interface FactorInfo {
+  id: string;
+  type: FactorType;
+  status: FactorStatus;
+  label: string | null;
+  confirmedAt: string | null;
+  createdAt: string;
+}
+
+export interface TotpEnrollment {
+  factorId: string;
+  secret: string;
+  qrCode: string;
+  recoveryCodes: string[];
+}
+
+export interface ZkProofData {
+  pi_a: [string, string];
+  pi_b: [[string, string], [string, string]];
+  pi_c: [string, string];
+  pub_signals: string[];
+}
+
+export interface MerkleProofData {
+  leafHash: string;
+  branchHashes: string[];
+  path: number[];
+}
+
+export interface AuthTokens {
+  accessToken: string;
+  refreshToken: string;
+}
+
+export interface PaginatedResponse<T> {
+  data: T[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+export interface AuditEventResponse {
+  id: string;
+  eventType: string;
+  actor: { id: string; email: string } | null;
+  outcome: AuthEventOutcome;
+  reason: string | null;
+  anchorStatus: AuditAnchorStatus;
+  txHash: string | null;
+  proofHash: string | null;
+  merkleRoot: string | null;
+  createdAt: string;
+}
+
+export interface AuditStatsResponse {
+  totalEvents: number;
+  successRate: number;
+  anchoredCount: number;
+  simulatedCount: number;
+  failedCount: number;
+  eventsByType: Record<string, number>;
+  eventsByDay: Array<{ date: string; count: number }>;
+}
+
+export interface BlockchainStatusResponse {
+  connected: boolean;
+  chainId: number | null;
+  blockNumber: number | null;
+  anchorMode: "evm" | "simulated" | "off";
+  contracts: Array<{
+    name: string;
+    address: string;
+    deployed: boolean;
+  }>;
+}
+
+// ─── Request Types ──────────────────────────────────
+
+export interface RegisterRequest {
+  email: string;
+  password: string;
+  displayName: string;
+}
+
+export interface LoginRequest {
+  email: string;
+  password: string;
+}
+
+export interface VerifyChallengeRequest {
+  challengeId: string;
+  factorId: string;
+  token: string;
+  proofData?: ZkProofData;
+  merkleProof?: MerkleProofData;
+}
+
+export interface RefreshRequest {
+  refreshToken: string;
+}
+
+export interface TotpEnrollRequest {
+  label?: string;
+}
+
+export interface TotpConfirmRequest {
+  factorId: string;
+  token: string;
+}
+
+export interface ZkPassEnrollRequest {
+  uid: string;
+  commitment: string;
+  publicKey: string;
+  circuitVersion: string;
+  verifierAddress?: string;
+}
+
+export interface ZkAuthEnrollRequest {
+  merkleRoot: string;
+  treeStorageUri: string;
+  circuitVersion: string;
+  verifierAddress?: string;
+  chainId: number;
+}
+
+export interface ZkPassChallengeRequest {
+  uid: string;
+  challengeId: string;
+}
+
+export interface ZkAuthChallengeRequest {
+  challengeId: string;
+  factorId: string;
+}
+
+// ─── Response Types ─────────────────────────────────
+
+export type LoginResponse =
+  | {
+      status: "requires_mfa";
+      challengeId: string;
+      factors: FactorInfo[];
+      expiresAt: string;
+    }
+  | {
+      status: "authenticated";
+      accessToken: string;
+      refreshToken: string;
+      user: PublicUser;
+    };
+
+export interface RegisterResponse {
+  user: PublicUser;
+  totpEnrollment?: TotpEnrollment;
+  // Tokens issued immediately so the freshly registered user can call
+  // authenticated routes (e.g. /factors/totp/confirm) without re-logging in.
+  accessToken?: string;
+  refreshToken?: string;
+}
+
+export interface HealthResponse {
+  status: "ok" | "degraded";
+  timestamp: string;
+  database: "connected" | "disconnected";
+  redis: "connected" | "disconnected" | "memory";
+  blockchain: "connected" | "simulated" | "disconnected";
+}
+
+// ─── Config & Constants ─────────────────────────────
+
+export const TOTP_DIGITS = 6;
+export const TOTP_STEP = 30;
+export const TOTP_WINDOW = 1;
+export const RECOVERY_CODES_COUNT = 8;
+export const CHALLENGE_TTL_MINUTES = 5;
+export const SESSION_TTL_DAYS = 30;
+export const MAX_MFA_ATTEMPTS = 5;
+export const RATE_LIMIT_WINDOW_MS = 60_000;
+export const RATE_LIMIT_MAX_REQUESTS = 300;
+export const PASSWORD_MIN_LENGTH = 8;
+export const ZK_MERKLE_TREE_DEPTH = 8;
+export const ZK_TOTP_TIMESTEPS = 256;
+
+// ─── Custom Error Class ─────────────────────────────
+
+export class AppError extends Error {
+  constructor(
+    public code: ErrorCode,
+    public statusCode: number = 400,
+    message?: string,
+    public details?: unknown
+  ) {
+    super(message || ErrorCodes[code]);
+    this.name = "AppError";
+  }
+}
