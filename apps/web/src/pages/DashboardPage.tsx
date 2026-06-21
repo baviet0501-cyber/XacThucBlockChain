@@ -19,6 +19,8 @@ import { Skeleton } from "../components/ui/Skeleton";
 import { Button } from "../components/ui/Button";
 import { auditApi, factorApi } from "../api";
 import type { FactorInfo, AuditEventResponse } from "@blockchain-mfa/shared";
+import { useI18n } from "../hooks/useI18n";
+import type { LocaleKey } from "../i18n/en";
 import { cn } from "../lib/cn";
 
 interface DashboardProps {
@@ -26,22 +28,22 @@ interface DashboardProps {
   userName?: string;
 }
 
-function getGreeting(): string {
+function getGreetingKey(): LocaleKey {
   const h = new Date().getHours();
-  if (h < 12) return "Good morning";
-  if (h < 18) return "Good afternoon";
-  return "Good evening";
+  if (h < 12) return "dashboard.greeting.morning";
+  if (h < 18) return "dashboard.greeting.afternoon";
+  return "dashboard.greeting.evening";
 }
 
-function formatTimeAgo(dateStr: string): string {
+function formatTimeAgo(dateStr: string, t: (key: LocaleKey, vars?: Record<string, string | number>) => string): string {
   const diff = Date.now() - new Date(dateStr).getTime();
   const mins = Math.floor(diff / 60_000);
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins}m ago`;
+  if (mins < 1) return t("dashboard.justNow");
+  if (mins < 60) return t("dashboard.minutesAgo", { n: mins });
   const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) return t("dashboard.hoursAgo", { n: hours });
   const days = Math.floor(hours / 24);
-  return `${days}d ago`;
+  return t("dashboard.daysAgo", { n: days });
 }
 
 function getFactorIcon(type: string) {
@@ -75,6 +77,7 @@ export function DashboardPage({
   userName,
 }: DashboardProps) {
   const navigate = useNavigate();
+  const { t } = useI18n();
   const [factors, setFactors] = useState<FactorInfo[]>([]);
   const [recentEvents, setRecentEvents] = useState<AuditEventResponse[]>([]);
   const [loading, setLoading] = useState(true);
@@ -108,12 +111,12 @@ export function DashboardPage({
       <div className="flex items-start justify-between">
         <div>
           <h1 className="text-title text-text">
-            {getGreeting()}{userName ? `, ${userName}` : ""}
+            {t(getGreetingKey())}{userName ? `, ${userName}` : ""}
           </h1>
           <p className="mt-1 text-sm text-text-muted">
             {userEmail
-              ? "Here's your authentication overview"
-              : "Manage your authentication factors and security settings"}
+              ? t("dashboard.overview")
+              : t("dashboard.manageFactors")}
           </p>
         </div>
       </div>
@@ -126,7 +129,7 @@ export function DashboardPage({
           onClick={() => navigate("/enroll")}
         >
           <KeyRound className="h-3.5 w-3.5" />
-          Enroll MFA
+          {t("dashboard.enrollMfa")}
         </Button>
         <Button
           variant="subtle"
@@ -134,7 +137,7 @@ export function DashboardPage({
           onClick={() => navigate("/audit")}
         >
           <ScrollText className="h-3.5 w-3.5" />
-          View Audit
+          {t("dashboard.viewAudit")}
         </Button>
         <Button
           variant="subtle"
@@ -142,35 +145,35 @@ export function DashboardPage({
           onClick={() => navigate("/security")}
         >
           <ShieldCheck className="h-3.5 w-3.5" />
-          Security
+          {t("nav.security")}
         </Button>
       </div>
 
       {/* Stats */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
-          label="Active factors"
+          label={t("dashboard.stat.activeFactors")}
           value={loading ? "—" : activeFactors.length}
           icon={ShieldCheck}
           tone="primary"
           loading={loading}
         />
         <StatCard
-          label="Total factors"
+          label={t("dashboard.stat.totalFactors")}
           value={loading ? "—" : factors.length}
           icon={Fingerprint}
           tone="purple"
           loading={loading}
         />
         <StatCard
-          label="Recent success"
+          label={t("dashboard.stat.recentSuccess")}
           value={loading ? "—" : successCount}
           icon={CheckCircle2}
           tone="green"
           loading={loading}
         />
         <StatCard
-          label="Recent events"
+          label={t("dashboard.stat.recentEvents")}
           value={loading ? "—" : recentEvents.length}
           icon={Activity}
           tone="yellow"
@@ -183,14 +186,14 @@ export function DashboardPage({
         {/* Factors */}
         <Card>
           <CardHeader>
-            <CardTitle>Authentication factors</CardTitle>
+            <CardTitle>{t("dashboard.factors")}</CardTitle>
             <Button
               size="sm"
               variant="secondary"
               onClick={() => navigate("/enroll")}
             >
               <Plus className="h-3.5 w-3.5" />
-              Add
+              {t("dashboard.add")}
             </Button>
           </CardHeader>
 
@@ -203,12 +206,12 @@ export function DashboardPage({
           ) : factors.length === 0 ? (
             <EmptyState
               icon={ShieldCheck}
-              title="No factors configured"
-              description="Add an authentication factor to secure your account."
+              title={t("dashboard.noFactors")}
+              description={t("dashboard.noFactorsDesc")}
               action={
                 <Button size="sm" onClick={() => navigate("/enroll")}>
                   <Plus className="h-3.5 w-3.5" />
-                  Enroll factor
+                  {t("dashboard.enrollFactor")}
                 </Button>
               }
             />
@@ -256,12 +259,12 @@ export function DashboardPage({
         {/* Recent Audit Events */}
         <Card>
           <CardHeader>
-            <CardTitle>Recent activity</CardTitle>
+            <CardTitle>{t("dashboard.recentActivity")}</CardTitle>
             <button
               onClick={() => navigate("/audit")}
               className="flex items-center gap-1 text-micro font-semibold text-primary-600 hover:text-primary-700 dark:text-primary-400"
             >
-              View all <ArrowRight className="h-3 w-3" />
+              {t("dashboard.viewAll")} <ArrowRight className="h-3 w-3" />
             </button>
           </CardHeader>
 
@@ -274,8 +277,8 @@ export function DashboardPage({
           ) : recentEvents.length === 0 ? (
             <EmptyState
               icon={Clock}
-              title="No events yet"
-              description="Authentication events will appear here."
+              title={t("dashboard.noEvents")}
+              description={t("dashboard.noEventsDesc")}
             />
           ) : (
             <div className="divide-y divide-border-default stagger-children">
@@ -298,7 +301,7 @@ export function DashboardPage({
                         {event.eventType}
                       </p>
                       <p className="text-micro text-text-subtle">
-                        {event.actor?.email || "anonymous"}
+                        {event.actor?.email || t("dashboard.anonymous")}
                         {event.reason ? ` · ${event.reason}` : ""}
                       </p>
                     </div>
@@ -317,7 +320,7 @@ export function DashboardPage({
                       {event.anchorStatus}
                     </Badge>
                     <span className="text-micro text-text-subtle">
-                      {formatTimeAgo(event.createdAt)}
+                      {formatTimeAgo(event.createdAt, t)}
                     </span>
                   </div>
                 </div>

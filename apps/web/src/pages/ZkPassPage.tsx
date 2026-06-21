@@ -16,8 +16,10 @@ import { CopyButton } from "../components/ui/CopyButton";
 import { toast } from "../components/ui/Toast";
 import { factorApi } from "../api";
 import { deriveKey } from "../zkp";
+import { useI18n } from "../hooks/useI18n";
 
 export function ZKPassPage() {
+  const { t } = useI18n();
   const [uid, setUid] = useState("");
   const [commitment, setCommitment] = useState("");
   const [publicKey, setPublicKey] = useState("");
@@ -44,13 +46,13 @@ export function ZKPassPage() {
     localStorage.setItem("zkpass:privateKey", privateKey);
     localStorage.setItem("zkpass:uid", uid);
 
-    toast("Key pair generated! You can now enroll.", "success");
+    toast(t("zkpass.keysGenerated"), "success");
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!commitment || !publicKey) {
-      toast("Please generate a key pair first", "error");
+      toast(t("zkpass.genFirst"), "error");
       return;
     }
 
@@ -66,13 +68,40 @@ export function ZKPassPage() {
         factorId: data.factorId,
         recoveryPhrase: data.recoveryPhrase,
       });
-      toast("ZKPass enrolled successfully!", "success");
+      toast(t("zkpass.enrolled"), "success");
     } catch (err: any) {
-      toast(err.error || "Enrollment failed", "error");
+      toast(err.error || t("zkpass.enrollFailed"), "error");
     } finally {
       setLoading(false);
     }
   };
+
+  const steps = [
+    {
+      num: 1,
+      icon: Fingerprint,
+      title: t("zkpass.step1.title"),
+      desc: t("zkpass.step1.desc"),
+    },
+    {
+      num: 2,
+      icon: Key,
+      title: t("zkpass.step2.title"),
+      desc: t("zkpass.step2.desc"),
+    },
+    {
+      num: 3,
+      icon: Lock,
+      title: t("zkpass.step3.title"),
+      desc: t("zkpass.step3.desc"),
+    },
+    {
+      num: 4,
+      icon: Zap,
+      title: t("zkpass.step4.title"),
+      desc: t("zkpass.step4.desc"),
+    },
+  ];
 
   if (result) {
     return (
@@ -82,9 +111,9 @@ export function ZKPassPage() {
             <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-green-50 text-accent-green-600 dark:bg-accent-green-500/10 dark:text-accent-green-400">
               <CheckCircle2 className="h-6 w-6" />
             </div>
-            <h2 className="text-subtitle text-text">ZKPass enrolled!</h2>
+            <h2 className="text-subtitle text-text">{t("zkpass.enrolledTitle")}</h2>
             <p className="mt-1 text-sm text-text-muted">
-              Passwordless authentication is now configured
+              {t("zkpass.enrolledDesc")}
             </p>
           </div>
 
@@ -92,7 +121,7 @@ export function ZKPassPage() {
             <div className="mb-2 flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-accent-yellow-600 dark:text-accent-yellow-400" />
               <p className="text-sm font-semibold text-accent-yellow-800 dark:text-accent-yellow-300">
-                Save your recovery phrase
+                {t("zkpass.saveRecovery")}
               </p>
             </div>
             <code className="block select-all rounded-lg border border-accent-yellow-200 bg-white px-4 py-3 text-center font-mono text-sm text-surface-800 dark:border-accent-yellow-500/20 dark:bg-surface-900 dark:text-surface-200">
@@ -102,42 +131,15 @@ export function ZKPassPage() {
               <CopyButton value={result.recoveryPhrase} />
             </div>
             <p className="mt-2 text-micro text-accent-yellow-700 dark:text-accent-yellow-400/80">
-              This phrase can recover your UID. Keep it secret and secure.
+              {t("zkpass.recoveryNote")}
             </p>
           </div>
 
-          <CodeBlock value={result.factorId} label="Factor ID" />
+          <CodeBlock value={result.factorId} label={t("zkpass.factorId")} />
         </Card>
       </div>
     );
   }
-
-  const steps = [
-    {
-      num: 1,
-      icon: Fingerprint,
-      title: "Enter your UID",
-      desc: "Your unique identifier for passwordless login",
-    },
-    {
-      num: 2,
-      icon: Key,
-      title: "Generate key pair",
-      desc: "ZK proof key derived from your UID",
-    },
-    {
-      num: 3,
-      icon: Lock,
-      title: "Commitment on-chain",
-      desc: "Commitment stored without revealing your key",
-    },
-    {
-      num: 4,
-      icon: Zap,
-      title: "Login with proof",
-      desc: "Use only UID + ZK proof — no password needed",
-    },
-  ];
 
   return (
     <div className="mx-auto max-w-lg animate-fade-in">
@@ -145,9 +147,9 @@ export function ZKPassPage() {
         <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-purple-50 text-accent-purple-600 dark:bg-accent-purple-500/10 dark:text-accent-purple-400">
           <Fingerprint className="h-6 w-6" />
         </div>
-        <h1 className="text-title text-text">ZKPass passwordless auth</h1>
+        <h1 className="text-title text-text">{t("zkpass.title")}</h1>
         <p className="mt-1 text-sm text-text-muted">
-          Register for zero-knowledge proof-based authentication
+          {t("zkpass.subtitle")}
         </p>
       </div>
 
@@ -157,7 +159,7 @@ export function ZKPassPage() {
           const Icon = s.icon;
           return (
             <div
-              key={s.title}
+              key={s.num}
               className="rounded-xl border border-border-default bg-surface-card p-4 transition-colors hover:border-border-strong hover:bg-surface-card-hover"
             >
               <div className="mb-2 flex items-center gap-2">
@@ -178,12 +180,12 @@ export function ZKPassPage() {
       <Card padding="lg">
         <form onSubmit={handleSubmit} className="space-y-4">
           <Input
-            label="UID (User Identifier)"
+            label={t("zkpass.uid")}
             placeholder="yourname@domain"
             value={uid}
             onChange={(e) => setUid(e.target.value)}
             required
-            hint="This will be your unique identifier for passwordless login"
+            hint={t("zkpass.uidHint")}
           />
 
           <Button
@@ -193,16 +195,16 @@ export function ZKPassPage() {
             className="w-full"
           >
             <Key className="h-4 w-4" />
-            Generate key pair & commitment
+            {t("zkpass.generateKeys")}
           </Button>
 
           {commitment && (
             <div className="space-y-3 animate-fade-in">
-              <CodeBlock value={commitment} label="Commitment" />
-              <CodeBlock value={publicKey} label="Public key" />
+              <CodeBlock value={commitment} label={t("zkpass.commitment")} />
+              <CodeBlock value={publicKey} label={t("zkpass.publicKey")} />
               <div className="flex items-center gap-2">
                 <Badge variant="success" dot>
-                  Ready for enrollment
+                  {t("zkpass.ready")}
                 </Badge>
               </div>
             </div>
@@ -215,7 +217,7 @@ export function ZKPassPage() {
             className="w-full"
             disabled={!commitment}
           >
-            Enroll ZKPass factor
+            {t("zkpass.submit")}
           </Button>
         </form>
       </Card>

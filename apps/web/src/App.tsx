@@ -7,6 +7,7 @@ import {
 } from "react-router-dom";
 import { Shell } from "./components/layout/Shell";
 import { ThemeInitializer } from "./components/layout/ThemeInitializer";
+import { I18nProvider } from "./hooks/useI18n";
 import { useSession } from "./hooks/useSession";
 import { LoginPage } from "./pages/LoginPage";
 import { RegisterPage } from "./pages/RegisterPage";
@@ -133,9 +134,9 @@ function AppRoutes() {
 
 export default function App() {
   return (
-    <>
+    <I18nProvider>
       <ThemeInitializer />
       <AppRoutes />
-    </>
+    </I18nProvider>
   );
 }

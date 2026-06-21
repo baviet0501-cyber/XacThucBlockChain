@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   UserPlus,
@@ -14,6 +14,7 @@ import {
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
 import { cn } from "../lib/cn";
+import { useI18n } from "../hooks/useI18n";
 
 interface Step {
   title: string;
@@ -24,57 +25,59 @@ interface Step {
   detail: string;
 }
 
-const steps: Step[] = [
-  {
-    title: "Create Account",
-    description: "Register with email and password",
-    icon: UserPlus,
-    action: "Register now",
-    path: "/register",
-    detail:
-      "Create your account to start using Multi-Factor Authentication. You'll need a valid email and a strong password.",
-  },
-  {
-    title: "Set Up Authenticator",
-    description: "Enable TOTP as your first factor",
-    icon: Smartphone,
-    action: "Set up MFA",
-    path: "/enroll",
-    detail:
-      "Download Google Authenticator on your phone, scan the QR code, and enter the 6-digit code to activate TOTP.",
-  },
-  {
-    title: "Login with MFA",
-    description: "Test the full authentication flow",
-    icon: KeyRound,
-    action: "Try login",
-    path: "/login",
-    detail:
-      "Login with your email and password, then enter the TOTP code from Google Authenticator. Both factors required!",
-  },
-  {
-    title: "ZKPass Passwordless",
-    description: "Zero-knowledge proof authentication",
-    icon: Fingerprint,
-    action: "Explore ZKPass",
-    path: "/zkpass",
-    detail:
-      "ZKPass uses zk-SNARKs to authenticate without revealing your password. Your UID commitment is stored on-chain.",
-  },
-  {
-    title: "Audit Trail",
-    description: "See events anchored to blockchain",
-    icon: ScrollText,
-    action: "View audits",
-    path: "/audit",
-    detail:
-      "Every authentication event is cryptographically hashed and anchored to the blockchain for tamper-proof auditing.",
-  },
-];
+const icons = [UserPlus, Smartphone, KeyRound, Fingerprint, ScrollText];
+const paths = ["/register", "/enroll", "/login", "/zkpass", "/audit"];
 
 export function OnboardingPage() {
+  const { t } = useI18n();
   const [currentStep, setCurrentStep] = useState(0);
   const navigate = useNavigate();
+
+  const steps: Step[] = useMemo(
+    () => [
+      {
+        title: t("onboarding.s1.title"),
+        description: t("onboarding.s1.desc"),
+        icon: icons[0],
+        action: t("onboarding.s1.action"),
+        path: paths[0],
+        detail: t("onboarding.s1.detail"),
+      },
+      {
+        title: t("onboarding.s2.title"),
+        description: t("onboarding.s2.desc"),
+        icon: icons[1],
+        action: t("onboarding.s2.action"),
+        path: paths[1],
+        detail: t("onboarding.s2.detail"),
+      },
+      {
+        title: t("onboarding.s3.title"),
+        description: t("onboarding.s3.desc"),
+        icon: icons[2],
+        action: t("onboarding.s3.action"),
+        path: paths[2],
+        detail: t("onboarding.s3.detail"),
+      },
+      {
+        title: t("onboarding.s4.title"),
+        description: t("onboarding.s4.desc"),
+        icon: icons[3],
+        action: t("onboarding.s4.action"),
+        path: paths[3],
+        detail: t("onboarding.s4.detail"),
+      },
+      {
+        title: t("onboarding.s5.title"),
+        description: t("onboarding.s5.desc"),
+        icon: icons[4],
+        action: t("onboarding.s5.action"),
+        path: paths[4],
+        detail: t("onboarding.s5.detail"),
+      },
+    ],
+    [t],
+  );
 
   const step = steps[currentStep];
   const isLast = currentStep === steps.length - 1;
@@ -88,9 +91,9 @@ export function OnboardingPage() {
         <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary-50 text-primary-600 dark:bg-primary-500/10 dark:text-primary-400">
           <Rocket className="h-6 w-6" />
         </div>
-        <h1 className="text-title text-text">Getting started</h1>
+        <h1 className="text-title text-text">{t("onboarding.title")}</h1>
         <p className="mt-1 text-sm text-text-muted">
-          Follow these steps to set up your secure authentication
+          {t("onboarding.subtitle")}
         </p>
       </div>
 
@@ -162,7 +165,7 @@ export function OnboardingPage() {
             disabled={isFirst}
           >
             <ArrowLeft className="h-4 w-4" />
-            Back
+            {t("onboarding.back")}
           </Button>
 
           <div className="flex gap-3">
@@ -181,7 +184,7 @@ export function OnboardingPage() {
                 }
               }}
             >
-              {isLast ? "Finish" : "Next"}
+              {isLast ? t("onboarding.finish") : t("onboarding.next")}
               {!isLast && <ArrowRight className="h-4 w-4" />}
             </Button>
           </div>
@@ -190,7 +193,7 @@ export function OnboardingPage() {
 
       {/* Step counter */}
       <p className="mt-4 text-center text-micro text-text-subtle">
-        Step {currentStep + 1} of {steps.length}
+        {t("onboarding.step", { cur: currentStep + 1, total: steps.length })}
       </p>
     </div>
   );

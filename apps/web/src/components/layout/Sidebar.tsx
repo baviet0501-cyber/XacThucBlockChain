@@ -15,39 +15,45 @@ import {
 } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { useHealth } from "../../hooks/useHealth";
+import { useI18n } from "../../hooks/useI18n";
+import type { LocaleKey } from "../../i18n/en";
 
 interface NavItem {
   to: string;
-  label: string;
+  /** Locale dictionary key for the label. */
+  labelKey: LocaleKey;
   icon: React.ComponentType<{ className?: string }>;
 }
 
 interface NavGroup {
-  label: string;
+  /** Locale dictionary key for the group heading. */
+  labelKey: LocaleKey;
+  /** Marker used by the show/hide logic for the Account group. */
+  id: string;
   items: NavItem[];
 }
 
 const mainNav: NavItem[] = [
-  { to: "/", label: "Dashboard", icon: LayoutDashboard },
-  { to: "/security", label: "Security", icon: ShieldCheck },
-  { to: "/audit", label: "Audit Trail", icon: ScrollText },
+  { to: "/", labelKey: "nav.dashboard", icon: LayoutDashboard },
+  { to: "/security", labelKey: "nav.security", icon: ShieldCheck },
+  { to: "/audit", labelKey: "nav.audit", icon: ScrollText },
 ];
 
 const authNav: NavItem[] = [
-  { to: "/enroll", label: "Enroll MFA", icon: KeyRound },
-  { to: "/zkpass", label: "ZKPass", icon: Fingerprint },
+  { to: "/enroll", labelKey: "nav.enroll", icon: KeyRound },
+  { to: "/zkpass", labelKey: "nav.zkpass", icon: Fingerprint },
 ];
 
 const accountNav: NavItem[] = [
-  { to: "/login", label: "Login", icon: LogIn },
-  { to: "/register", label: "Register", icon: UserPlus },
-  { to: "/onboarding", label: "Onboarding", icon: Rocket },
+  { to: "/login", labelKey: "common.signIn", icon: LogIn },
+  { to: "/register", labelKey: "common.createAccount", icon: UserPlus },
+  { to: "/onboarding", labelKey: "nav.onboarding", icon: Rocket },
 ];
 
 const groups: { auth: boolean; group: NavGroup }[] = [
-  { auth: true, group: { label: "Main", items: mainNav } },
-  { auth: true, group: { label: "Authentication", items: authNav } },
-  { auth: false, group: { label: "Account", items: accountNav } },
+  { auth: true, group: { id: "main", labelKey: "sidebar.main", items: mainNav } },
+  { auth: true, group: { id: "authentication", labelKey: "sidebar.authentication", items: authNav } },
+  { auth: false, group: { id: "account", labelKey: "sidebar.account", items: accountNav } },
 ];
 
 export interface SidebarProps {
@@ -59,6 +65,7 @@ export interface SidebarProps {
 }
 
 function Logo({ collapsed }: { collapsed: boolean }) {
+  const { t } = useI18n();
   return (
     <div className="flex items-center gap-3 overflow-hidden">
       <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-primary-500 to-accent-purple-600 shadow-sm shadow-primary-500/20">
@@ -67,10 +74,10 @@ function Logo({ collapsed }: { collapsed: boolean }) {
       {!collapsed && (
         <div className="min-w-0">
           <h1 className="truncate text-sm font-bold leading-tight text-gradient">
-            BlockMFA
+            {t("common.appName")}
           </h1>
           <p className="truncate text-micro text-text-subtle">
-            Auth Suite
+            {t("common.appTagline")}
           </p>
         </div>
       )}
@@ -87,13 +94,15 @@ function NavButton({
   collapsed: boolean;
   onCloseMobile: () => void;
 }) {
+  const { t } = useI18n();
   const Icon = item.icon;
+  const label = t(item.labelKey);
   return (
     <NavLink
       to={item.to}
       end={item.to === "/"}
       onClick={onCloseMobile}
-      title={collapsed ? item.label : undefined}
+      title={collapsed ? label : undefined}
       className={({ isActive }) =>
         cn(
           "group relative flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-all duration-150",
@@ -115,7 +124,7 @@ function NavButton({
               isActive && "text-primary-600 dark:text-primary-400",
             )}
           />
-          {!collapsed && <span className="truncate">{item.label}</span>}
+          {!collapsed && <span className="truncate">{label}</span>}
         </>
       )}
     </NavLink>
@@ -124,6 +133,7 @@ function NavButton({
 
 function SystemStatus({ collapsed }: { collapsed: boolean }) {
   const { health } = useHealth();
+  const { t } = useI18n();
   const ok = health?.status === "ok";
   return (
     <div
@@ -131,7 +141,7 @@ function SystemStatus({ collapsed }: { collapsed: boolean }) {
         "flex items-center gap-2 rounded-lg border border-border-default bg-surface-card-hover px-3 py-2",
         collapsed && "justify-center",
       )}
-      title={ok ? "All systems operational" : "System degraded"}
+      title={ok ? t("sidebar.systemsOperational") : t("sidebar.degraded")}
     >
       <span className="relative flex h-2 w-2">
         <span
@@ -149,7 +159,7 @@ function SystemStatus({ collapsed }: { collapsed: boolean }) {
       </span>
       {!collapsed && (
         <span className="text-micro font-medium text-text-muted">
-          {ok ? "Systems operational" : "Degraded"}
+          {ok ? t("sidebar.systemsOperational") : t("sidebar.degraded")}
         </span>
       )}
     </div>
@@ -164,6 +174,7 @@ export function Sidebar({
   onCloseMobile,
 }: SidebarProps) {
   const navigate = useNavigate();
+  const { t } = useI18n();
 
   return (
     <>
@@ -188,7 +199,7 @@ export function Sidebar({
           <button
             onClick={onCloseMobile}
             className="rounded-md p-1.5 text-text-subtle hover:bg-surface-card-hover hover:text-text lg:hidden"
-            aria-label="Close menu"
+            aria-label={t("ui.closeMenu")}
           >
             <X className="h-4 w-4" />
           </button>
@@ -197,13 +208,17 @@ export function Sidebar({
         {/* Nav */}
         <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-4">
           {groups.map(({ auth, group }) => {
-            if (auth === isAuthenticated && group.label === "Account")
+            // Hide the Account group when its visibility (auth) matches
+            // the current auth state — i.e. hide login/register links once
+            // logged in, and hide them for guests too (they have the
+            // full-screen auth pages instead).
+            if (auth === isAuthenticated && group.id === "account")
               return null;
             return (
-              <div key={group.label}>
+              <div key={group.id}>
                 {!collapsed && (
                   <p className="mb-2 px-3 text-micro font-semibold uppercase tracking-widest text-text-subtle">
-                    {group.label}
+                    {t(group.labelKey)}
                   </p>
                 )}
                 <div className="space-y-0.5">
@@ -230,13 +245,13 @@ export function Sidebar({
               className="flex w-full items-center gap-2 rounded-lg border border-dashed border-border-strong px-3 py-2 text-xs font-medium text-text-muted transition-colors hover:border-primary-400 hover:text-primary-600"
             >
               <Activity className="h-3.5 w-3.5" />
-              Take the tour
+              {t("sidebar.takeTour")}
             </button>
           )}
           <button
             onClick={onToggleCollapse}
             className="hidden w-full items-center justify-center rounded-lg p-1.5 text-text-subtle transition-colors hover:bg-surface-card-hover hover:text-text lg:flex"
-            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-label={collapsed ? t("ui.expandSidebar") : t("ui.collapseSidebar")}
           >
             <ChevronLeft
               className={cn(

@@ -16,20 +16,26 @@ import { StatCard } from "../components/ui/StatCard";
 import { EmptyState } from "../components/ui/EmptyState";
 import { Skeleton } from "../components/ui/Skeleton";
 import { useAudits } from "../hooks/useAudits";
+import { useI18n } from "../hooks/useI18n";
+import type { LocaleKey } from "../i18n/en";
 import { cn } from "../lib/cn";
 
-function formatTimeAgo(dateStr: string): string {
+function formatTimeAgo(
+  dateStr: string,
+  t: (key: LocaleKey, vars?: Record<string, string | number>) => string,
+): string {
   const diff = Date.now() - new Date(dateStr).getTime();
   const mins = Math.floor(diff / 60_000);
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins}m ago`;
+  if (mins < 1) return t("dashboard.justNow");
+  if (mins < 60) return t("dashboard.minutesAgo", { n: mins });
   const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) return t("dashboard.hoursAgo", { n: hours });
   const days = Math.floor(hours / 24);
-  return `${days}d ago`;
+  return t("dashboard.daysAgo", { n: days });
 }
 
 export function AuditPage() {
+  const { t } = useI18n();
   const {
     events,
     stats,
@@ -45,38 +51,36 @@ export function AuditPage() {
     <div className="space-y-8 animate-fade-in">
       {/* Header */}
       <div>
-        <h1 className="text-title text-text">Audit trail</h1>
-        <p className="mt-1 text-sm text-text-muted">
-          View all authentication events anchored to the blockchain
-        </p>
+        <h1 className="text-title text-text">{t("audit.title")}</h1>
+        <p className="mt-1 text-sm text-text-muted">{t("audit.subtitle")}</p>
       </div>
 
       {/* Stats */}
       {stats && (
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <StatCard
-            label="Total events"
+            label={t("audit.stat.total")}
             value={stats.totalEvents}
             icon={ScrollText}
             tone="primary"
             loading={loading}
           />
           <StatCard
-            label="Success rate"
+            label={t("audit.stat.successRate")}
             value={`${stats.successRate.toFixed(1)}%`}
             icon={CheckCircle2}
             tone="green"
             loading={loading}
           />
           <StatCard
-            label="Anchored to chain"
+            label={t("audit.stat.anchored")}
             value={stats.anchoredCount}
             icon={Link2}
             tone="purple"
             loading={loading}
           />
           <StatCard
-            label="Simulated"
+            label={t("audit.stat.simulated")}
             value={stats.simulatedCount}
             icon={AlertCircle}
             tone="yellow"
@@ -94,17 +98,17 @@ export function AuditPage() {
             onChange={(e) => setFilter(e.target.value || undefined)}
             className="h-10 rounded-lg border border-border-default bg-input-bg pl-9 pr-8 text-sm text-text transition-all shadow-xs hover:border-border-strong focus:border-transparent focus:outline-none focus:ring-2 focus:ring-ring"
           >
-            <option value="">All event types</option>
-            <option value="auth.login">Login events</option>
-            <option value="factor">Factor events</option>
-            <option value="auth.register">Registration</option>
-            <option value="success">Success only</option>
-            <option value="failure">Failure only</option>
+            <option value="">{t("audit.filter.all")}</option>
+            <option value="auth.login">{t("audit.filter.login")}</option>
+            <option value="factor">{t("audit.filter.factor")}</option>
+            <option value="auth.register">{t("audit.filter.register")}</option>
+            <option value="success">{t("audit.filter.success")}</option>
+            <option value="failure">{t("audit.filter.failure")}</option>
           </select>
         </div>
         {pagination && (
           <span className="text-micro text-text-subtle">
-            {pagination.total} total events
+            {t("audit.totalEvents", { n: pagination.total })}
           </span>
         )}
       </div>
@@ -120,8 +124,8 @@ export function AuditPage() {
         ) : events.length === 0 ? (
           <EmptyState
             icon={Inbox}
-            title="No events found"
-            description="No audit events match the current filter."
+            title={t("audit.noEvents")}
+            description={t("audit.noEventsDesc")}
           />
         ) : (
           <div className="divide-y divide-border-default">
@@ -150,7 +154,7 @@ export function AuditPage() {
                       {event.eventType}
                     </p>
                     <p className="text-micro text-text-subtle">
-                      {event.actor?.email || "anonymous"}
+                      {event.actor?.email || t("audit.anonymous")}
                       {event.reason ? ` · ${event.reason}` : ""}
                     </p>
                   </div>
@@ -175,7 +179,7 @@ export function AuditPage() {
                     {event.anchorStatus}
                   </Badge>
                   <span className="min-w-[60px] text-right text-micro text-text-subtle">
-                    {formatTimeAgo(event.createdAt)}
+                    {formatTimeAgo(event.createdAt, t)}
                   </span>
                 </div>
               </div>

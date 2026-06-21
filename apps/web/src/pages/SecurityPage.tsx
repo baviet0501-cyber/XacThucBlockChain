@@ -23,10 +23,13 @@ import { Skeleton } from "../components/ui/Skeleton";
 import { toast } from "../components/ui/Toast";
 import { factorApi } from "../api";
 import type { FactorInfo } from "@blockchain-mfa/shared";
+import { useI18n } from "../hooks/useI18n";
+import type { LocaleKey } from "../i18n/en";
 import { cn } from "../lib/cn";
 
 export function SecurityPage() {
   const navigate = useNavigate();
+  const { t } = useI18n();
   const [factors, setFactors] = useState<FactorInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [revoking, setRevoking] = useState<string | null>(null);
@@ -36,7 +39,7 @@ export function SecurityPage() {
       const data = await factorApi.list();
       setFactors(data.factors);
     } catch {
-      toast("Failed to load factors", "error");
+      toast(t("security.loadFailed"), "error");
     } finally {
       setLoading(false);
     }
@@ -50,10 +53,10 @@ export function SecurityPage() {
     setRevoking(id);
     try {
       await factorApi.revoke(id);
-      toast("Factor revoked", "success");
+      toast(t("security.factorRevoked"), "success");
       fetchFactors();
     } catch (err: any) {
-      toast(err.error || "Failed to revoke factor", "error");
+      toast(err.error || t("security.revokeFailed"), "error");
     } finally {
       setRevoking(null);
     }
@@ -85,16 +88,16 @@ export function SecurityPage() {
     }
   };
 
-  const getFactorDesc = (type: string) => {
+  const getFactorDescKey = (type: string): LocaleKey => {
     switch (type) {
       case "totp":
-        return "Time-based One-Time Password (Google Authenticator)";
+        return "security.factorDesc.totp";
       case "zk_passwordless":
-        return "Passwordless authentication with Zero-Knowledge Proofs";
+        return "security.factorDesc.zk_passwordless";
       case "zk_totp":
-        return "Zero-Knowledge TOTP with on-chain verification";
+        return "security.factorDesc.zk_totp";
       default:
-        return type;
+        return "security.factorDesc.totp";
     }
   };
 
@@ -104,24 +107,22 @@ export function SecurityPage() {
     <div className="space-y-8 animate-fade-in">
       {/* Header */}
       <div>
-        <h1 className="text-title text-text">Security</h1>
-        <p className="mt-1 text-sm text-text-muted">
-          Manage your authentication factors and security settings
-        </p>
+        <h1 className="text-title text-text">{t("security.title")}</h1>
+        <p className="mt-1 text-sm text-text-muted">{t("security.subtitle")}</p>
       </div>
 
       {/* Factors */}
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>Authentication factors</CardTitle>
+            <CardTitle>{t("security.factors")}</CardTitle>
             <CardDescription>
-              {activeCount} active factor{activeCount !== 1 ? "s" : ""}
+              {t("security.activeCount", { n: activeCount })}
             </CardDescription>
           </div>
           <Button size="sm" onClick={() => navigate("/enroll")}>
             <Plus className="h-3.5 w-3.5" />
-            Add factor
+            {t("security.addFactor")}
           </Button>
         </CardHeader>
 
@@ -134,12 +135,12 @@ export function SecurityPage() {
         ) : factors.length === 0 ? (
           <EmptyState
             icon={ShieldPlus}
-            title="No factors configured"
-            description="Add an authentication factor to secure your account."
+            title={t("security.noFactors")}
+            description={t("security.noFactorsDesc")}
             action={
               <Button size="sm" onClick={() => navigate("/enroll")}>
                 <Plus className="h-3.5 w-3.5" />
-                Enroll factor
+                {t("security.enrollFactor")}
               </Button>
             }
           />
@@ -175,16 +176,21 @@ export function SecurityPage() {
                         dot
                         size="sm"
                       >
-                        {f.status}
+                        {f.status === "active"
+                          ? t("security.statusActive")
+                          : f.status === "pending"
+                            ? t("security.statusPending")
+                            : f.status}
                       </Badge>
                     </div>
                     <p className="mt-0.5 text-caption text-text-muted">
-                      {getFactorDesc(f.type)}
+                      {t(getFactorDescKey(f.type))}
                     </p>
                     {f.confirmedAt && (
                       <p className="mt-1 text-micro text-text-subtle">
-                        Confirmed{" "}
-                        {new Date(f.confirmedAt).toLocaleDateString()}
+                        {t("security.confirmedOn", {
+                          date: new Date(f.confirmedAt).toLocaleDateString(),
+                        })}
                       </p>
                     )}
                   </div>
@@ -198,7 +204,7 @@ export function SecurityPage() {
                     onClick={() => handleRevoke(f.id)}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    Revoke
+                    {t("security.revoke")}
                   </Button>
                 )}
               </div>
@@ -210,31 +216,31 @@ export function SecurityPage() {
       {/* Security Tips */}
       <Card>
         <CardHeader>
-          <CardTitle>Security tips</CardTitle>
+          <CardTitle>{t("security.tipsTitle")}</CardTitle>
         </CardHeader>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <TipCard
             icon={ShieldCheck}
-            title="Enable multiple factors"
-            description="Use at least two different authentication methods for maximum security."
+            title={t("security.tip.multiFactor.title")}
+            description={t("security.tip.multiFactor.desc")}
             tone="primary"
           />
           <TipCard
             icon={Smartphone}
-            title="Use Google Authenticator"
-            description="TOTP codes expire every 30 seconds and are generated offline on your device."
+            title={t("security.tip.authenticator.title")}
+            description={t("security.tip.authenticator.desc")}
             tone="green"
           />
           <TipCard
             icon={Fingerprint}
-            title="Try ZKPass passwordless"
-            description="Zero-knowledge proofs allow authentication without revealing your password."
+            title={t("security.tip.zkpass.title")}
+            description={t("security.tip.zkpass.desc")}
             tone="purple"
           />
           <TipCard
             icon={AlertTriangle}
-            title="Save recovery codes"
-            description="Store your recovery codes safely. They're your backup if you lose access."
+            title={t("security.tip.recovery.title")}
+            description={t("security.tip.recovery.desc")}
             tone="yellow"
           />
         </div>

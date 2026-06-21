@@ -14,6 +14,8 @@ import { Input } from "../components/ui/Input";
 import { Button } from "../components/ui/Button";
 import { toast } from "../components/ui/Toast";
 import { BrandPanel } from "../components/auth/BrandPanel";
+import { LocaleToggle } from "../components/ui/LocaleToggle";
+import { useI18n } from "../hooks/useI18n";
 import { authApi } from "../api";
 import type { FactorInfo } from "@blockchain-mfa/shared";
 import { cn } from "../lib/cn";
@@ -75,6 +77,7 @@ function OtpInput({
 
 export function LoginPage({ onLogin }: LoginPageProps) {
   const navigate = useNavigate();
+  const { t } = useI18n();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -105,11 +108,11 @@ export function LoginPage({ onLogin }: LoginPageProps) {
         setLoading(false);
       } else if (result.status === "authenticated") {
         onLogin(result.accessToken, result.refreshToken);
-        toast("Login successful!", "success");
+        toast(t("login.success"), "success");
         navigate("/");
       }
     } catch (err: any) {
-      setError(err.error || "Login failed");
+      setError(err.error || t("login.loginFailed"));
     } finally {
       setLoading(false);
     }
@@ -137,10 +140,10 @@ export function LoginPage({ onLogin }: LoginPageProps) {
       });
 
       onLogin(result.accessToken, result.refreshToken);
-      toast("Authentication successful!", "success");
+      toast(t("login.authSuccess"), "success");
       navigate("/");
     } catch (err: any) {
-      toast(err.error || "Verification failed", "error");
+      toast(err.error || t("login.verifyFailed"), "error");
     } finally {
       setMfaLoading(false);
     }
@@ -158,16 +161,16 @@ export function LoginPage({ onLogin }: LoginPageProps) {
             }}
             className="mb-6 flex items-center gap-1.5 text-sm font-medium text-text-subtle transition-colors hover:text-text"
           >
-            <ArrowLeft className="h-4 w-4" /> Back
+            <ArrowLeft className="h-4 w-4" /> {t("common.back")}
           </button>
 
           <div className="mb-6 text-center">
             <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary-50 text-primary-600 dark:bg-primary-500/10 dark:text-primary-400">
               <ShieldCheck className="h-6 w-6" />
             </div>
-            <h2 className="text-subtitle text-text">Two-factor authentication</h2>
+            <h2 className="text-subtitle text-text">{t("login.twoFactor")}</h2>
             <p className="mt-1 text-sm text-text-muted">
-              Enter the code from your authenticator app
+              {t("login.enterCode")}
             </p>
           </div>
 
@@ -175,7 +178,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
             {factors.length > 1 && (
               <div>
                 <label className="mb-1.5 block text-caption font-medium text-text">
-                  Authentication method
+                  {t("login.authMethod")}
                 </label>
                 <select
                   value={selectedFactor}
@@ -197,7 +200,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
 
             <div>
               <label className="mb-2 block text-caption font-medium text-text">
-                Verification code
+                {t("login.verifyCode")}
               </label>
               <OtpInput value={mfaToken} onChange={setMfaToken} />
             </div>
@@ -208,13 +211,13 @@ export function LoginPage({ onLogin }: LoginPageProps) {
               size="lg"
               className="w-full"
             >
-              Verify & sign in
+              {t("login.verifySignIn")}
             </Button>
           </form>
 
           <p className="mt-5 flex items-center justify-center gap-1.5 text-center text-micro text-text-subtle">
             <KeyRound className="h-3.5 w-3.5" />
-            Open Google Authenticator and enter the 6-digit code
+            {t("login.openAuthApp")}
           </p>
         </Card>
       </AuthShell>
@@ -226,25 +229,25 @@ export function LoginPage({ onLogin }: LoginPageProps) {
     <AuthShell>
       <Card padding="lg" className="animate-fade-in">
         <div className="mb-8">
-          <h2 className="text-subtitle text-text">Welcome back</h2>
+          <h2 className="text-subtitle text-text">{t("login.welcome")}</h2>
           <p className="mt-1 text-sm text-text-muted">
-            Sign in to your BlockMFA account
+            {t("login.subtitle")}
           </p>
         </div>
 
         <form onSubmit={handleLogin} className="space-y-4">
           <Input
-            label="Email"
+            label={t("login.email")}
             type="email"
             icon={Mail}
-            placeholder="demo@example.com"
+            placeholder={t("login.emailPlaceholder")}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             required
           />
 
           <Input
-            label="Password"
+            label={t("login.password")}
             type={showPassword ? "text" : "password"}
             icon={Lock}
             placeholder="••••••••"
@@ -279,23 +282,23 @@ export function LoginPage({ onLogin }: LoginPageProps) {
             size="lg"
             className="w-full"
           >
-            Sign in
+            {t("login.signIn")}
           </Button>
         </form>
 
         <p className="mt-6 text-center text-sm text-text-muted">
-          Don't have an account?{" "}
+          {t("login.noAccount")}{" "}
           <button
             onClick={() => navigate("/register")}
             className="font-semibold text-primary-600 hover:underline dark:text-primary-400"
           >
-            Create one
+            {t("login.createOne")}
           </button>
         </p>
 
         <div className="mt-5 rounded-xl border border-border-default bg-surface-card-hover p-4">
           <p className="mb-2 text-micro font-semibold uppercase tracking-wider text-text-subtle">
-            Demo accounts
+            {t("login.demoAccounts")}
           </p>
           <div className="space-y-1.5">
             <div className="flex items-center gap-2 rounded-lg bg-surface-card px-3 py-2">
@@ -325,14 +328,29 @@ export function LoginPage({ onLogin }: LoginPageProps) {
 
 /** Two-column auth layout */
 function AuthShell({ children }: { children: React.ReactNode }) {
+  const { locale } = useI18n();
+  const isVi = locale === "vi";
   return (
-    <div className="flex min-h-screen">
+    <div className="relative flex min-h-screen">
       <BrandPanel
-        title="Secure, passwordless authentication"
-        subtitle="BlockMFA combines multi-factor auth with zero-knowledge proofs and an on-chain audit trail."
+        title={
+          isVi
+            ? "Xác thực không mật khẩu, bảo mật cao"
+            : "Secure, passwordless authentication"
+        }
+        subtitle={
+          isVi
+            ? "BlockMFA kết hợp xác thực nhiều lớp với zero-knowledge proofs và nhật ký kiểm tra on-chain."
+            : "BlockMFA combines multi-factor auth with zero-knowledge proofs and an on-chain audit trail."
+        }
       />
       <div className="flex w-full flex-col items-center justify-center bg-bg p-6 lg:w-1/2">
         <div className="w-full max-w-[420px]">{children}</div>
+      </div>
+      {/* Floating controls: locale toggle, top-right corner.
+          Auth screens have no Topbar, so the toggle lives here. */}
+      <div className="absolute right-4 top-4 z-20 flex items-center gap-2">
+        <LocaleToggle />
       </div>
     </div>
   );

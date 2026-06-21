@@ -18,6 +18,18 @@
           if (dark) document.documentElement.classList.add("dark");
         } catch (e) {}
       })();
+      // Apply persisted/system locale to <html lang> before paint.
+      (function () {
+        try {
+          var stored = localStorage.getItem("blockmfa-locale");
+          var locale = stored === "en" || stored === "vi"
+            ? stored
+            : (navigator.language || "en").toLowerCase().startsWith("vi")
+              ? "vi"
+              : "en";
+          document.documentElement.lang = locale;
+        } catch (e) {}
+      })();
     </script>
   </head>
   <body>

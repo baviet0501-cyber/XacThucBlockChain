@@ -16,7 +16,10 @@ import {
   DropdownLabel,
   DropdownSeparator,
 } from "../ui/Dropdown";
+import { LocaleToggle } from "../ui/LocaleToggle";
 import { useTheme } from "../../hooks/useTheme";
+import { useI18n } from "../../hooks/useI18n";
+import type { LocaleKey } from "../../i18n/en";
 import { cn } from "../../lib/cn";
 
 interface TopbarProps {
@@ -25,25 +28,26 @@ interface TopbarProps {
   onOpenMobile: () => void;
 }
 
-const titleMap: Record<string, string> = {
-  "/": "Dashboard",
-  "/login": "Sign In",
-  "/register": "Create Account",
-  "/enroll": "Enroll MFA",
-  "/security": "Security",
-  "/audit": "Audit Trail",
-  "/zkpass": "ZKPass",
-  "/onboarding": "Getting Started",
+const titleMap: Record<string, LocaleKey> = {
+  "/": "nav.dashboard",
+  "/login": "nav.signIn",
+  "/register": "common.createAccount",
+  "/enroll": "nav.enroll",
+  "/security": "nav.security",
+  "/audit": "nav.audit",
+  "/zkpass": "nav.zkpass",
+  "/onboarding": "nav.onboarding",
 };
 
 function ThemeToggle() {
   const { isDark, toggleTheme } = useTheme();
+  const { t } = useI18n();
   return (
     <button
       onClick={toggleTheme}
       className="flex h-8 w-8 items-center justify-center rounded-lg text-text-subtle transition-colors hover:bg-surface-card-hover hover:text-text"
-      aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
-      title={isDark ? "Light mode" : "Dark mode"}
+      aria-label={isDark ? t("theme.light") : t("theme.dark")}
+      title={isDark ? t("theme.light") : t("theme.dark")}
     >
       {isDark ? (
         <Sun className="h-[16px] w-[16px]" />
@@ -57,7 +61,8 @@ function ThemeToggle() {
 export function Topbar({ user, onLogout, onOpenMobile }: TopbarProps) {
   const location = useLocation();
   const navigate = useNavigate();
-  const title = titleMap[location.pathname] || "BlockMFA";
+  const { t } = useI18n();
+  const titleKey = titleMap[location.pathname] || "common.appName";
 
   return (
     <header
@@ -71,17 +76,18 @@ export function Topbar({ user, onLogout, onOpenMobile }: TopbarProps) {
         <button
           onClick={onOpenMobile}
           className="rounded-md p-1.5 text-text-subtle hover:bg-surface-card-hover hover:text-text lg:hidden"
-          aria-label="Open menu"
+          aria-label={t("ui.openMenu")}
         >
           <Menu className="h-5 w-5" />
         </button>
         <h2 className="text-sm font-semibold tracking-tight text-text md:text-base">
-          {title}
+          {t(titleKey)}
         </h2>
       </div>
 
       {/* Right */}
       <div className="flex items-center gap-2">
+        <LocaleToggle />
         <ThemeToggle />
 
         {user ? (
@@ -95,7 +101,7 @@ export function Topbar({ user, onLogout, onOpenMobile }: TopbarProps) {
                 />
                 <div className="hidden text-left leading-tight md:block">
                   <p className="max-w-[140px] truncate text-sm font-medium text-text">
-                    {user.displayName || "User"}
+                    {user.displayName || t("common.user")}
                   </p>
                   <p className="max-w-[140px] truncate text-micro text-text-subtle">
                     {user.email}
@@ -111,14 +117,14 @@ export function Topbar({ user, onLogout, onOpenMobile }: TopbarProps) {
               icon={Settings}
               onClick={() => navigate("/security")}
             >
-              Security
+              {t("nav.security")}
             </DropdownItem>
             <DropdownItem
               icon={LogOut}
               onClick={onLogout}
               danger
             >
-              Sign out
+              {t("common.signOut")}
             </DropdownItem>
           </Dropdown>
         ) : (
@@ -126,7 +132,7 @@ export function Topbar({ user, onLogout, onOpenMobile }: TopbarProps) {
             onClick={() => navigate("/login")}
             className="rounded-lg px-3 py-1.5 text-sm font-medium text-text-muted transition-colors hover:bg-surface-card-hover hover:text-text"
           >
-            Sign in
+            {t("common.signIn")}
           </button>
         )}
       </div>
