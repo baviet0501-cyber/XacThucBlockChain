@@ -125,15 +125,31 @@ describe("Factor API", () => {
     });
   });
 
-  describe("POST /v1/factors/totp/enroll replaces existing", () => {
-    it("should revoke any existing totp factor before creating a new one", async () => {
+  describe("POST /v1/factors/totp/enroll blocks when active", () => {
+    it("should return 409 FACTOR_008 when an active totp factor exists", async () => {
       const { prisma } = await import("./db/prisma.js");
       (prisma.user.findUnique as any).mockResolvedValue({ id: "user-1", email: "a@b.co" });
       const existing = { id: "old-factor", userId: "user-1", type: "totp", status: "active" };
       (prisma.factor.findFirst as any).mockResolvedValue(existing);
-      (prisma.factor.update as any).mockResolvedValue({});
-      (prisma.factor.create as any).mockResolvedValue({
-        id: "new-factor", userId: "user-1", type: "totp", status: "pending",
+
+      const res = await request(app)
+        .post("/v1/factors/totp/enroll")
+        .set("Authorization", "Bearer mock-token")
+        .send({});
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe("FACTOR_008");
+      // Must NOT create a new factor
+      expect(prisma.factor.create).not.toHaveBeenCalled();
+    });
+
+    it("should upsert (reset) a revoked totp factor and return no verificationCode", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      (prisma.user.findUnique as any).mockResolvedValue({ id: "user-1", email: "a@b.co" });
+      const revoked = { id: "old-factor", userId: "user-1", type: "totp", status: "revoked" };
+      (prisma.factor.findFirst as any).mockResolvedValue(revoked);
+      (prisma.factor.update as any).mockResolvedValue({
+        id: "old-factor", userId: "user-1", type: "totp", status: "pending",
       });
 
       const res = await request(app)
@@ -142,11 +158,16 @@ describe("Factor API", () => {
         .send({});
 
       expect(res.status).toBe(201);
-      // Old factor was revoked
+      expect(res.body.factorId).toBe("old-factor");
+      // verificationCode must be absent
+      expect(res.body.verificationCode).toBeUndefined();
+      // create() must NOT run — we update the existing row
+      expect(prisma.factor.create).not.toHaveBeenCalled();
+      // update() resets the row to pending with a fresh secret
       expect(prisma.factor.update).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: "old-factor" },
-          data: expect.objectContaining({ status: "revoked" }),
+          data: expect.objectContaining({ status: "pending" }),
         })
       );
     });

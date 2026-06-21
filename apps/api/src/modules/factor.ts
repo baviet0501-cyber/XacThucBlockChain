@@ -93,19 +93,48 @@ export function registerFactorRoutes(router: Router): Router {
       });
       if (!user) throw new AppError("AUTH_001", 404, "User not found");
 
-      // Revoke any existing factor of the same type for this user (one factor per type).
       const existing = await prisma.factor.findFirst({
         where: { userId: user.id, type: FactorType.Totp },
       });
-      if (existing) {
-        await prisma.factor.update({
-          where: { id: existing.id },
-          data: { status: FactorStatus.Revoked, revokedAt: new Date() },
-        });
-      }
 
       const totpSecret = createTotpSecret();
       const encrypted = encryptSecret(totpSecret, config.appEncryptionKey);
+
+      if (existing) {
+        // Block re-enrollment while the factor is active — the user must revoke first.
+        if (existing.status === FactorStatus.Active) {
+          throw new AppError(
+            "FACTOR_008",
+            409,
+            "Active TOTP factor already exists — revoke it first"
+          );
+        }
+        // Otherwise (pending/revoked) reset the existing row to pending with a fresh secret.
+        await prisma.factor.update({
+          where: { id: existing.id },
+          data: {
+            status: FactorStatus.Pending,
+            revokedAt: null,
+            confirmedAt: null,
+            label: label ?? config.issuerName,
+            secretCiphertext: encrypted.ciphertext,
+            secretIv: encrypted.iv,
+            secretTag: encrypted.tag,
+          },
+        });
+        const factor = { ...existing, status: FactorStatus.Pending };
+
+        const qrUrl = generateTotpQrUrl(totpSecret, user.email);
+        const qrModule = await import("qrcode");
+        const qrCode = await qrModule.default.toDataURL(qrUrl);
+
+        res.status(201).json({
+          factorId: factor.id,
+          secret: totpSecret,
+          qrCode,
+        });
+        return;
+      }
 
       const factor = await prisma.factor.create({
         data: {
@@ -123,14 +152,10 @@ export function registerFactorRoutes(router: Router): Router {
       const qrModule = await import("qrcode");
       const qrCode = await qrModule.default.toDataURL(qrUrl);
 
-      // Generate a verification code for the user to prove they scanned
-      const verificationCode = generateTotpToken(totpSecret);
-
       res.status(201).json({
         factorId: factor.id,
         secret: totpSecret,
         qrCode,
-        verificationCode,
       });
     })
   );
