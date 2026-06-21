@@ -31,9 +31,9 @@ Dự án là npm workspace TypeScript gồm: API (Express + Prisma), Web (Vite +
 - **Đăng ký / Đăng nhập** bằng mật khẩu + MFA (TOTP hoặc ZK).
 - **Nhiều loại yếu tố xác thực**:
   - `password` – mật khẩu (Argon/BCrypt).
-  - `totp` – mã 6 chữ số theo RFC 6238 (otplib).
-  - `zk_passwordless` – đăng nhập không mật khẩu dùng ZKPass (circom `passwordless`).
-  - `zk_totp` – TOTP có ZK, che giấu bước thời gian.
+  - `totp` – mã 6 chữ số RFC 6238 (otplib). **Một tài khoản chỉ có một mã active**; phải thu hồi factor cũ mới sinh được mã mới.
+  - `zk_passwordless` (ZKPass) – người dùng nhập passphrase → derive private key (PBKDF2, Web Crypto) **ở client**; chỉ commitment công khai gửi lên server; login sinh ZK proof. Phải có circuit Groth16 thật để verify đầy đủ (demo dùng stub chỉ đối chiếu commitment).
+  - `zk_totp` (zkAuth) – TOTP RFC 6238 + Merkle proof chứng minh mã thuộc cây đã đăng ký lúc enroll. Secret mã hoá server-side để verify token; Merkle tree lưu client-side (localStorage).
 - **Zero-Knowledge Proof**: sinh và kiểm chứng proof bằng snarkjs; Merkle tree để chứng minh thành viên.
 - **Audit trail neo blockchain**: mỗi `AuthEvent` được hash và **anchor** lên contract `AuthAuditTrail.sol`. Nếu chưa cấu hình RPC, hệ thống chạy ở chế độ **simulated** (giả lập).
 - **Refresh token + session** có giới hạn thời gian (access 15m, refresh 30d).
@@ -208,8 +208,11 @@ API mount ở `/v1` (cũng alias `/api`). Các route được đăng ký qua `cr
 | POST   | `/v1/factors/totp/enroll` | ✅   | Bắt đầu đăng ký TOTP (sinh QR)|
 | POST   | `/v1/factors/totp/confirm`| ✅   | Xác nhận TOTP bằng mã đầu tiên|
 | POST   | `/v1/factors/zkpass/enroll` | ✅ | Đăng ký factor ZKPass         |
-| POST   | `/v1/factors/zkauth/enroll` | ✅ | Đăng ký factor zkAuth         |
+| POST   | `/v1/factors/zkauth/enroll` | ✅ | Đăng ký factor zkAuth (sinh TOTP secret + Merkle root; trả otpauthUri) |
+| POST   | `/v1/factors/zkauth/confirm`| ✅ | Kích hoạt zkAuth bằng mã TOTP đầu tiên (lên active + sinh recovery codes) |
 | DELETE | `/v1/factors/:id`         | ✅   | Thu hồi factor                |
+
+> **Lưu ý enroll:** `POST /v1/factors/totp/enroll` trả `409 FACTOR_008` nếu user đã có factor TOTP đang active. Response không còn trả `verificationCode` (tránh rò rỉ mã).
 
 ### ZK Pass (`apps/api/src/modules/zkpass.ts`)
 
@@ -320,7 +323,11 @@ Bộ công cụ ở `zkp/`:
   - `passwordless.ts` – `generateNonce`, `derivePrivateKey`, `computeCommitment`, `verifyZKPassProof`, `generateStubProof`.
   - `merkle.ts` – Merkle tree (độ sâu `ZK_MERKLE_TREE_DEPTH = 8`).
   - `zkauth.ts` – trợ tạ zkAuth.
-- **Browser-side**: `apps/web/src/zkp/zkauth.ts` – sinh proof trong trình duyệt bằng snarkjs.
+- **Browser-side**:
+  - `apps/web/src/crypto.ts` – SHA-256 thật (Web Crypto `subtle`), **async**.
+  - `apps/web/src/crypto/totp.ts` – TOTP RFC 6238 (HMAC-SHA1) tương thích Google Authenticator.
+  - `apps/web/src/zkp/zkauth.ts` – dựng Merkle tree & sinh Merkle proof trong trình duyệt.
+  - `apps/web/src/zkp/index.ts` – derive key PBKDF2 + sinh proof ZKPass.
 
 Trong môi trường demo (chưa setup proving key), dùng endpoint `/v1/zkpass/stub-proof` để sinh proof giả lập và vẫn chạy đủ luồng.
 
@@ -385,6 +392,9 @@ node scripts/test-zkpass-flow.mjs
 - Phần nhạy cảm cần review kỹ: **auth, roles, CORS, cookie, verify ZK proof, Prisma migration, cấu hình Hardhat network**. Ưu tiên thay đổi nhỏ + có test.
 - Đổi `JWT_SECRET` và `APP_ENCRYPTION_KEY` cho môi trường production.
 - Chỉ bật RPC/anchoring thật khi đã có private key dành riêng cho testnet.
+- **Private key ZKPass nằm ở localStorage**: đúng model zero-knowledge (server không thấy key), nhưng nếu xoá bộ nhớ trình duyệt sẽ mất key → phải thu hồi factor và đăng ký lại. Cảnh báo hiển thị rõ trong UI.
+- **Dev-mode ZKPass**: khi chưa có circuit Groth16 thật (`zkp/build/verification_key.json`), server chỉ đối chiếu commitment trong public signals — đây là kiểm tra tối thiểu, **không phải ranh giới bảo mật đầy đủ**. Production cần compile circuit (`npm run setup -w zkp`) + đặt verification key.
+- **zkAuth Merkle tree** cũng lưu localStorage; mỗi tree gồm 256 mã TOTP tương lai (~128 phút). Hết hạn → phải re-enroll.
 
 ---
 

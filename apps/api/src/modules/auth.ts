@@ -486,20 +486,18 @@ export function registerAuthRoutes(router: Router): Router {
           }
 
           case FactorType.ZkPasswordless: {
-            // Real ZK proof verification using snarkjs
-            if (proofData) {
+            // Real ZK proof verification using snarkjs.
+            // No bypass: if there's no proof, or no challenge data, verification fails.
+            if (proofData && factor.commitment) {
               try {
                 const { verifyZKPassProof } = await import("../zkp/passwordless.js");
-                // Get uid and nonce from challenge data
                 const store = getStore();
                 const challengeData = await store.get(`zkpass:challenge:${challengeId}`);
                 if (challengeData) {
                   const { uid, nonce } = JSON.parse(challengeData);
-                  verified = await verifyZKPassProof(proofData, uid, nonce);
-                } else {
-                  // Fallback: check pub_signals as basic validation
-                  verified = proofData.pub_signals.length >= 2;
+                  verified = await verifyZKPassProof(proofData, uid, nonce, factor.commitment);
                 }
+                // No challenge data → verified stays false (was previously bypassed).
               } catch {
                 verified = false;
               }
@@ -508,16 +506,24 @@ export function registerAuthRoutes(router: Router): Router {
           }
 
           case FactorType.ZkTotp: {
-            // zkAuth real Merkle proof verification
-            if (merkleProof && token) {
+            // zkAuth = TOTP (RFC 6238) + Merkle proof that the code is a member of
+            // the tree registered at enroll time.
+            if (!factor.secretCiphertext) break;
+            const zkSecret = decryptSecret(
+              { ciphertext: factor.secretCiphertext, iv: factor.secretIv!, tag: factor.secretTag! },
+              config.appEncryptionKey
+            );
+            // 1) The token must be a valid current TOTP for this factor's secret.
+            if (!verifyTotpToken(token, zkSecret)) {
+              verified = false;
+              break;
+            }
+            // 2) The Merkle proof must anchor that code to the registered root.
+            if (merkleProof && factor.merkleRoot) {
               try {
                 const { verifyZkAuthProof } = await import("../zkp/zkauth.js");
-                const store = getStore();
-                const challengeData = await store.get(`zkauth:challenge:${challengeId}`);
-                if (challengeData) {
-                  const { timestep, merkleRoot } = JSON.parse(challengeData);
-                  verified = verifyZkAuthProof(merkleProof, merkleRoot, token, timestep);
-                }
+                const timestep = Math.floor(Date.now() / 30000);
+                verified = verifyZkAuthProof(merkleProof, factor.merkleRoot, token, timestep);
               } catch {
                 verified = false;
               }

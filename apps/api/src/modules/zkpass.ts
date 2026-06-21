@@ -116,8 +116,8 @@ export function registerZKPassRoutes(router: Router): Router {
         throw new AppError("FACTOR_003", 403, "Invalid factor");
       }
 
-      // Verify the ZK proof
-      const isValid = await verifyZKPassProof(proof, uid, nonce);
+      // Verify the ZK proof against the commitment registered on the factor
+      const isValid = await verifyZKPassProof(proof, uid, nonce, factor.commitment ?? storedCommitment);
 
       if (!isValid) {
         throw new AppError("ZK_002", 401, "ZK proof verification failed");

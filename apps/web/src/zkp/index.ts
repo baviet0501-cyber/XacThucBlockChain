@@ -1,5 +1,5 @@
 /**
- * ZKPass browser-side proof generation
+ * ZKPass browser-side proof generation.
  *
  * In full production, this uses snarkjs to generate Groth16 proofs.
  * For development, we use a stub that simulates the proof.
@@ -25,34 +25,54 @@ export interface ZKPassGenerateInput {
 // ─── Key Derivation ─────────────────────────────────
 
 /**
- * Derive a private key from a UID and master secret
- * Uses SHA256 (in production, you'd use Argon2/scrypt)
+ * Derive a private key from a UID and a user-chosen passphrase using PBKDF2
+ * (Web Crypto). The passphrase is NEVER sent to the server.
  */
-export function deriveKey(uid: string, masterSecret: string): string {
-  const hash = sha256Hex(uid + ":" + masterSecret);
-  // Mod BN128 field prime to get a valid field element
-  const fieldPrime = 21888242871839275222246405745257275088548364400416034343698204186575808495617n;
-  const keyBigInt = BigInt("0x" + hash) % fieldPrime;
-  return keyBigInt.toString();
+export async function deriveKey(uid: string, passphrase: string): Promise<string> {
+  const enc = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(passphrase),
+    { name: "PBKDF2" },
+    false,
+    ["deriveBits"]
+  );
+  const derived = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt: enc.encode(uid),
+      iterations: 100_000,
+      hash: "SHA-256",
+    },
+    keyMaterial,
+    256
+  );
+  const hashHex = Array.from(new Uint8Array(derived))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  // Reduce to a valid BN254 field element for snarkjs compatibility.
+  const fieldPrime =
+    21888242871839275222246405745257275088548364400416034343698204186575808495617n;
+  return (BigInt("0x" + hashHex) % fieldPrime).toString();
+}
+
+/** Compute the public commitment from a private key + uid. */
+export async function computeCommitment(privateKey: string, uid: string): Promise<string> {
+  return "0x" + (await sha256Hex(privateKey + ":" + uid));
 }
 
 // ─── Proof Generation ───────────────────────────────
 
 /**
- * Generate a ZKPass proof
- *
- * In production, this calls snarkjs.groth16.fullProve() with:
- *   - passwordless.wasm (witness generator)
- *   - passwordless_final.zkey (proving key)
- *
- * For development, we return a stub proof.
+ * Generate a ZKPass proof.
+ * In production, calls snarkjs.groth16.fullProve() with the circuit wasm + zkey.
+ * For development, returns a stub proof whose pub_signals[0] is the commitment.
  */
 export async function generateZKPassProof(
   uid: string,
   nonce: string,
   privateKey: string
 ): Promise<ZKPassProof> {
-  // Try to use real snarkjs if available
   try {
     const snarkjs = await import("snarkjs");
 
@@ -60,11 +80,7 @@ export async function generateZKPassProof(
     const provingKey = "/zkp/passwordless_final.zkey";
 
     const result = await (snarkjs as any).groth16.fullProve(
-      {
-        uid: uid,
-        nonce: nonce,
-        privateKey: privateKey,
-      },
+      { uid, nonce, privateKey },
       circuitWasm,
       provingKey
     );
@@ -72,8 +88,6 @@ export async function generateZKPassProof(
     const proof = result.proof;
     const publicSignals = result.publicSignals;
 
-    // snarkjs returns tuples with 3 elements (includes 1 for proof system)
-    // We only need the first 2 for the verification contract
     return {
       pi_a: [proof.pi_a[0] as string, proof.pi_a[1] as string] as [string, string],
       pi_b: [
@@ -84,20 +98,19 @@ export async function generateZKPassProof(
       pub_signals: publicSignals as string[],
     };
   } catch {
-    // Fallback to stub for development
     return generateStubProof(uid, nonce, privateKey);
   }
 }
 
 // ─── Stub Proof (Development) ───────────────────────
 
-function generateStubProof(
+async function generateStubProof(
   uid: string,
   nonce: string,
   privateKey: string
-): ZKPassProof {
-  const commitment = "0x" + sha256Hex(privateKey + ":" + uid);
-  const authHash = "0x" + sha256Hex(privateKey + ":" + nonce);
+): Promise<ZKPassProof> {
+  const commitment = await computeCommitment(privateKey, uid);
+  const authHash = "0x" + (await sha256Hex(privateKey + ":" + nonce));
 
   return {
     pi_a: ["0", "0"],

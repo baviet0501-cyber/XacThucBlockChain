@@ -1,11 +1,12 @@
 import React, { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   ShieldCheck,
   CheckCircle2,
 } from "lucide-react";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
-import { CodeBlock } from "../components/ui/CodeBlock";
+import { Input } from "../components/ui/Input";
 import { CopyButton } from "../components/ui/CopyButton";
 import { toast } from "../components/ui/Toast";
 import { factorApi } from "../api";
@@ -13,21 +14,22 @@ import { useI18n } from "../hooks/useI18n";
 
 export function EnrollZkauthPage() {
   const { t } = useI18n();
+  const navigate = useNavigate();
   const [step, setStep] = useState<"intro" | "confirm" | "done">("intro");
-  const [merkleRoot, setMerkleRoot] = useState("");
+  const [otpauthUri, setOtpauthUri] = useState("");
   const [factorId, setFactorId] = useState("");
-  const [totpSecret, setTotpSecret] = useState("");
-  const [confirmToken, setConfirmToken] = useState("");
+  const [token, setToken] = useState("");
   const [loading, setLoading] = useState(false);
+  const [confirmLoading, setConfirmLoading] = useState(false);
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
 
   const generateMerkle = async () => {
     setLoading(true);
     try {
       const { createZkAuthEnrollment } = await import("../zkp/zkauth");
-      const result = createZkAuthEnrollment();
-      setMerkleRoot(result.merkleRoot);
-      setTotpSecret(result.totpSecret);
+      const result = await createZkAuthEnrollment();
 
+      // Persist the tree so the login flow can later build a Merkle proof.
       localStorage.setItem("zkauth:tree", result.treeJson);
       localStorage.setItem("zkauth:root", result.merkleRoot);
 
@@ -35,26 +37,42 @@ export function EnrollZkauthPage() {
         merkleRoot: result.merkleRoot,
         treeStorageUri: `local:${result.merkleRoot.slice(0, 16)}`,
         circuitVersion: "v1.0.0",
+        totpSecret: result.totpSecret,
+        otpauthUri: result.otpauthUri,
         chainId: 10,
       });
       setFactorId(data.factorId);
-      setConfirmToken(data.confirmToken);
+      setOtpauthUri(data.otpauthUri);
       setStep("confirm");
       toast(t("enroll.zkauth.generated"), "success");
     } catch (err: any) {
-      toast(err.error || t("enroll.zkauth.genFailed"), "error");
+      if (err.code === "FACTOR_008") {
+        toast(t("enroll.totp.alreadyActive"), "error");
+      } else {
+        toast(err.error || t("enroll.zkauth.genFailed"), "error");
+      }
     } finally {
       setLoading(false);
     }
   };
 
-  const handleConfirm = async () => {
-    if (!confirmToken) {
+  const handleConfirm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (token.length !== 6) {
       toast(t("enroll.zkauth.enterTotp"), "error");
       return;
     }
-    toast(t("enroll.zkauth.activated"), "success");
-    setStep("done");
+    setConfirmLoading(true);
+    try {
+      const data = await factorApi.zkauthConfirm({ factorId, token });
+      setRecoveryCodes(data.recoveryCodes);
+      setStep("done");
+      toast(t("enroll.zkauth.activated"), "success");
+    } catch (err: any) {
+      toast(err.error || t("enroll.zkauth.confirmFailed"), "error");
+    } finally {
+      setConfirmLoading(false);
+    }
   };
 
   if (step === "done") {
@@ -69,8 +87,30 @@ export function EnrollZkauthPage() {
             <p className="mt-1 text-sm text-text-muted">
               {t("enroll.zkauth.activatedDesc")}
             </p>
-            <div className="mt-4">
-              <CodeBlock value={merkleRoot} label={t("enroll.zkauth.merkleRoot")} />
+
+            <div className="mt-6 rounded-xl border border-accent-yellow-200 bg-accent-yellow-50 p-4 text-left dark:border-accent-yellow-500/20 dark:bg-accent-yellow-500/10">
+              <div className="mb-2 flex items-center justify-between">
+                <p className="text-sm font-semibold text-accent-yellow-800 dark:text-accent-yellow-300">
+                  {t("enroll.zkauth.recoveryCodes")}
+                </p>
+                <CopyButton value={recoveryCodes.join("\n")} label={t("ui.copyAll")} />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {recoveryCodes.map((code, i) => (
+                  <code
+                    key={i}
+                    className="rounded-lg border border-accent-yellow-200 bg-white px-2 py-1.5 text-center font-mono text-xs text-surface-800 dark:border-accent-yellow-500/20 dark:bg-surface-900 dark:text-surface-200"
+                  >
+                    {code}
+                  </code>
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-6">
+              <Button onClick={() => navigate("/security")}>
+                {t("common.back")}
+              </Button>
             </div>
           </div>
         </Card>
@@ -99,52 +139,52 @@ export function EnrollZkauthPage() {
         </div>
 
         {step === "intro" && (
-          <div className="space-y-4">
-            <Button
-              onClick={generateMerkle}
-              loading={loading}
-              size="lg"
-              className="w-full"
-            >
-              {t("enroll.zkauth.generate")}
-            </Button>
-            {merkleRoot && (
-              <div className="space-y-3">
-                <CodeBlock value={totpSecret} label={t("enroll.zkauth.totpSecret")} />
-                <CodeBlock value={merkleRoot} label={t("enroll.zkauth.merkleRoot")} />
-                <p className="text-micro text-text-subtle">
-                  {t("enroll.zkauth.openAuth")}
-                </p>
-              </div>
-            )}
-          </div>
+          <Button
+            onClick={generateMerkle}
+            loading={loading}
+            size="lg"
+            className="w-full"
+          >
+            {t("enroll.zkauth.generate")}
+          </Button>
         )}
 
         {step === "confirm" && (
           <div className="space-y-4">
             <div className="rounded-lg border border-accent-green-200 bg-accent-green-50 p-4 dark:border-accent-green-500/20 dark:bg-accent-green-500/10">
-              <p className="mb-2 text-sm font-medium text-accent-green-800 dark:text-accent-green-300">
-                {t("enroll.zkauth.totpUri")}
+              <p className="mb-1 text-sm font-medium text-accent-green-800 dark:text-accent-green-300">
+                {t("enroll.zkauth.scanUri")}
+              </p>
+              <p className="mb-2 text-micro text-accent-green-700 dark:text-accent-green-400/80">
+                {t("enroll.zkauth.scanUriDesc")}
               </p>
               <div className="flex items-start justify-between gap-2">
-                <code className="block select-all rounded-lg border border-accent-green-200 bg-white px-3 py-2 font-mono text-xs text-surface-800 dark:border-accent-green-500/20 dark:bg-surface-900 dark:text-surface-200">
-                  otpauth://totp/zkAuth:{totpSecret}?secret={totpSecret}
-                  &issuer=zkAuth
+                <code className="block select-all overflow-x-auto rounded-lg border border-accent-green-200 bg-white px-3 py-2 font-mono text-xs text-surface-800 dark:border-accent-green-500/20 dark:bg-surface-900 dark:text-surface-200">
+                  {otpauthUri}
                 </code>
-                <CopyButton value={`otpauth://totp/zkAuth:${totpSecret}?secret=${totpSecret}&issuer=zkAuth`} />
+                <CopyButton value={otpauthUri} />
               </div>
             </div>
-            <div className="rounded-lg border border-border-default bg-surface-card-hover p-3">
-              <p className="text-micro text-text-muted">
-                {t("enroll.zkauth.confirmToken")}:{" "}
-                <code className="rounded bg-input-bg px-2 py-0.5 font-mono text-xs">
-                  {confirmToken}
-                </code>
-              </p>
-            </div>
-            <Button onClick={handleConfirm} size="lg" className="w-full">
-              {t("enroll.zkauth.activate")}
-            </Button>
+
+            <form onSubmit={handleConfirm} className="space-y-4">
+              <p className="text-sm text-text-muted">{t("enroll.zkauth.confirmCode")}</p>
+              <Input
+                label={t("login.verifyCode")}
+                placeholder="000000"
+                value={token}
+                onChange={(e) => setToken(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                maxLength={6}
+                autoFocus
+              />
+              <Button
+                type="submit"
+                loading={confirmLoading}
+                size="lg"
+                className="w-full"
+              >
+                {t("enroll.zkauth.activate")}
+              </Button>
+            </form>
           </div>
         )}
       </Card>

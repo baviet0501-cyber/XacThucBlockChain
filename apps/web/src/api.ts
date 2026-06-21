@@ -9,6 +9,7 @@ import type {
   TotpConfirmRequest,
   ZkPassEnrollRequest,
   ZkAuthEnrollRequest,
+  ZkAuthConfirmRequest,
   AuditEventResponse,
   AuditStatsResponse,
   BlockchainStatusResponse,
@@ -127,12 +128,7 @@ export const factorApi = {
     request<{ factors: FactorInfo[]; mfaRequired: boolean }>("/factors"),
 
   totpEnroll: (data: TotpEnrollRequest = {}) =>
-    request<{
-      factorId: string;
-      secret: string;
-      qrCode: string;
-      verificationCode: string;
-    }>("/factors/totp/enroll", {
+    request<{ factorId: string; secret: string; qrCode: string }>("/factors/totp/enroll", {
       method: "POST",
       body: JSON.stringify(data),
     }),
@@ -144,16 +140,22 @@ export const factorApi = {
     ),
 
   zkpassEnroll: (data: ZkPassEnrollRequest) =>
-    request<{ factorId: string; status: string; recoveryPhrase: string }>(
-      "/factors/zkpass/enroll",
-      { method: "POST", body: JSON.stringify(data) }
-    ),
+    request<{ factorId: string; status: string }>("/factors/zkpass/enroll", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
 
   zkauthEnroll: (data: ZkAuthEnrollRequest) =>
-    request<{ factorId: string; status: string; confirmToken: string }>(
-      "/factors/zkauth/enroll",
-      { method: "POST", body: JSON.stringify(data) }
-    ),
+    request<{ factorId: string; status: string; otpauthUri: string }>("/factors/zkauth/enroll", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  zkauthConfirm: (data: ZkAuthConfirmRequest) =>
+    request<{ status: string; recoveryCodes: string[] }>("/factors/zkauth/confirm", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
 
   revoke: (id: string) =>
     request<{ message: string }>(`/factors/${id}`, { method: "DELETE" }),

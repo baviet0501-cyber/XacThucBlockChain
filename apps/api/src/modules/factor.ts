@@ -8,10 +8,8 @@ import {
   decryptSecret,
   generateTotpQrUrl,
   verifyTotpToken,
-  generateTotpToken,
   createRecoveryCodes,
   createRecoveryCodeHash,
-  sha256Hex,
 } from "../security.js";
 import { config } from "../config.js";
 import {
@@ -41,7 +39,7 @@ const revokeFactorSchema = z.object({
 const zkpassEnrollSchema = z.object({
   uid: z.string().min(3).max(100),
   commitment: z.string(),
-  publicKey: z.string(),
+  publicKey: z.string().optional(),
   circuitVersion: z.string(),
   verifierAddress: z.string().optional(),
 });
@@ -51,7 +49,14 @@ const zkauthEnrollSchema = z.object({
   treeStorageUri: z.string(),
   circuitVersion: z.string(),
   verifierAddress: z.string().optional(),
+  totpSecret: z.string(),
+  otpauthUri: z.string(),
   chainId: z.number(),
+});
+
+const zkauthConfirmSchema = z.object({
+  factorId: z.string().uuid(),
+  token: z.string().length(6),
 });
 
 export function registerFactorRoutes(router: Router): Router {
@@ -93,19 +98,48 @@ export function registerFactorRoutes(router: Router): Router {
       });
       if (!user) throw new AppError("AUTH_001", 404, "User not found");
 
-      // Revoke any existing factor of the same type for this user (one factor per type).
       const existing = await prisma.factor.findFirst({
         where: { userId: user.id, type: FactorType.Totp },
       });
-      if (existing) {
-        await prisma.factor.update({
-          where: { id: existing.id },
-          data: { status: FactorStatus.Revoked, revokedAt: new Date() },
-        });
-      }
 
       const totpSecret = createTotpSecret();
       const encrypted = encryptSecret(totpSecret, config.appEncryptionKey);
+
+      if (existing) {
+        // Block re-enrollment while the factor is active — the user must revoke first.
+        if (existing.status === FactorStatus.Active) {
+          throw new AppError(
+            "FACTOR_008",
+            409,
+            "Active TOTP factor already exists — revoke it first"
+          );
+        }
+        // Otherwise (pending/revoked) reset the existing row to pending with a fresh secret.
+        await prisma.factor.update({
+          where: { id: existing.id },
+          data: {
+            status: FactorStatus.Pending,
+            revokedAt: null,
+            confirmedAt: null,
+            label: label ?? config.issuerName,
+            secretCiphertext: encrypted.ciphertext,
+            secretIv: encrypted.iv,
+            secretTag: encrypted.tag,
+          },
+        });
+        const factor = { ...existing, status: FactorStatus.Pending };
+
+        const qrUrl = generateTotpQrUrl(totpSecret, user.email);
+        const qrModule = await import("qrcode");
+        const qrCode = await qrModule.default.toDataURL(qrUrl);
+
+        res.status(201).json({
+          factorId: factor.id,
+          secret: totpSecret,
+          qrCode,
+        });
+        return;
+      }
 
       const factor = await prisma.factor.create({
         data: {
@@ -123,14 +157,10 @@ export function registerFactorRoutes(router: Router): Router {
       const qrModule = await import("qrcode");
       const qrCode = await qrModule.default.toDataURL(qrUrl);
 
-      // Generate a verification code for the user to prove they scanned
-      const verificationCode = generateTotpToken(totpSecret);
-
       res.status(201).json({
         factorId: factor.id,
         secret: totpSecret,
         qrCode,
-        verificationCode,
       });
     })
   );
@@ -204,15 +234,33 @@ export function registerFactorRoutes(router: Router): Router {
       });
       if (conflict) throw new AppError("ZK_004", 409, "UID already registered");
 
-      // Revoke any existing factor of the same type for this user (one factor per type).
       const existing = await prisma.factor.findFirst({
         where: { userId: req.user!.userId, type: FactorType.ZkPasswordless },
       });
       if (existing) {
+        if (existing.status === FactorStatus.Active) {
+          throw new AppError(
+            "FACTOR_008",
+            409,
+            "Active ZKPass factor already exists — revoke it first"
+          );
+        }
+        // pending/revoked → reset row and activate with new commitment.
         await prisma.factor.update({
           where: { id: existing.id },
-          data: { status: FactorStatus.Revoked, revokedAt: new Date() },
+          data: {
+            status: FactorStatus.Active,
+            confirmedAt: new Date(),
+            revokedAt: null,
+            label: uid,
+            commitment,
+            publicKey: publicKey ?? null,
+            circuitVersion,
+            verifierContract: verifierAddress,
+          },
         });
+        res.status(201).json({ factorId: existing.id, status: "active" });
+        return;
       }
 
       const factor = await prisma.factor.create({
@@ -229,13 +277,9 @@ export function registerFactorRoutes(router: Router): Router {
         },
       });
 
-      // Generate recovery phrase
-      const recoveryPhrase = `${uid}-${sha256Hex(uid + config.appEncryptionKey).slice(0, 12)}`;
-
       res.status(201).json({
         factorId: factor.id,
         status: "active",
-        recoveryPhrase,
       });
     })
   );
@@ -245,18 +289,55 @@ export function registerFactorRoutes(router: Router): Router {
     "/factors/zkauth/enroll",
     authGuard,
     wrap(async (req, res) => {
-      const { merkleRoot, treeStorageUri, circuitVersion, verifierAddress, chainId } =
+      const { merkleRoot, treeStorageUri, circuitVersion, verifierAddress, totpSecret, otpauthUri, chainId } =
         zkauthEnrollSchema.parse(req.body);
 
-      // Revoke any existing factor of the same type for this user (one factor per type).
       const existing = await prisma.factor.findFirst({
         where: { userId: req.user!.userId, type: FactorType.ZkTotp },
       });
+
+      const encrypted = encryptSecret(totpSecret, config.appEncryptionKey);
+
       if (existing) {
+        if (existing.status === FactorStatus.Active) {
+          throw new AppError(
+            "FACTOR_008",
+            409,
+            "Active zkAuth factor already exists — revoke it first"
+          );
+        }
         await prisma.factor.update({
           where: { id: existing.id },
-          data: { status: FactorStatus.Revoked, revokedAt: new Date() },
+          data: {
+            status: FactorStatus.Pending,
+            confirmedAt: null,
+            revokedAt: null,
+            label: `zkAuth-${chainId}`,
+            merkleRoot,
+            treeStorageUri,
+            circuitVersion,
+            verifierContract: verifierAddress,
+            secretCiphertext: encrypted.ciphertext,
+            secretIv: encrypted.iv,
+            secretTag: encrypted.tag,
+          },
         });
+        await prisma.merkleTreeCache.upsert({
+          where: { factorId: existing.id },
+          update: { root: merkleRoot, storageUri: treeStorageUri },
+          create: {
+            factorId: existing.id,
+            root: merkleRoot,
+            treeJson: "{}",
+            storageUri: treeStorageUri,
+          },
+        });
+        res.status(201).json({
+          factorId: existing.id,
+          status: "pending",
+          otpauthUri,
+        });
+        return;
       }
 
       const factor = await prisma.factor.create({
@@ -269,29 +350,76 @@ export function registerFactorRoutes(router: Router): Router {
           treeStorageUri,
           circuitVersion,
           verifierContract: verifierAddress,
+          secretCiphertext: encrypted.ciphertext,
+          secretIv: encrypted.iv,
+          secretTag: encrypted.tag,
         },
       });
 
-      // Cache Merkle tree
       await prisma.merkleTreeCache.upsert({
         where: { factorId: factor.id },
         update: { root: merkleRoot, storageUri: treeStorageUri },
         create: {
           factorId: factor.id,
           root: merkleRoot,
-          treeJson: "{}", // Will be filled when tree is uploaded
+          treeJson: "{}",
           storageUri: treeStorageUri,
         },
       });
 
-      // Generate a confirmation TOTP
-      const confirmSecret = createTotpSecret();
-      const confirmToken = generateTotpToken(confirmSecret);
-
       res.status(201).json({
         factorId: factor.id,
         status: "pending",
-        confirmToken,
+        otpauthUri,
+      });
+    })
+  );
+
+  // ── zkAuth Confirm ───────────────────────────────
+  router.post(
+    "/factors/zkauth/confirm",
+    authGuard,
+    wrap(async (req, res) => {
+      const { factorId, token } = zkauthConfirmSchema.parse(req.body);
+
+      const factor = await prisma.factor.findUnique({ where: { id: factorId } });
+      if (!factor) throw new AppError("FACTOR_001", 404, "Factor not found");
+      if (factor.userId !== req.user!.userId)
+        throw new AppError("FACTOR_003", 403, "Factor not owned by user");
+      if (factor.status !== "pending")
+        throw new AppError("FACTOR_002", 400, "Factor already confirmed");
+      if (!factor.secretCiphertext)
+        throw new AppError("FACTOR_004", 400, "Factor has no stored secret");
+
+      const secret = decryptSecret(
+        { ciphertext: factor.secretCiphertext, iv: factor.secretIv!, tag: factor.secretTag! },
+        config.appEncryptionKey
+      );
+
+      if (!verifyTotpToken(token, secret)) {
+        throw new AppError("FACTOR_004", 401, "Invalid TOTP token");
+      }
+
+      await prisma.factor.update({
+        where: { id: factorId },
+        data: {
+          status: FactorStatus.Active,
+          confirmedAt: new Date(),
+        },
+      });
+
+      const recoveryCodes = createRecoveryCodes();
+      await prisma.recoveryCode.createMany({
+        data: recoveryCodes.map((code) => ({
+          userId: req.user!.userId,
+          factorId,
+          codeHash: createRecoveryCodeHash(code, config.appEncryptionKey),
+        })),
+      });
+
+      res.json({
+        status: "active",
+        recoveryCodes,
       });
     })
   );

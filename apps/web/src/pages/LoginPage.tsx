@@ -124,18 +124,51 @@ export function LoginPage({ onLogin }: LoginPageProps) {
 
     try {
       let merkleProof: any = undefined;
+      let proofData: any = undefined;
+      let token = mfaToken;
+
       if (selectedFactorType === "zk_totp") {
         const { generateMerkleProofFromTree } = await import("../zkp/zkauth");
         const treeJson = localStorage.getItem("zkauth:tree");
         if (treeJson) {
-          merkleProof = generateMerkleProofFromTree(treeJson, mfaToken);
+          merkleProof = await generateMerkleProofFromTree(treeJson, mfaToken);
+          if (!merkleProof) {
+            toast(t("login.verifyFailed"), "error");
+            setMfaLoading(false);
+            return;
+          }
         }
+      } else if (selectedFactorType === "zk_passwordless") {
+        const keysRaw = localStorage.getItem("zkpass:keys");
+        if (!keysRaw) {
+          toast(t("login.verifyFailed"), "error");
+          setMfaLoading(false);
+          return;
+        }
+        const { privateKey, uid } = JSON.parse(keysRaw);
+        const { generateZKPassProof } = await import("../zkp");
+        // The challenge nonce is minted server-side; fetch it before proving.
+        const challengeRes = await fetch(`/v1/zkpass/challenge`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ uid, challengeId }),
+        });
+        if (!challengeRes.ok) {
+          toast(t("login.verifyFailed"), "error");
+          setMfaLoading(false);
+          return;
+        }
+        const { nonce } = await challengeRes.json();
+        proofData = await generateZKPassProof(uid, nonce, privateKey);
+        // token is unused for zk_passwordless but the schema requires the field.
+        token = "zkpass";
       }
 
       const result = await authApi.verifyChallenge({
         challengeId: challengeId!,
         factorId: selectedFactor,
-        token: mfaToken,
+        token,
+        proofData,
         merkleProof,
       });
 
