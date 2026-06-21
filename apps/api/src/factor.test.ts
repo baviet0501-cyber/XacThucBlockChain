@@ -228,8 +228,8 @@ describe("Factor API", () => {
     });
   });
 
-  describe("POST /v1/factors/zkauth/enroll replaces existing", () => {
-    it("should revoke any existing zkauth factor before creating a new one", async () => {
+  describe("POST /v1/factors/zkauth/enroll blocks when active", () => {
+    it("should return 409 FACTOR_008 when an active zkauth factor exists", async () => {
       const { prisma } = await import("./db/prisma.js");
       const existing = {
         id: "old-zkauth",
@@ -238,14 +238,6 @@ describe("Factor API", () => {
         status: "active",
       };
       (prisma.factor.findFirst as any).mockResolvedValue(existing);
-      (prisma.factor.update as any).mockResolvedValue({});
-      (prisma.factor.create as any).mockResolvedValue({
-        id: "new-zkauth",
-        userId: "user-1",
-        type: "zk_totp",
-        status: "pending",
-      });
-      (prisma.merkleTreeCache.upsert as any).mockResolvedValue({});
 
       const res = await request(app)
         .post("/v1/factors/zkauth/enroll")
@@ -254,17 +246,31 @@ describe("Factor API", () => {
           merkleRoot: "0xnewroot",
           treeStorageUri: "ipfs://new",
           circuitVersion: "v1.0.0",
+          totpSecret: "JBSWY3DPEHPK3PXP",
+          otpauthUri: "otpauth://totp/Test:u@x?secret=JBSWY3DPEHPK3PXP",
           chainId: 10,
         });
 
-      expect(res.status).toBe(201);
-      // Old factor was revoked
-      expect(prisma.factor.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: "old-zkauth" },
-          data: expect.objectContaining({ status: "revoked" }),
-        })
-      );
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe("FACTOR_008");
+      expect(prisma.factor.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("POST /v1/factors/zkauth/confirm", () => {
+    it("should return 401 without auth", async () => {
+      const res = await request(app)
+        .post("/v1/factors/zkauth/confirm")
+        .send({ factorId: "00000000-0000-0000-0000-000000000000", token: "123456" });
+      expect(res.status).toBe(401);
+    });
+
+    it("should return 422 for invalid token length", async () => {
+      const res = await request(app)
+        .post("/v1/factors/zkauth/confirm")
+        .set("Authorization", "Bearer mock-token")
+        .send({ factorId: "00000000-0000-0000-0000-000000000000", token: "12345" });
+      expect(res.status).toBe(422);
     });
   });
 });
