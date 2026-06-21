@@ -11,7 +11,6 @@ import {
   generateTotpToken,
   createRecoveryCodes,
   createRecoveryCodeHash,
-  sha256Hex,
 } from "../security.js";
 import { config } from "../config.js";
 import {
@@ -41,7 +40,7 @@ const revokeFactorSchema = z.object({
 const zkpassEnrollSchema = z.object({
   uid: z.string().min(3).max(100),
   commitment: z.string(),
-  publicKey: z.string(),
+  publicKey: z.string().optional(),
   circuitVersion: z.string(),
   verifierAddress: z.string().optional(),
 });
@@ -229,15 +228,33 @@ export function registerFactorRoutes(router: Router): Router {
       });
       if (conflict) throw new AppError("ZK_004", 409, "UID already registered");
 
-      // Revoke any existing factor of the same type for this user (one factor per type).
       const existing = await prisma.factor.findFirst({
         where: { userId: req.user!.userId, type: FactorType.ZkPasswordless },
       });
       if (existing) {
+        if (existing.status === FactorStatus.Active) {
+          throw new AppError(
+            "FACTOR_008",
+            409,
+            "Active ZKPass factor already exists — revoke it first"
+          );
+        }
+        // pending/revoked → reset row and activate with new commitment.
         await prisma.factor.update({
           where: { id: existing.id },
-          data: { status: FactorStatus.Revoked, revokedAt: new Date() },
+          data: {
+            status: FactorStatus.Active,
+            confirmedAt: new Date(),
+            revokedAt: null,
+            label: uid,
+            commitment,
+            publicKey: publicKey ?? null,
+            circuitVersion,
+            verifierContract: verifierAddress,
+          },
         });
+        res.status(201).json({ factorId: existing.id, status: "active" });
+        return;
       }
 
       const factor = await prisma.factor.create({
@@ -254,13 +271,9 @@ export function registerFactorRoutes(router: Router): Router {
         },
       });
 
-      // Generate recovery phrase
-      const recoveryPhrase = `${uid}-${sha256Hex(uid + config.appEncryptionKey).slice(0, 12)}`;
-
       res.status(201).json({
         factorId: factor.id,
         status: "active",
-        recoveryPhrase,
       });
     })
   );

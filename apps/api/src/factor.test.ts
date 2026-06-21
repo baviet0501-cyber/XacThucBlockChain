@@ -173,8 +173,8 @@ describe("Factor API", () => {
     });
   });
 
-  describe("POST /v1/factors/zkpass/enroll replaces existing", () => {
-    it("should revoke any existing zkpass factor before creating a new one", async () => {
+  describe("POST /v1/factors/zkpass/enroll blocks when active", () => {
+    it("should return 409 FACTOR_008 when an active zkpass factor exists", async () => {
       const { prisma } = await import("./db/prisma.js");
       const existing = {
         id: "old-zkpass",
@@ -182,13 +182,30 @@ describe("Factor API", () => {
         type: "zk_passwordless",
         status: "active",
       };
-      // findFirst is called twice: once for global UID uniqueness check,
-      // once for revoke-and-replace. First resolves to null (no conflict),
-      // second resolves to the existing factor.
+      // findFirst is called twice: UID uniqueness check (null), then user lookup (existing).
       (prisma.factor.findFirst as any)
-        .mockResolvedValueOnce(null) // UID uniqueness check
-        .mockResolvedValueOnce(existing); // revoke-and-replace lookup
+        .mockResolvedValueOnce(null)            // UID uniqueness
+        .mockResolvedValueOnce(existing);       // user's existing zkpass factor
       (prisma.factor.update as any).mockResolvedValue({});
+
+      const res = await request(app)
+        .post("/v1/factors/zkpass/enroll")
+        .set("Authorization", "Bearer mock-token")
+        .send({
+          uid: "testuser",
+          commitment: "0xnewcommitment",
+          circuitVersion: "v1",
+        });
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe("FACTOR_008");
+      expect(prisma.factor.create).not.toHaveBeenCalled();
+    });
+
+    it("should enroll (create) when no existing factor and return no recoveryPhrase", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      // No UID conflict, no existing user factor.
+      (prisma.factor.findFirst as any).mockResolvedValue(null);
       (prisma.factor.create as any).mockResolvedValue({
         id: "new-zkpass",
         userId: "user-1",
@@ -202,18 +219,12 @@ describe("Factor API", () => {
         .send({
           uid: "testuser",
           commitment: "0xnewcommitment",
-          publicKey: "0xdef",
           circuitVersion: "v1",
         });
 
       expect(res.status).toBe(201);
-      // Old factor was revoked
-      expect(prisma.factor.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: "old-zkpass" },
-          data: expect.objectContaining({ status: "revoked" }),
-        })
-      );
+      expect(res.body.recoveryPhrase).toBeUndefined();
+      expect(res.body.factorId).toBe("new-zkpass");
     });
   });
 
