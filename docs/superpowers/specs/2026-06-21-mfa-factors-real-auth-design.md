@@ -248,3 +248,23 @@ Các trang Enroll phải `await` các hàm trên. Đây là thay đổi cơ bả
 2. Phần 1 (TOTP) — độc lập, đơn giản nhất.
 3. Phần 2 (zkAuth) — phụ thuộc Phần 0.
 4. Phần 3 (ZKPass) — phụ thuộc Phần 0.
+
+## Cập nhật tài liệu (yêu cầu bổ sung)
+
+Khi triển khai, cập nhật tài liệu để phản ánh hành vi mới — chỉ bổ sung phần cần thiết, không viết lại toàn bộ.
+
+**`README.md` (cần cập nhật — vì mô tả hiện tại đã lạc hậu/sai):**
+- Mục **Tính năng chính → Nhiều loại yếu tố xác thực**: làm rõ mô hình bảo mật từng factor:
+  - `totp` — 1 mã/tài khoản; phải xóa factor cũ mới tạo được mã mới.
+  - `zk_totp` (zkAuth) — TOTP RFC 6238 + Merkle proof chứng minh mã thuộc tree đã đăng ký; secret mã hóa server-side để verify token; tree lưu client-side (localStorage).
+  - `zk_passwordless` (ZKPass) — passphrase do user nhập → derive private key (PBKDF2) ở client; private key chỉ ở client; commitment công khai lưu server; login sinh ZK proof.
+- Mục **API REST → Factors**: thêm endpoint mới `POST /v1/factors/zkauth/confirm`; ghi chú `POST /factors/totp/enroll` trả 409 `FACTOR_008` nếu đã active; bỏ/note `verificationCode` không còn trả về.
+- Mục **ZKP → Browser-side**: note `apps/web/src/crypto.ts` giờ dùng SHA-256 thật (Web Crypto) + `apps/web/src/crypto/totp.ts` (RFC 6238) — mọi hash client-side là async thật.
+- Mục **Bảo mật**: bổ sung cảnh báo rằng private key ZKPass nằm ở localStorage (mất khi xóa trình duyệt → phải xóa factor và enroll lại); dev-mode ZKPass stub chỉ verify commitment (ghi chú giới hạn, cần circuit Groth16 thật cho production).
+- Mục **Tài khoản demo**: nếu demo account cần TOTP secret mới (do đổi seed/sinh mã), cập nhật; nếu không thì giữ.
+
+**`AGENTS.md` (cập nhật tối thiểu — chỉ nếu cần cho contributor):**
+- Mục **Security & Configuration Tips**: bổ sung 1 dòng về giới hạn bảo mật ZK (private key client-side localStorage; không commit passphrase; dev stub chỉ verify commitment, cần circuit thật cho production) — vì đây là điểm contributor/agent dễ làm sai.
+- **Không** thêm mục mới hay thay đổi cấu trúc — AGENTS.md đã đủ, chỉ bổ sung ghi chú bảo mật liên quan ZK.
+
+**Nguyên tắc cập nhật tài liệu:** chính xác, không nói quá (over-claim). Ghi rõ cái gì chạy thật vs cái gì là dev-only stub. Đây là đồ án → trung thực về giới hạn quan trọng hơn là tuyên bố "đã bảo mật đầy đủ".
