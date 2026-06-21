@@ -486,20 +486,18 @@ export function registerAuthRoutes(router: Router): Router {
           }
 
           case FactorType.ZkPasswordless: {
-            // Real ZK proof verification using snarkjs
-            if (proofData) {
+            // Real ZK proof verification using snarkjs.
+            // No bypass: if there's no proof, or no challenge data, verification fails.
+            if (proofData && factor.commitment) {
               try {
                 const { verifyZKPassProof } = await import("../zkp/passwordless.js");
-                // Get uid and nonce from challenge data
                 const store = getStore();
                 const challengeData = await store.get(`zkpass:challenge:${challengeId}`);
                 if (challengeData) {
                   const { uid, nonce } = JSON.parse(challengeData);
-                  verified = await verifyZKPassProof(proofData, uid, nonce);
-                } else {
-                  // Fallback: check pub_signals as basic validation
-                  verified = proofData.pub_signals.length >= 2;
+                  verified = await verifyZKPassProof(proofData, uid, nonce, factor.commitment);
                 }
+                // No challenge data → verified stays false (was previously bypassed).
               } catch {
                 verified = false;
               }

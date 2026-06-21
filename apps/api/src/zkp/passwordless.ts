@@ -85,18 +85,20 @@ export function generateNonce(): string {
  * @param proof The Groth16 proof from the client
  * @param uid The user's UID
  * @param nonce The nonce that was issued for this challenge
+ * @param expectedCommitment The commitment registered on the factor (for dev stub)
  * @returns Whether the proof is valid
  */
 export async function verifyZKPassProof(
   proof: ZKPassProof,
   uid: string,
-  nonce: string
+  nonce: string,
+  expectedCommitment: string
 ): Promise<boolean> {
   const vKey = getVerificationKey();
 
   // If no verification key, use stub (for development)
   if (!vKey) {
-    return stubVerify(proof, uid, nonce);
+    return stubVerify(proof, uid, nonce, expectedCommitment);
   }
 
   try {
@@ -124,13 +126,20 @@ export async function verifyZKPassProof(
 // ─── Stub Verification (Development) ────────────────
 
 /**
- * Stub verification for development without a real proving key
- * Uses SHA256 hash matching as a simplified check
+ * Stub verification for development without a real proving key.
+ *
+ * DEV-ONLY: the server cannot prove the prover owns the private key without a real
+ * Groth16 circuit (it never sees the private key — that's the point of ZK). The only
+ * meaningful off-chain check we can do is that the commitment in the proof's public
+ * signals matches the commitment registered for this factor. This prevents random
+ * garbage from passing, but is NOT a security boundary. Production requires the real
+ * circuit + verification key (see zkp/build/verification_key.json).
  */
 function stubVerify(
   proof: ZKPassProof,
-  uid: string,
-  nonce: string
+  _uid: string,
+  _nonce: string,
+  expectedCommitment: string
 ): boolean {
   try {
     const publicSignals = proof.pub_signals;
@@ -140,21 +149,10 @@ function stubVerify(
     }
 
     const commitment = publicSignals[0];
-    const authHash = publicSignals[1];
 
-    // In stub mode, we just check that the commitment is a valid hex string
-    // and authHash is a valid hex string
-    // In production, this would do actual Groth16 verification
     const isValidCommitment = /^0x[a-f0-9]{64}$/i.test(commitment);
-    const isValidAuthHash = /^0x[a-f0-9]{64}$/i.test(authHash);
 
-    // Additional: verify that the commitment is consistent with the UID
-    const expectedCommitment = computeCommitment(
-      derivePrivateKey(uid, "stub-secret"),
-      uid
-    );
-
-    return isValidCommitment && isValidAuthHash && commitment === expectedCommitment;
+    return isValidCommitment && commitment === expectedCommitment;
   } catch {
     return false;
   }
