@@ -290,22 +290,48 @@ Web gọi API qua `apps/web/src/api.ts` với prefix `/v1`; Vite proxy về `htt
 
 ## 📜 Smart Contracts
 
-Nằm ở `apps/contracts` (Hardhat). Các contract chính trong `apps/contracts/contracts/`:
+Nằm ở `apps/contracts` (Hardhat + zkSync Era toolchain). Các contract chính trong `apps/contracts/contracts/`:
 
-- **`AuthAuditTrail.sol`** – nhận `eventHash` của `AuthEvent`, emit event on-chain để làm audit anchor bất biến.
-- **`CommitmentRegistry.sol`** – đăng ký commitment (UID/publicKey) cho ZKPass.
-- **`MerkleRootRegistry.sol`** – đăng ký Merkle root cho zkAuth.
+- **`AuthAuditTrail.sol`** – nhận `eventHash` của `AuthEvent`, emit event on-chain để làm audit anchor bất biến. Được API gọi tự động (async) mỗi khi login/register/verify.
+- **`CommitmentRegistry.sol`** – đăng ký commitment của ZKPass khi enroll, revoke khi user thu hồi factor.
+- **`MerkleRootRegistry.sol`** – đăng ký Merkle root của zkAuth khi enroll, revoke khi thu hồi.
 
 ```bash
 npm run dev:contracts          # chạy Hardhat node nội bộ (port 8545)
-npm run build:contracts        # compile Solidity
+npm run build:contracts        # compile Solidity (solc local)
 npm run test:contracts         # hardhat test
 # Deploy (chạy trong apps/contracts):
-npm run deploy:local           # deploy lên localhost
-npm run deploy:sepolia         # deploy lên Sepolia testnet
+npm run deploy:local           # deploy lên localhost (Hardhat in-memory)
+npm run deploy:zksync          # deploy lên zkSync Era Sepolia testnet
 ```
 
-Script deploy: `apps/contracts/scripts/deploy.ts`. Địa chỉ contract sau deploy ghi vào `.env` (`AUDIT_CONTRACT_ADDRESS`, `MERKLE_ROOT_REGISTRY_ADDRESS`) để API anchor thật.
+Script deploy:
+- Local: `apps/contracts/scripts/deploy.ts` (ethers pattern).
+- zkSync: `apps/contracts/deploy/deploy.ts` (zkSync Deployer pattern, tự verify trên explorer).
+
+### 🌉 Deploy lên zkSync Era Sepolia (testnet chính)
+
+```bash
+# 1. Tạo ví MetaMask trên zkSync Era Sepolia, nhận ETH test miễn phí từ faucet:
+#    https://sepolia.explorer.zksync.io/  →  faucet link
+# 2. Copy private key testnet vào apps/contracts/.env:
+#    WALLET_PRIVATE_KEY=0x<test-key>
+# 3. Compile + deploy:
+cd apps/contracts
+npm run deploy:zksync
+# → in ra 3 contract address (đã auto-verify trên explorer)
+# 4. Copy 3 address vào apps/api/.env:
+#    AUDIT_CONTRACT_ADDRESS=0x...
+#    MERKLE_ROOT_REGISTRY_ADDRESS=0x...
+#    COMMITMENT_REGISTRY_ADDRESS=0x...
+#    RPC_URL=https://sepolia.era.zksync.dev
+#    PRIVATE_KEY=<cùng wallet deploy>
+#    CHAIN_ID=300
+```
+
+Sau khi cấu hình, mọi enroll ZKPass/zkAuth và sự kiện audit sẽ được anchor **thật sự on-chain** trên zkSync Era Sepolia. Xem tx tại https://sepolia.explorer.zksync.io/.
+
+> **Chi phí:** testnet = 0đ (ETH test free từ faucet). Audit anchoring là **async** — user không phải đợi tx (~2-5s confirm), tx chạy nền sau khi API trả response. Nếu RPC/address chưa cấu hình, app tự fallback về "simulated" off-chain mode.
 
 ---
 

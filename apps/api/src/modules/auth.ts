@@ -22,6 +22,7 @@ import {
 import { getStore } from "../store.js";
 import { config } from "../config.js";
 import { authGuard } from "../middleware/auth.js";
+import { chainClient } from "./chain/client.js";
 import {
   AppError,
   ErrorCodes,
@@ -135,24 +136,87 @@ function createAuthEvent(
     `${eventType}:${userId ?? "anon"}:${outcome}:${requestId}:${Date.now()}`
   );
 
-  return prisma.authEvent.create({
-    data: {
-      eventType,
-      actorUserId: userId ?? null,
-      outcome,
-      reason,
-      eventHash,
-      userCommitment,
-      factorCommitment,
-      requestCommitment,
-      requestId,
-      ipHash,
-      userAgentHash: uaHash,
-      proofHash: opts?.proofHash,
-      merkleRoot: opts?.merkleRoot,
-      anchorStatus: AuditAnchorStatus.Queued,
-    },
-  });
+  // Create the audit row, then trigger async on-chain anchor (non-blocking).
+  // Promise.resolve wrap makes the chain robust to mocked prisma that returns
+  // undefined instead of a real Promise (common in unit tests).
+  return Promise.resolve(
+    prisma.authEvent.create({
+      data: {
+        eventType,
+        actorUserId: userId ?? null,
+        outcome,
+        reason,
+        eventHash,
+        userCommitment,
+        factorCommitment,
+        requestCommitment,
+        requestId,
+        ipHash,
+        userAgentHash: uaHash,
+        proofHash: opts?.proofHash,
+        merkleRoot: opts?.merkleRoot,
+        anchorStatus: AuditAnchorStatus.Queued,
+      },
+    })
+  )
+    .then((event) => {
+      // Async anchor — non-blocking. User does NOT wait for the tx.
+      anchorEventAsync(event?.id, eventHash);
+      return event;
+    })
+    .catch((err) => {
+      // Log but don't throw — audit failures must not break auth flows.
+      console.warn("[audit] createAuthEvent create failed:", err);
+    });
+}
+
+/**
+ * Fire-and-forget on-chain anchor of an audit event. If chain is not
+ * configured, the event is marked as simulated. Never rejects — all
+ * errors are swallowed and logged.
+ */
+function anchorEventAsync(eventId: string | undefined, eventHash: string) {
+  if (!eventId) return;
+  const mark = (status: AuditAnchorStatus, extra: Record<string, unknown> = {}) => {
+    Promise.resolve(
+      prisma.authEvent.update({ where: { id: eventId }, data: { anchorStatus: status, ...extra } })
+    ).catch((e) => console.warn("[audit] status update failed:", e));
+  };
+
+  if (!chainClient.enabled) {
+    mark(AuditAnchorStatus.Simulated);
+    return;
+  }
+
+  chainClient.auditTrail
+    .anchorEvent(eventHash)
+    .then(async (txHash) => {
+      if (!txHash) {
+        mark(AuditAnchorStatus.Simulated);
+        return;
+      }
+      const receipt = await chainClient.waitForTx(txHash);
+      if (receipt?.status === "success") {
+        mark(AuditAnchorStatus.Anchored, {
+          txHash,
+          blockNumber: receipt.blockNumber,
+          chainId: config.chainId,
+        });
+      } else {
+        mark(AuditAnchorStatus.Failed, {
+          txHash,
+          anchorError: "tx reverted",
+        });
+      }
+    })
+    .catch((err) => {
+      mark(AuditAnchorStatus.Failed, {
+        anchorError:
+          err instanceof Error
+            ? err.message.slice(0, 500)
+            : String(err).slice(0, 500),
+      });
+    });
 }
 
 async function createTokens(

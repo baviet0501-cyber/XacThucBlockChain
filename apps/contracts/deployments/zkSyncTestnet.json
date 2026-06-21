@@ -1,0 +1,13 @@
+{
+  "network": "zkSyncTestnet",
+  "chainId": 300,
+  "contracts": {
+    "AuthAuditTrail": "0xa6299c3B33A2bfC6337d296Bb91030407DB2643F",
+    "CommitmentRegistry": "0x9281117918185fAF91C3fC0B08Da531E5Ee01eC0",
+    "MerkleRootRegistry": "0x1FF2B40916Bed42a0b3c5cB97d980F26975f0C34"
+  },
+  "verified": [],
+  "deployer": "0xaab70715D40403eb43842CCB813b805EFAc69496",
+  "timestamp": "2026-06-22T00:00:00.000Z",
+  "note": "Manually recorded — deploy script was interrupted during the verify step. Verify on https://sepolia.explorer.zksync.io/ can be re-run separately if needed."
+}

@@ -34,6 +34,8 @@ export const config = {
   privateKey: process.env.PRIVATE_KEY,
   auditContractAddress: process.env.AUDIT_CONTRACT_ADDRESS,
   merkleRootRegistryAddress: process.env.MERKLE_ROOT_REGISTRY_ADDRESS,
+  commitmentRegistryAddress: process.env.COMMITMENT_REGISTRY_ADDRESS,
+  chainId: optionalInt("CHAIN_ID", 300),
 
   nodeEnv: optional("NODE_ENV", "development"),
   get isDev() {
