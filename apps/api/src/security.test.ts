@@ -7,7 +7,9 @@ import {
   verifyTotpToken,
   generateTotpQrUrl,
   encryptSecret,
+  encryptSecretDeterministic,
   decryptSecret,
+  type EncryptedData,
   signAccessToken,
   signRefreshToken,
   verifyToken,
@@ -16,6 +18,7 @@ import {
   randomId,
   createRecoveryCodes,
   createRecoveryCodeHash,
+  verifyRecoveryCode,
 } from "./security.js";
 
 describe("Security: Password Hashing", () => {
@@ -80,6 +83,7 @@ describe("Security: AES-256-GCM Encryption", () => {
     expect(encrypted.ciphertext).toBeTruthy();
     expect(encrypted.iv).toBeTruthy();
     expect(encrypted.tag).toBeTruthy();
+    expect(encrypted.salt).toBeTruthy();
     expect(encrypted.ciphertext).not.toBe(plaintext);
 
     const decrypted = decryptSecret(encrypted, key);
@@ -93,6 +97,8 @@ describe("Security: AES-256-GCM Encryption", () => {
 
     expect(enc1.ciphertext).not.toBe(enc2.ciphertext);
     expect(enc1.iv).not.toBe(enc2.iv);
+    // Per-row salt must also differ — independent AES key derivation per row.
+    expect(enc1.salt).not.toBe(enc2.salt);
   });
 
   it("should fail to decrypt with wrong key", () => {
@@ -100,6 +106,24 @@ describe("Security: AES-256-GCM Encryption", () => {
     const encrypted = encryptSecret(plaintext, key);
 
     expect(() => decryptSecret(encrypted, "wrong-key-length!")).toThrow();
+  });
+
+  it("should decrypt legacy rows (no salt) with the fixed fallback salt", () => {
+    // Simulate a legacy row encrypted before per-row salt existed:
+    // re-encrypt with the deterministic variant (which does not set salt) and
+    // omit the salt field entirely to mimic a DB row that has keySalt = null.
+    const plaintext = "JBSWY3DPEHPK3PXP";
+    const legacy = encryptSecretDeterministic(plaintext, key);
+    const withoutSalt: EncryptedData = {
+      ciphertext: legacy.ciphertext,
+      iv: legacy.iv,
+      tag: legacy.tag,
+      // salt intentionally omitted — legacy row
+    };
+    expect(withoutSalt.salt).toBeUndefined();
+
+    const decrypted = decryptSecret(withoutSalt, key);
+    expect(decrypted).toBe(plaintext);
   });
 });
 
@@ -170,15 +194,22 @@ describe("Security: Recovery Codes", () => {
     expect(codes1).not.toEqual(codes2);
   });
 
-  it("should create hashed recovery codes", () => {
+  it("should create hashed recovery codes with bcrypt", async () => {
     const code = "ABC12345";
-    const key = "test-key";
-    const hash = createRecoveryCodeHash(code, key);
+    const hash = await createRecoveryCodeHash(code);
     expect(hash).toBeTruthy();
-    expect(hash.length).toBe(64);
+    // bcrypt hashes look like $2a$<cost>$<salt+hash>
+    expect(hash).toMatch(/^\$2[aby]\$\d{2}\$/);
 
-    // Same input = same hash
-    const hash2 = createRecoveryCodeHash(code, key);
-    expect(hash).toBe(hash2);
+    // bcrypt is non-deterministic (random salt) — two hashes differ...
+    const hash2 = await createRecoveryCodeHash(code);
+    expect(hash).not.toBe(hash2);
+
+    // ...but both verify against the original code.
+    expect(await verifyRecoveryCode(code, hash)).toBe(true);
+    expect(await verifyRecoveryCode(code, hash2)).toBe(true);
+
+    // Wrong code fails verification.
+    expect(await verifyRecoveryCode("WRONG000", hash)).toBe(false);
   });
 });

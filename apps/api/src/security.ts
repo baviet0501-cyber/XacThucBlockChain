@@ -55,19 +55,31 @@ export interface EncryptedData {
   ciphertext: string;
   iv: string;
   tag: string;
+  /**
+   * Per-row scrypt salt (hex). New rows always carry a fresh random salt.
+   * Legacy rows (encrypted before this field existed) have a null salt and
+   * are decrypted with the historical fixed salt "salt" for backward compat.
+   */
+  salt?: string;
 }
+
+/** Fixed salt used by legacy rows and by the deterministic seed variant. */
+const LEGACY_FIXED_SALT = "salt";
 
 export function encryptSecret(
   plaintext: string,
   key: string
 ): EncryptedData {
-  const keyBuffer = crypto.scryptSync(key, "salt", 32);
+  // Per-row random salt — so two rows sharing the same key still derive
+  // independent AES keys, defeating key-reuse attacks across ciphertexts.
+  const salt = crypto.randomBytes(16);
+  const keyBuffer = crypto.scryptSync(key, salt, 32);
   const iv = crypto.randomBytes(16);
   const cipher = crypto.createCipheriv("aes-256-gcm", keyBuffer, iv);
   let ciphertext = cipher.update(plaintext, "utf8", "hex");
   ciphertext += cipher.final("hex");
   const tag = cipher.getAuthTag().toString("hex");
-  return { ciphertext, iv: iv.toString("hex"), tag };
+  return { ciphertext, iv: iv.toString("hex"), tag, salt: salt.toString("hex") };
 }
 
 /** Deterministic encryption with a fixed IV — used only for seeding demo data
@@ -76,7 +88,7 @@ export function encryptSecretDeterministic(
   plaintext: string,
   key: string
 ): EncryptedData {
-  const keyBuffer = crypto.scryptSync(key, "salt", 32);
+  const keyBuffer = crypto.scryptSync(key, LEGACY_FIXED_SALT, 32);
   // Fixed 16-byte IV — NOT secure for production, but deterministic for seeds
   const iv = Buffer.alloc(16, 0x44);
   const cipher = crypto.createCipheriv("aes-256-gcm", keyBuffer, iv);
@@ -90,7 +102,10 @@ export function decryptSecret(
   data: EncryptedData,
   key: string
 ): string {
-  const keyBuffer = crypto.scryptSync(key, "salt", 32);
+  // Backward compat: rows without `salt` were encrypted with the legacy
+  // fixed salt. New rows carry their own random salt.
+  const saltBuffer = data.salt ? Buffer.from(data.salt, "hex") : LEGACY_FIXED_SALT;
+  const keyBuffer = crypto.scryptSync(key, saltBuffer, 32);
   const decipher = crypto.createDecipheriv(
     "aes-256-gcm",
     keyBuffer,
@@ -154,9 +169,24 @@ export function createRecoveryCodes(): string[] {
   return codes;
 }
 
-export function createRecoveryCodeHash(
+/**
+ * Hash a recovery code with bcrypt (cost 12). The salt is embedded in the
+ * returned hash string, so no separate salt column is needed.
+ *
+ * Recovery codes only carry 32 bits of entropy (4 random bytes), which is too
+ * weak for a fast hash like SHA-256 — an attacker with the DB could brute-force
+ * all ~4 billion values quickly on a GPU. bcrypt's slow KDF makes exhaustive
+ * brute-force prohibitively expensive while keeping verification cheap enough
+ * for the rare recovery flow.
+ */
+export async function createRecoveryCodeHash(code: string): Promise<string> {
+  return bcrypt.hash(code, 12);
+}
+
+/** Verify a recovery code against its bcrypt hash. */
+export async function verifyRecoveryCode(
   code: string,
-  key: string
-): string {
-  return sha256Hex(code + key);
+  hash: string
+): Promise<boolean> {
+  return bcrypt.compare(code, hash);
 }
