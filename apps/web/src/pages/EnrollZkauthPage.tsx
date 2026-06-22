@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import {
   ShieldCheck,
   CheckCircle2,
+  QrCode,
 } from "lucide-react";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
@@ -17,6 +18,7 @@ export function EnrollZkauthPage() {
   const navigate = useNavigate();
   const [step, setStep] = useState<"loading" | "blocked" | "intro" | "confirm" | "done">("loading");
   const [otpauthUri, setOtpauthUri] = useState("");
+  const [qrCode, setQrCode] = useState("");
   const [factorId, setFactorId] = useState("");
   const [token, setToken] = useState("");
   const [loading, setLoading] = useState(false);
@@ -63,6 +65,7 @@ export function EnrollZkauthPage() {
       });
       setFactorId(data.factorId);
       setOtpauthUri(data.otpauthUri);
+      setQrCode(data.qrCode);
       setStep("confirm");
       toast(t("enroll.zkauth.generated"), "success");
     } catch (err: any) {
@@ -204,19 +207,37 @@ export function EnrollZkauthPage() {
 
         {step === "confirm" && (
           <div className="space-y-4">
-            <div className="rounded-lg border border-accent-green-200 bg-accent-green-50 p-4 dark:border-accent-green-500/20 dark:bg-accent-green-500/10">
-              <p className="mb-1 text-sm font-medium text-accent-green-800 dark:text-accent-green-300">
-                {t("enroll.zkauth.scanUri")}
+            <div className="mb-2 text-center">
+              <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary-50 text-primary-600 dark:bg-primary-500/10 dark:text-primary-400">
+                <QrCode className="h-6 w-6" />
+              </div>
+              <h3 className="text-subtitle text-text">{t("enroll.totp.scanQr")}</h3>
+              <p className="mt-1 text-sm text-text-muted">
+                {t("enroll.totp.scanQrDesc")}
               </p>
-              <p className="mb-2 text-micro text-accent-green-700 dark:text-accent-green-400/80">
-                {t("enroll.zkauth.scanUriDesc")}
-              </p>
-              <div className="flex items-start justify-between gap-2">
-                <code className="block select-all overflow-x-auto rounded-lg border border-accent-green-200 bg-white px-3 py-2 font-mono text-xs text-surface-800 dark:border-accent-green-500/20 dark:bg-surface-900 dark:text-surface-200">
-                  {otpauthUri}
-                </code>
+            </div>
+
+            {qrCode && (
+              <div className="mb-2 flex justify-center">
+                <img
+                  src={qrCode}
+                  alt="zkAuth TOTP QR"
+                  className="h-48 w-48 rounded-xl border border-border-default bg-white p-3 shadow-sm"
+                />
+              </div>
+            )}
+
+            <div className="rounded-lg border border-border-default bg-surface-card-hover p-3">
+              <div className="mb-1 flex items-center justify-between">
+                <p className="text-micro font-medium text-text-muted">{t("enroll.zkauth.scanUri")}</p>
                 <CopyButton value={otpauthUri} />
               </div>
+              <code className="block select-all overflow-x-auto rounded-lg bg-input-bg px-2.5 py-1.5 font-mono text-xs text-text">
+                {otpauthUri}
+              </code>
+              <p className="mt-2 text-micro text-text-muted">
+                {t("enroll.zkauth.scanUriDesc")}
+              </p>
             </div>
 
             <form onSubmit={handleConfirm} className="space-y-4">
