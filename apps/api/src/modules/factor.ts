@@ -24,6 +24,12 @@ function warnOnChain(label: string, err: unknown) {
   console.warn(`[chain] ${label} failed (off-chain state unaffected):`, err instanceof Error ? err.message : err);
 }
 
+/** Render a string (e.g. an otpauth:// URI) as a base64 PNG data URL. */
+async function toQrDataUrl(text: string): Promise<string> {
+  const qrModule = await import("qrcode");
+  return qrModule.default.toDataURL(text);
+}
+
 const wrap =
   (fn: (req: Request, res: Response, next: NextFunction) => Promise<void>) =>
   (req: Request, res: Response, next: NextFunction) =>
@@ -136,8 +142,7 @@ export function registerFactorRoutes(router: Router): Router {
         const factor = { ...existing, status: FactorStatus.Pending };
 
         const qrUrl = generateTotpQrUrl(totpSecret, user.email);
-        const qrModule = await import("qrcode");
-        const qrCode = await qrModule.default.toDataURL(qrUrl);
+        const qrCode = await toQrDataUrl(qrUrl);
 
         res.status(201).json({
           factorId: factor.id,
@@ -160,8 +165,7 @@ export function registerFactorRoutes(router: Router): Router {
       });
 
       const qrUrl = generateTotpQrUrl(totpSecret, user.email);
-      const qrModule = await import("qrcode");
-      const qrCode = await qrModule.default.toDataURL(qrUrl);
+      const qrCode = await toQrDataUrl(qrUrl);
 
       res.status(201).json({
         factorId: factor.id,
@@ -351,10 +355,12 @@ export function registerFactorRoutes(router: Router): Router {
         chainClient.merkleRootRegistry
           .setRoot({ root: merkleRoot })
           .catch((err) => warnOnChain("merkleRootRegistry.setRoot", err));
+        const qrCode = await toQrDataUrl(otpauthUri);
         res.status(201).json({
           factorId: existing.id,
           status: "pending",
           otpauthUri,
+          qrCode,
         });
         return;
       }
@@ -391,10 +397,13 @@ export function registerFactorRoutes(router: Router): Router {
         .setRoot({ root: merkleRoot })
         .catch((err) => warnOnChain("merkleRootRegistry.setRoot", err));
 
+      const qrCode = await toQrDataUrl(otpauthUri);
+
       res.status(201).json({
         factorId: factor.id,
         status: "pending",
         otpauthUri,
+        qrCode,
       });
     })
   );

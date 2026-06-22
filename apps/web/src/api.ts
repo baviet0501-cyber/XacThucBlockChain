@@ -146,7 +146,7 @@ export const factorApi = {
     }),
 
   zkauthEnroll: (data: ZkAuthEnrollRequest) =>
-    request<{ factorId: string; status: string; otpauthUri: string }>("/factors/zkauth/enroll", {
+    request<{ factorId: string; status: string; otpauthUri: string; qrCode: string }>("/factors/zkauth/enroll", {
       method: "POST",
       body: JSON.stringify(data),
     }),

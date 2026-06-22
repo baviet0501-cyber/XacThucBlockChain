@@ -9,6 +9,9 @@ import {
   EyeOff,
   KeyRound,
   Fingerprint,
+  Smartphone,
+  Activity,
+  Check,
 } from "lucide-react";
 import { Card } from "../components/ui/Card";
 import { Input } from "../components/ui/Input";
@@ -74,6 +77,62 @@ function OtpInput({
       ))}
     </div>
   );
+}
+
+/** Factor → icon component, mirroring SecurityPage so the chooser feels native. */
+function factorIcon(type: string) {
+  switch (type) {
+    case "totp":
+      return Smartphone;
+    case "zk_passwordless":
+      return Fingerprint;
+    case "zk_totp":
+      return Activity;
+    default:
+      return ShieldCheck;
+  }
+}
+
+/** Factor → icon tile color classes. */
+function factorColor(type: string) {
+  switch (type) {
+    case "totp":
+      return "bg-primary-50 text-primary-600 dark:bg-primary-500/10 dark:text-primary-400";
+    case "zk_passwordless":
+      return "bg-accent-purple-50 text-accent-purple-600 dark:bg-accent-purple-500/10 dark:text-accent-purple-400";
+    case "zk_totp":
+      return "bg-accent-green-50 text-accent-green-600 dark:bg-accent-green-500/10 dark:text-accent-green-400";
+    default:
+      return "bg-surface-100 text-surface-600 dark:bg-surface-800 dark:text-surface-300";
+  }
+}
+
+/** Factor → localized name key. */
+function factorNameKey(type: string) {
+  switch (type) {
+    case "totp":
+      return "login.factorName.totp" as const;
+    case "zk_passwordless":
+      return "login.factorName.zk_passwordless" as const;
+    case "zk_totp":
+      return "login.factorName.zk_totp" as const;
+    default:
+      return "login.factorName.totp" as const;
+  }
+}
+
+/** Factor → localized description key. */
+function factorDescKey(type: string) {
+  switch (type) {
+    case "totp":
+      return "login.factorDesc.totp" as const;
+    case "zk_passwordless":
+      return "login.factorDesc.zk_passwordless" as const;
+    case "zk_totp":
+      return "login.factorDesc.zk_totp" as const;
+    default:
+      return "login.factorDesc.totp" as const;
+  }
 }
 
 export function LoginPage({ onLogin }: LoginPageProps) {
@@ -208,33 +267,88 @@ export function LoginPage({ onLogin }: LoginPageProps) {
             </div>
             <h2 className="text-subtitle text-text">{t("login.twoFactor")}</h2>
             <p className="mt-1 text-sm text-text-muted">
-              {selectedFactorType === "zk_passwordless"
-                ? t("login.zkpassEnter")
-                : t("login.enterCode")}
+              {t(factorDescKey(selectedFactorType))}
             </p>
           </div>
 
           <form onSubmit={handleMfaVerify} className="space-y-5">
-            {factors.length > 1 && (
+            {factors.length > 1 ? (
               <div>
                 <label className="mb-1.5 block text-caption font-medium text-text">
-                  {t("login.authMethod")}
+                  {t("login.chooseMethod")}
                 </label>
-                <select
-                  value={selectedFactor}
-                  onChange={(e) => {
-                    setSelectedFactor(e.target.value);
-                    const f = factors.find((f) => f.id === e.target.value);
-                    if (f) setSelectedFactorType(f.type);
-                  }}
-                  className="h-11 w-full rounded-lg border border-border-default bg-input-bg px-3.5 text-sm text-text transition-all shadow-xs focus:border-transparent focus:outline-none focus:ring-2 focus:ring-ring hover:border-border-strong"
+                <div className="space-y-2">
+                  {factors.map((f) => {
+                    const selected = f.id === selectedFactor;
+                    const Icon = factorIcon(f.type);
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedFactor(f.id);
+                          setSelectedFactorType(f.type);
+                        }}
+                        aria-pressed={selected}
+                        className={cn(
+                          "group flex w-full items-center gap-3 rounded-xl border p-3 text-left transition-all duration-150",
+                          selected
+                            ? "border-primary-500 bg-primary-50/60 ring-2 ring-ring/40 dark:border-primary-400 dark:bg-primary-500/10"
+                            : "border-border-default bg-surface-card-hover hover:border-border-strong hover:bg-surface-card-active",
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "flex h-10 w-10 shrink-0 items-center justify-center rounded-lg",
+                            factorColor(f.type),
+                          )}
+                        >
+                          <Icon className="h-5 w-5" />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-sm font-semibold text-text">
+                            {t(factorNameKey(f.type))}
+                          </span>
+                          <span className="block truncate text-caption text-text-muted">
+                            {t(factorDescKey(f.type))}
+                          </span>
+                        </span>
+                        <span
+                          className={cn(
+                            "flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-all",
+                            selected
+                              ? "border-primary-500 bg-primary-500 text-white dark:border-primary-400 dark:bg-primary-400"
+                              : "border-border-strong text-transparent group-hover:border-primary-400",
+                          )}
+                        >
+                          <Check className="h-3 w-3" />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-3 rounded-xl border border-border-default bg-surface-card-hover p-3">
+                <span
+                  className={cn(
+                    "flex h-10 w-10 shrink-0 items-center justify-center rounded-lg",
+                    factorColor(selectedFactorType),
+                  )}
                 >
-                  {factors.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.label || f.type} ({f.type})
-                    </option>
-                  ))}
-                </select>
+                  {(() => {
+                    const Icon = factorIcon(selectedFactorType);
+                    return <Icon className="h-5 w-5" />;
+                  })()}
+                </span>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-text">
+                    {t(factorNameKey(selectedFactorType))}
+                  </p>
+                  <p className="truncate text-caption text-text-muted">
+                    {t(factorDescKey(selectedFactorType))}
+                  </p>
+                </div>
               </div>
             )}
 
@@ -369,32 +483,6 @@ export function LoginPage({ onLogin }: LoginPageProps) {
             {t("login.createOne")}
           </button>
         </p>
-
-        <div className="mt-5 rounded-xl border border-border-default bg-surface-card-hover p-4">
-          <p className="mb-2 text-micro font-semibold uppercase tracking-wider text-text-subtle">
-            {t("login.demoAccounts")}
-          </p>
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2 rounded-lg bg-surface-card px-3 py-2">
-              <code className="text-xs font-mono text-text">
-                demo@example.com
-              </code>
-              <span className="text-text-subtle">·</span>
-              <code className="text-xs font-mono text-text-muted">
-                DemoPass123!
-              </code>
-            </div>
-            <div className="flex items-center gap-2 rounded-lg bg-surface-card px-3 py-2">
-              <code className="text-xs font-mono text-text">
-                alice@example.com
-              </code>
-              <span className="text-text-subtle">·</span>
-              <code className="text-xs font-mono text-text-muted">
-                DemoPass123!
-              </code>
-            </div>
-          </div>
-        </div>
       </Card>
     </AuthShell>
   );
