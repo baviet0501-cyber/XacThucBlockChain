@@ -40,7 +40,7 @@ contract MerkleRootRegistry {
 
     /// @notice Register a new Merkle root
     /// @param root The Merkle tree root hash
-    function setRoot(bytes32 root) external {
+    function setRoot(bytes32 root) external onlyOwner {
         require(root != bytes32(0), "MerkleRootRegistry: invalid root");
         require(!roots[root].active, "MerkleRootRegistry: root already set");
 
