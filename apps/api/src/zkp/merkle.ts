@@ -3,9 +3,19 @@
  *
  * Builds a binary Merkle tree from TOTP hashes (2^8 = 256 leaves).
  * Supports: tree construction, proof generation, proof verification.
+ *
+ * IMPORTANT: node hashing uses keccak256 (NOT SHA-256) to match the on-chain
+ * verifier `MerkleRootRegistry.sol`, which recomputes the root via
+ * `keccak256(abi.encodePacked(bytes32, bytes32))`. The off-chain input to
+ * keccak256 must therefore be the concatenation of the two children's raw
+ * 32-byte values, not a hex-string concatenation. Leaf hashing (the TOTP-code
+ * hash input by the user) is independent and intentionally still SHA-256 to
+ * keep compatibility with the existing UI/verifier leaf formula
+ * (`sha256(code + ":" + timestep)`).
  */
 
 import { sha256Hex } from "../security.js";
+import { keccak256, toBytes } from "viem";
 
 // ─── Constants ──────────────────────────────────────
 
@@ -28,16 +38,29 @@ export interface MerkleProof {
   root: string;
 }
 
-// ─── Node Hash ──────────────────────────────────────
+// ─── Node Hash (keccak256, on-chain compatible) ─────
 
 /**
- * Compute a Merkle node hash from two child hashes
- * Uses SHA256(left + right) with lexicographic ordering (like MerkleRootRegistry.sol)
+ * Hash two child hashes into a parent node using keccak256, exactly matching
+ * `MerkleRootRegistry.sol`'s `keccak256(abi.encodePacked(bytes32, bytes32))`.
+ *
+ * Inputs are hex strings WITHOUT a 0x prefix (the format produced by
+ * sha256Hex / leaf hashing in this codebase). They are decoded to 32 raw
+ * bytes each, concatenated into a 64-byte buffer, and hashed. The returned
+ * hex also omits the 0x prefix to stay consistent with surrounding code.
+ *
+ * Solidity sorts the two children at runtime via a `<` comparison; here we
+ * mirror that by lexicographic ordering of the hex strings (which equals the
+ * ordering of their byte values for fixed-length lowercase hex).
  */
 export function merkleNodeHash(left: string, right: string): string {
-  // Sort lexicographically to ensure consistent ordering
   const [a, b] = left < right ? [left, right] : [right, left];
-  return sha256Hex(a + b);
+  const aBytes = toBytes("0x" + a);
+  const bBytes = toBytes("0x" + b);
+  const combined = new Uint8Array(aBytes.length + bBytes.length);
+  combined.set(aBytes, 0);
+  combined.set(bBytes, aBytes.length);
+  return keccak256(combined).slice(2); // strip 0x to match surrounding hex format
 }
 
 // ─── Tree Building ──────────────────────────────────
@@ -48,7 +71,7 @@ export function merkleNodeHash(left: string, right: string): string {
 export function buildMerkleTree(leaves: string[]): MerkleTreeData {
   if (leaves.length === 0) throw new Error("Cannot build tree from empty leaves");
   if (leaves.length > MERKLE_TREE_LEAF_COUNT) {
-    throw new Error(`Max leaves: ${MERKLE_TREE_LEAF_COUNT}, got ${leaves.length}`);
+    throw new Error(`Max leaves: ${MERKLE_TREE_LEAF_COUNT}, got: ${leaves.length}`);
   }
 
   // Pad leaves to power of 2
@@ -136,46 +159,9 @@ export function verifyMerkleProof(proof: MerkleProof): boolean {
   return computedHash === proof.root;
 }
 
-// ─── TOTP Hash Generation ───────────────────────────
-
-/**
- * Generate TOTP-based Merkle leaves for zkAuth enrollment
- * Each leaf = SHA256(totp_code + timestep) for 256 timesteps
- *
- * @param totpSecret - TOTP shared secret
- * @returns Array of 256 leaf hashes
- */
-/**
- * Generate TOTP-based Merkle leaves for zkAuth enrollment
- * Each leaf = SHA256(totp_code + timestep) for 256 future timesteps
- */
-export async function generateTOTPMerkleLeaves(totpSecret: string): Promise<string[]> {
-  const { authenticator } = await import("otplib");
-  const leaves: string[] = [];
-  const baseTimestep = Math.floor(Date.now() / 30000);
-
-  for (let i = 0; i < MERKLE_TREE_LEAF_COUNT; i++) {
-    const timestep = baseTimestep + i;
-    // Generate TOTP for the specific future timestep
-    const token = authenticator.generate(totpSecret);
-    // Note: authenticator.generate doesn't support custom epoch directly.
-    // For production, use otplib's epoch option or compute TOTP manually.
-    // For dev, we simulate by appending i to ensure unique leaves.
-    const leaf = sha256Hex(token + ":" + timestep + ":" + i);
-    leaves.push(leaf);
-  }
-
-  return leaves;
-}
-
-/**
- * Generate the Merkle tree for zkAuth from a TOTP secret
- */
-export async function generateTOTPMerkleTree(totpSecret: string): Promise<{
-  tree: MerkleTreeData;
-  secret: string;
-}> {
-  const leaves = await generateTOTPMerkleLeaves(totpSecret);
-  const tree = buildMerkleTree(leaves);
-  return { tree, secret: totpSecret };
-}
+// NOTE: server-side zkAuth enrollment (`generateTOTPMerkleLeaves` /
+// `generateTOTPMerkleTree`) was removed because it produced a tree whose leaf
+// formula (`sha256(code + ":" + timestep + ":" + i)`) did not match the
+// client/verifier formula (`sha256(code + ":" + timestep)`), and
+// `otplib.generate()` cannot produce tokens for future timesteps. The client
+// (`apps/web/src/zkp/zkauth.ts`) builds the tree correctly instead.

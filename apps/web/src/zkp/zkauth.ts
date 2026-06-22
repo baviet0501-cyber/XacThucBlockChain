@@ -4,7 +4,7 @@
  * (so Google Authenticator produces matching codes) and real SHA-256.
  */
 
-import { sha256Hex } from "../crypto";
+import { sha256Hex, keccak256ConcatHex } from "../crypto";
 import { generateTotp, currentTimestep } from "../crypto/totp";
 
 // ─── Constants ──────────────────────────────────────
@@ -35,11 +35,13 @@ export interface ZkAuthEnrollmentResult {
   treeJson: string;          // full tree for localStorage (login proofs)
 }
 
-// ─── Node Hash ──────────────────────────────────────
+// ─── Node Hash (keccak256, on-chain compatible) ─────
 
-async function merkleNodeHash(left: string, right: string): Promise<string> {
+function merkleNodeHash(left: string, right: string): string {
+  // Sort lexicographically to mirror Solidity's runtime `<` comparison of the
+  // two children. Hash the 64 raw bytes (two bytes32) via keccak256.
   const [a, b] = left < right ? [left, right] : [right, left];
-  return sha256Hex(a + b);
+  return keccak256ConcatHex(a, b);
 }
 
 // ─── Tree Building ──────────────────────────────────
@@ -60,7 +62,7 @@ export async function buildMerkleTree(leaves: string[]): Promise<MerkleTreeData>
     for (let i = 0; i < currentLayer.length; i += 2) {
       const left = currentLayer[i];
       const right = currentLayer[i + 1] || left;
-      nextLayer.push(await merkleNodeHash(left, right));
+      nextLayer.push(merkleNodeHash(left, right));
     }
     layers.push(nextLayer);
     currentLayer = nextLayer;

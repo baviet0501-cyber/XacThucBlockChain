@@ -15,11 +15,9 @@ vi.mock("./security.js", async (importOriginal) => ({
 }));
 
 import {
-  createZkAuthEnrollment,
   createZkAuthChallenge,
   verifyZkAuthProof,
   generateStubMerkleProof,
-  type ZkAuthEnrollmentData,
 } from "./zkp/zkauth.js";
 import {
   buildMerkleTree,
@@ -29,23 +27,6 @@ import {
 import { sha256Hex } from "./security.js";
 
 describe("zkAuth Service", () => {
-  describe("createZkAuthEnrollment", () => {
-    it("should create enrollment with valid Merkle root", async () => {
-      const enrollment = await createZkAuthEnrollment();
-      expect(enrollment.totpSecret).toBeTruthy();
-      expect(enrollment.merkleRoot).toBeTruthy();
-      expect(enrollment.merkleTree.leaves.length).toBeGreaterThan(0);
-      expect(enrollment.merkleRoot.length).toBe(64);
-      expect(/^[0-9a-f]+$/.test(enrollment.merkleRoot)).toBe(true);
-    });
-
-    it("should produce deterministic roots for same secret", async () => {
-      // Can't easily mock otplib, but we can verify the structure
-      const enrollment = await createZkAuthEnrollment();
-      expect(enrollment.merkleTree.root).toBe(enrollment.merkleRoot);
-    });
-  });
-
   describe("createZkAuthChallenge", () => {
     it("should generate a nonce and timestep", () => {
       const challenge = createZkAuthChallenge();
