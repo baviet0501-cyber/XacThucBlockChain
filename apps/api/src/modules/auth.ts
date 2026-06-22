@@ -294,12 +294,15 @@ export function registerAuthRoutes(router: Router): Router {
               secretCiphertext: encrypted.ciphertext,
               secretIv: encrypted.iv,
               secretTag: encrypted.tag,
+              keySalt: encrypted.salt,
             },
           },
           recoveryCodes: {
-            create: recoveryCodes.map((code) => ({
-              codeHash: createRecoveryCodeHash(code, config.appEncryptionKey),
-            })),
+            create: await Promise.all(
+              recoveryCodes.map(async (code) => ({
+                codeHash: await createRecoveryCodeHash(code),
+              }))
+            ),
           },
         },
         include: { factors: true },
@@ -542,6 +545,7 @@ export function registerAuthRoutes(router: Router): Router {
                 ciphertext: factor.secretCiphertext!,
                 iv: factor.secretIv!,
                 tag: factor.secretTag!,
+                salt: factor.keySalt ?? undefined,
               },
               config.appEncryptionKey
             );
@@ -574,7 +578,7 @@ export function registerAuthRoutes(router: Router): Router {
             // the tree registered at enroll time.
             if (!factor.secretCiphertext) break;
             const zkSecret = decryptSecret(
-              { ciphertext: factor.secretCiphertext, iv: factor.secretIv!, tag: factor.secretTag! },
+              { ciphertext: factor.secretCiphertext, iv: factor.secretIv!, tag: factor.secretTag!, salt: factor.keySalt ?? undefined },
               config.appEncryptionKey
             );
             // 1) The token must be a valid current TOTP for this factor's secret.

@@ -137,6 +137,7 @@ export function registerFactorRoutes(router: Router): Router {
             secretCiphertext: encrypted.ciphertext,
             secretIv: encrypted.iv,
             secretTag: encrypted.tag,
+            keySalt: encrypted.salt,
           },
         });
         const factor = { ...existing, status: FactorStatus.Pending };
@@ -161,6 +162,7 @@ export function registerFactorRoutes(router: Router): Router {
           secretCiphertext: encrypted.ciphertext,
           secretIv: encrypted.iv,
           secretTag: encrypted.tag,
+          keySalt: encrypted.salt,
         },
       });
 
@@ -197,6 +199,7 @@ export function registerFactorRoutes(router: Router): Router {
           ciphertext: factor.secretCiphertext!,
           iv: factor.secretIv!,
           tag: factor.secretTag!,
+          salt: factor.keySalt ?? undefined,
         },
         config.appEncryptionKey
       );
@@ -216,11 +219,13 @@ export function registerFactorRoutes(router: Router): Router {
       // Generate recovery codes
       const recoveryCodes = createRecoveryCodes();
       await prisma.recoveryCode.createMany({
-        data: recoveryCodes.map((code) => ({
-          userId: req.user!.userId,
-          factorId,
-          codeHash: createRecoveryCodeHash(code, config.appEncryptionKey),
-        })),
+        data: await Promise.all(
+          recoveryCodes.map(async (code) => ({
+            userId: req.user!.userId,
+            factorId,
+            codeHash: await createRecoveryCodeHash(code),
+          }))
+        ),
       });
 
       res.json({
@@ -339,6 +344,7 @@ export function registerFactorRoutes(router: Router): Router {
             secretCiphertext: encrypted.ciphertext,
             secretIv: encrypted.iv,
             secretTag: encrypted.tag,
+            keySalt: encrypted.salt,
           },
         });
         await prisma.merkleTreeCache.upsert({
@@ -378,6 +384,7 @@ export function registerFactorRoutes(router: Router): Router {
           secretCiphertext: encrypted.ciphertext,
           secretIv: encrypted.iv,
           secretTag: encrypted.tag,
+          keySalt: encrypted.salt,
         },
       });
 
@@ -425,7 +432,7 @@ export function registerFactorRoutes(router: Router): Router {
         throw new AppError("FACTOR_004", 400, "Factor has no stored secret");
 
       const secret = decryptSecret(
-        { ciphertext: factor.secretCiphertext, iv: factor.secretIv!, tag: factor.secretTag! },
+        { ciphertext: factor.secretCiphertext, iv: factor.secretIv!, tag: factor.secretTag!, salt: factor.keySalt ?? undefined },
         config.appEncryptionKey
       );
 
@@ -443,11 +450,13 @@ export function registerFactorRoutes(router: Router): Router {
 
       const recoveryCodes = createRecoveryCodes();
       await prisma.recoveryCode.createMany({
-        data: recoveryCodes.map((code) => ({
-          userId: req.user!.userId,
-          factorId,
-          codeHash: createRecoveryCodeHash(code, config.appEncryptionKey),
-        })),
+        data: await Promise.all(
+          recoveryCodes.map(async (code) => ({
+            userId: req.user!.userId,
+            factorId,
+            codeHash: await createRecoveryCodeHash(code),
+          }))
+        ),
       });
 
       res.json({
