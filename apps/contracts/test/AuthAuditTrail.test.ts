@@ -1,6 +1,30 @@
 import { expect } from "chai";
 import { ethers } from "hardhat";
 
+/**
+ * Assert that a contract call reverts with the given reason string.
+ * Replacement for `.to.be.revertedWith(...)` (requires @nomicfoundation/hardhat-chai-matchers
+ * which is not installed in this workspace).
+ */
+async function expectRevert(promise: Promise<unknown>, expectedReason: string): Promise<void> {
+  let caught: unknown = null;
+  try {
+    await promise;
+  } catch (err) {
+    caught = err;
+  }
+  expect(caught, "expected transaction to revert").to.not.equal(null);
+  const msg =
+    caught instanceof Error
+      ? caught.message
+      : typeof caught === "string"
+        ? caught
+        : JSON.stringify(caught);
+  expect(msg, `expected revert reason "${expectedReason}" not found in: ${msg}`).to.include(
+    expectedReason
+  );
+}
+
 describe("AuthAuditTrail", function () {
   async function deployFixture() {
     const [owner, user1] = await ethers.getSigners();
@@ -23,7 +47,7 @@ describe("AuthAuditTrail", function () {
     const result = await contract.verifyEvent(eventHash);
 
     expect(result.exists).to.be.true;
-    expect(result.blockNumber).to.be.gt(0);
+    expect(Number(result.blockNumber)).to.be.gt(0);
   });
 
   it("should reject duplicate event hash", async function () {
@@ -31,9 +55,7 @@ describe("AuthAuditTrail", function () {
     const eventHash = ethers.keccak256(ethers.toUtf8Bytes("test-event"));
 
     await contract.anchorEvent(eventHash);
-    await expect(
-      contract.anchorEvent(eventHash)
-    ).to.be.revertedWith("AuthAuditTrail: already anchored");
+    await expectRevert(contract.anchorEvent(eventHash), "AuthAuditTrail: already anchored");
   });
 
   it("should batch anchor events", async function () {
@@ -45,7 +67,7 @@ describe("AuthAuditTrail", function () {
     ];
 
     await contract.batchAnchor(hashes);
-    expect(await contract.getEventCount()).to.equal(3);
+    expect(Number(await contract.getEventCount())).to.equal(3);
   });
 
   it("should pause and unpause", async function () {
@@ -53,9 +75,7 @@ describe("AuthAuditTrail", function () {
     const eventHash = ethers.keccak256(ethers.toUtf8Bytes("test"));
 
     await contract.pause();
-    await expect(
-      contract.anchorEvent(eventHash)
-    ).to.be.revertedWith("AuthAuditTrail: paused");
+    await expectRevert(contract.anchorEvent(eventHash), "AuthAuditTrail: paused");
 
     await contract.unpause();
     await contract.anchorEvent(eventHash);
@@ -67,6 +87,24 @@ describe("AuthAuditTrail", function () {
     const { contract, user1 } = await deployFixture();
     await contract.transferOwnership(user1.address);
     expect(await contract.owner()).to.equal(user1.address);
+  });
+
+  it("should reject anchorEvent from non-owner", async function () {
+    const { contract, user1 } = await deployFixture();
+    const eventHash = ethers.keccak256(ethers.toUtf8Bytes("test-event"));
+    await expectRevert(
+      contract.connect(user1).anchorEvent(eventHash),
+      "AuthAuditTrail: not owner"
+    );
+  });
+
+  it("should reject batchAnchor from non-owner", async function () {
+    const { contract, user1 } = await deployFixture();
+    const hashes = [ethers.keccak256(ethers.toUtf8Bytes("event-1"))];
+    await expectRevert(
+      contract.connect(user1).batchAnchor(hashes),
+      "AuthAuditTrail: not owner"
+    );
   });
 });
 
@@ -80,22 +118,34 @@ describe("CommitmentRegistry", function () {
   }
 
   it("should register and verify commitment", async function () {
-    const { contract, user1 } = await deployFixture();
+    const { contract } = await deployFixture();
     const commitment = ethers.keccak256(ethers.toUtf8Bytes("UID:salt"));
 
-    await contract.connect(user1).register(commitment, "uidHash123");
+    // ACL: only owner can register now (the API wallet = owner).
+    await contract.register(commitment, "uidHash123");
     const active = await contract.verify(commitment);
     expect(active).to.be.true;
   });
 
   it("should revoke commitment", async function () {
-    const { contract, user1 } = await deployFixture();
+    const { contract } = await deployFixture();
     const commitment = ethers.keccak256(ethers.toUtf8Bytes("UID:salt"));
 
-    await contract.connect(user1).register(commitment, "uidHash123");
-    await contract.connect(user1).revoke(commitment);
+    await contract.register(commitment, "uidHash123");
+    // Revocation check: registrations[commitment].user == msg.sender || owner.
+    // register() stores user = msg.sender = owner, so owner can revoke.
+    await contract.revoke(commitment);
     const active = await contract.verify(commitment);
     expect(active).to.be.false;
+  });
+
+  it("should reject register from non-owner", async function () {
+    const { contract, user1 } = await deployFixture();
+    const commitment = ethers.keccak256(ethers.toUtf8Bytes("UID:salt"));
+    await expectRevert(
+      contract.connect(user1).register(commitment, "uidHash123"),
+      "CommitmentRegistry: not owner"
+    );
   });
 });
 
@@ -109,12 +159,22 @@ describe("MerkleRootRegistry", function () {
   }
 
   it("should set and verify Merkle root", async function () {
-    const { contract, user1 } = await deployFixture();
+    const { contract, owner } = await deployFixture();
     const root = ethers.keccak256(ethers.toUtf8Bytes("merkle-root"));
 
-    await contract.connect(user1).setRoot(root);
+    // ACL: only owner can setRoot now (the API wallet = owner).
+    await contract.setRoot(root);
     const info = await contract.getRoot(root);
-    expect(info.user).to.equal(user1.address);
+    expect(info.user).to.equal(owner.address);
     expect(info.active).to.be.true;
+  });
+
+  it("should reject setRoot from non-owner", async function () {
+    const { contract, user1 } = await deployFixture();
+    const root = ethers.keccak256(ethers.toUtf8Bytes("merkle-root"));
+    await expectRevert(
+      contract.connect(user1).setRoot(root),
+      "MerkleRootRegistry: not owner"
+    );
   });
 });

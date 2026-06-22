@@ -1,39 +1,18 @@
 /**
  * zkAuth backend service
- * Handles zkAuth enrollment, challenge creation, and Merkle proof verification
+ * Handles zkAuth challenge creation and Merkle proof verification.
+ *
+ * NOTE: server-side enrollment was removed — the client builds the Merkle tree
+ * itself (see apps/web/src/zkp/zkauth.ts) because otplib cannot generate TOTP
+ * tokens for future timesteps, which produced an inconsistent tree.
  */
 
-import { randomToken, sha256Hex, createTotpSecret } from "../security.js";
+import { randomToken, sha256Hex } from "../security.js";
 import {
-  buildMerkleTree,
   verifyMerkleProof,
-  generateTOTPMerkleLeaves,
   type MerkleTreeData,
   type MerkleProof,
 } from "./merkle.js";
-
-// ─── Enrollment ─────────────────────────────────────
-
-export interface ZkAuthEnrollmentData {
-  totpSecret: string;
-  merkleTree: MerkleTreeData;
-  merkleRoot: string;
-}
-
-/**
- * Create a zkAuth enrollment: generate TOTP secret + build Merkle tree
- */
-export async function createZkAuthEnrollment(): Promise<ZkAuthEnrollmentData> {
-  const totpSecret = createTotpSecret();
-  const leaves = await generateTOTPMerkleLeaves(totpSecret);
-  const merkleTree = buildMerkleTree(leaves);
-
-  return {
-    totpSecret,
-    merkleTree,
-    merkleRoot: merkleTree.root,
-  };
-}
 
 // ─── Challenge / Nonce ──────────────────────────────
 

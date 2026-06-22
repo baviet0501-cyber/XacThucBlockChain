@@ -28,10 +28,18 @@ export function createApp(): express.Application {
             ? ["http://localhost:5173", "http://localhost:3000"]
             : []),
         ];
+        // Allow: no-origin requests (curl, server-to-server) or whitelisted origins.
         if (!origin || allowedOrigins.includes(origin)) {
           callback(null, true);
+        } else if (config.isDev) {
+          // In development only, also allow any other origin but log it loudly so
+          // misconfigurations are visible. Never reach this branch in production.
+          console.warn(`[cors] dev: allowing unlisted origin ${origin}`);
+          callback(null, true);
         } else {
-          callback(null, true); // Allow all in dev
+          // Fail closed in production — reject unknown origins to prevent
+          // CSRF / credential theft when `credentials: true` is set.
+          callback(new Error(`Not allowed by CORS: ${origin}`));
         }
       },
       credentials: true,

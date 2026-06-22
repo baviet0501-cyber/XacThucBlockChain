@@ -4,7 +4,7 @@ import { prisma } from "../db/prisma.js";
 import { authGuard } from "../middleware/auth.js";
 import { getStore } from "../store.js";
 import { AppError, FactorType, FactorStatus } from "@blockchain-mfa/shared";
-import { createZkAuthChallenge, verifyZkAuthProof, createZkAuthEnrollment, generateStubMerkleProof } from "../zkp/zkauth.js";
+import { createZkAuthChallenge, verifyZkAuthProof, generateStubMerkleProof } from "../zkp/zkauth.js";
 
 const wrap =
   (fn: (req: Request, res: Response, next: NextFunction) => Promise<void>) =>
@@ -109,16 +109,6 @@ export function registerZkAuthRoutes(router: Router): Router {
         merkleRoot,
         timestep,
       });
-    })
-  );
-
-  // ── Generate zkAuth Enroll Data (dev helper) ─────
-  router.post(
-    "/zkauth/enroll-data",
-    authGuard,
-    wrap(async (_req, res) => {
-      const enrollment = await createZkAuthEnrollment();
-      res.json(enrollment);
     })
   );
 

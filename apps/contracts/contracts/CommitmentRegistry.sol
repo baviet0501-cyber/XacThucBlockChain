@@ -46,7 +46,7 @@ contract CommitmentRegistry {
     /// @notice Register a new commitment (called during enrollment)
     /// @param commitment Hash(UID, salt) or similar commitment
     /// @param uidHash Hash of the user identifier for lookup
-    function register(bytes32 commitment, string calldata uidHash) external {
+    function register(bytes32 commitment, string calldata uidHash) external onlyOwner {
         require(commitment != bytes32(0), "CommitmentRegistry: invalid commitment");
         require(!registrations[commitment].active, "CommitmentRegistry: already registered");
 

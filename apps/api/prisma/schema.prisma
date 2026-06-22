@@ -87,6 +87,7 @@ model Factor {
   secretCiphertext String?
   secretIv         String?
   secretTag        String?
+  keySalt          String?   // per-row scrypt salt (hex). Null = legacy row encrypted with the old fixed salt.
 
   // ZKPass
   circuitVersion   String?

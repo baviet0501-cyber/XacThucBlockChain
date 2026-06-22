@@ -48,7 +48,7 @@ contract AuthAuditTrail {
 
     /// @notice Anchor a single event hash to the blockchain
     /// @param eventHash The SHA-256 hash of the authentication event
-    function anchorEvent(bytes32 eventHash) external whenNotPaused {
+    function anchorEvent(bytes32 eventHash) external onlyOwner whenNotPaused {
         require(eventHash != bytes32(0), "AuthAuditTrail: invalid hash");
         require(!anchors[eventHash].exists, "AuthAuditTrail: already anchored");
 
@@ -68,7 +68,7 @@ contract AuthAuditTrail {
 
     /// @notice Batch anchor multiple event hashes
     /// @param _eventHashes Array of event hashes to anchor
-    function batchAnchor(bytes32[] calldata _eventHashes) external whenNotPaused {
+    function batchAnchor(bytes32[] calldata _eventHashes) external onlyOwner whenNotPaused {
         for (uint256 i = 0; i < _eventHashes.length; i++) {
             if (_eventHashes[i] != bytes32(0) && !anchors[_eventHashes[i]].exists) {
                 anchors[_eventHashes[i]] = Anchor({
