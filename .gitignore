@@ -40,6 +40,10 @@ zkp/**/*.zkey
 zkp/**/*.wasm
 zkp/**/*.r1cs
 zkp/**/*.sym
+zkp/build/
+
+# Local CLI binaries (circom 2.x download)
+scripts/bin/
 
 # IDE
 .codegraph/
