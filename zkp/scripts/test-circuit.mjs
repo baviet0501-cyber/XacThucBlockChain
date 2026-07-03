@@ -45,4 +45,16 @@ const tamperedValid = await snarkjs.groth16.verify(vkey, tampered, proof);
 if (tamperedValid) throw new Error("Proof bị sửa vẫn verify được — pipeline sai!");
 ok("tampered verify = false (đúng)");
 
+step("Assert public binding");
+if (publicSignals.length !== 4) {
+  throw new Error(`Expected 4 public signals [commitment, authHash, uid, nonce], got ${publicSignals.length}`);
+}
+if (publicSignals[2] !== input.uid) {
+  throw new Error(`Expected publicSignals[2] === uid (${input.uid}), got ${publicSignals[2]}`);
+}
+if (publicSignals[3] !== input.nonce) {
+  throw new Error(`Expected publicSignals[3] === nonce (${input.nonce}), got ${publicSignals[3]}`);
+}
+ok("publicSignals bind commitment + authHash + uid + nonce");
+
 console.log(`\n✅ Round-trip prove/verify PASS (nPublic=${vkey.nPublic}).`);

@@ -15,7 +15,7 @@ vi.mock("./db/prisma.js", () => ({
     session: { create: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
     mfaChallenge: { create: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
     authEvent: { create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), count: vi.fn(), groupBy: vi.fn() },
-    auditAnchor: { create: vi.fn() },
+    auditAnchor: { create: vi.fn(), upsert: vi.fn() },
     contractState: { findMany: vi.fn() },
     merkleTreeCache: { upsert: vi.fn() },
   },
@@ -31,16 +31,41 @@ vi.mock("./config.js", () => ({
     issuerName: "Test MFA",
     webOrigin: "http://localhost:5173",
     isDev: true,
+    allowDevStubs: true,
+    hasChainConfig: false,
+    get isStrictBlockchainMode() {
+      return false;
+    },
+  },
+}));
+
+vi.mock("./modules/chain/client.js", () => ({
+  chainClient: {
+    get enabled() {
+      return false;
+    },
+    waitForTx: vi.fn(async () => ({ blockNumber: 1, status: "success" })),
+    commitmentRegistry: {
+      verify: vi.fn(async () => null),
+    },
+    merkleRootRegistry: {
+      verifyActiveRoot: vi.fn(async () => null),
+    },
+    auditTrail: {
+      anchorEvent: vi.fn(async () => null),
+    },
   },
 }));
 
 import request from "supertest";
 import { createApp } from "./app.js";
+import { chainClient } from "./modules/chain/client.js";
 
 describe("Auth API", () => {
   let app: any;
 
   beforeEach(() => {
+    vi.restoreAllMocks();
     vi.clearAllMocks();
     app = createApp();
   });
@@ -85,15 +110,205 @@ describe("Auth API", () => {
         .send({ email: "nonexistent@test.com", password: "TestPass123!" });
       expect(res.status).toBe(401);
     });
+
+    it("should keep session usable across login, me, refresh, and logout", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      const { hashPassword } = await import("./security.js");
+      const passwordHash = await hashPassword("TestPass123!");
+      const user = {
+        id: "user-1",
+        email: "test@test.com",
+        displayName: "Test User",
+        roles: ["member"],
+        createdAt: new Date("2026-01-01T00:00:00.000Z"),
+        lastLoginAt: null,
+        credentials: [{ type: "password", passwordHash }],
+        factors: [],
+      };
+
+      (prisma.user.findUnique as any)
+        .mockResolvedValueOnce(user)
+        .mockResolvedValueOnce({
+          ...user,
+          factors: [],
+          sessions: [{ id: "session-2", revokedAt: null, createdAt: new Date() }],
+        });
+      (prisma.user.update as any).mockResolvedValue({});
+      (prisma.session.create as any).mockResolvedValue({});
+      (prisma.session.updateMany as any)
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 0 });
+
+      const loginRes = await request(app)
+        .post("/v1/auth/login")
+        .send({ email: "test@test.com", password: "TestPass123!" });
+
+      expect(loginRes.status).toBe(200);
+      expect(loginRes.body.status).toBe("authenticated");
+      expect(loginRes.body.accessToken).toBeTypeOf("string");
+      const loginCookie = loginRes.headers["set-cookie"]?.[0];
+      expect(loginCookie).toContain("refreshToken=");
+
+      const meRes = await request(app)
+        .get("/v1/auth/me")
+        .set("Authorization", `Bearer ${loginRes.body.accessToken}`);
+
+      expect(meRes.status).toBe(200);
+      expect(meRes.body.user.email).toBe("test@test.com");
+      expect(meRes.body.activeSessions).toBe(1);
+
+      const refreshRes = await request(app)
+        .post("/v1/auth/refresh")
+        .set("Cookie", [loginCookie!.split(";")[0]])
+        .send({});
+
+      expect(refreshRes.status).toBe(200);
+      expect(refreshRes.body.accessToken).toBeTypeOf("string");
+      const rotatedCookie = refreshRes.headers["set-cookie"]?.[0];
+      expect(rotatedCookie).toContain("refreshToken=");
+
+      const logoutRes = await request(app)
+        .post("/v1/auth/logout")
+        .set("Authorization", `Bearer ${refreshRes.body.accessToken}`)
+        .set("Cookie", [rotatedCookie!.split(";")[0]])
+        .send({});
+
+      expect(logoutRes.status).toBe(200);
+      expect(logoutRes.headers["set-cookie"]?.[0]).toContain("Max-Age=0");
+
+      const refreshAfterLogoutRes = await request(app)
+        .post("/v1/auth/refresh")
+        .set("Cookie", [rotatedCookie!.split(";")[0]])
+        .send({});
+
+      expect(refreshAfterLogoutRes.status).toBe(401);
+    });
   });
 
   describe("POST /v1/auth/refresh", () => {
-    it("should return 422 for missing refreshToken", async () => {
+    it("should return 401 without refresh cookie or body token", async () => {
       const res = await request(app)
         .post("/v1/auth/refresh")
         .send({});
-      expect(res.status).toBe(422);
+      expect(res.status).toBe(401);
     });
+
+    it("should rotate refresh cookie without exposing refreshToken in JSON", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      const { signRefreshToken } = await import("./security.js");
+      const refreshToken = signRefreshToken({
+        userId: "user-1",
+        email: "test@test.com",
+        roles: ["member"],
+        sessionId: "session-1",
+      });
+
+      (prisma.session.updateMany as any).mockResolvedValue({ count: 1 });
+      (prisma.session.create as any).mockResolvedValue({});
+
+      const res = await request(app)
+        .post("/v1/auth/refresh")
+        .set("Cookie", [`refreshToken=${encodeURIComponent(refreshToken)}`])
+        .send({});
+
+      expect(res.status).toBe(200);
+      expect(res.body.accessToken).toBeTypeOf("string");
+      expect(res.body.refreshToken).toBeUndefined();
+      expect(res.headers["set-cookie"]?.[0]).toContain("HttpOnly");
+      expect(prisma.session.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            userId: "user-1",
+            revokedAt: null,
+          }),
+        })
+      );
+    });
+  });
+
+  describe("POST /v1/auth/challenge/verify", () => {
+    it("should reject a challenge verified from a different request context", async () => {
+      const { prisma } = await import("./db/prisma.js");
+
+      (prisma.mfaChallenge.findUnique as any).mockResolvedValue({
+        id: "550e8400-e29b-41d4-a716-446655440001",
+        userId: "user-1",
+        status: "pending",
+        attempts: 0,
+        expiresAt: new Date(Date.now() + 60_000),
+        ipHash: "different-ip",
+        userAgentHash: "different-ua",
+        user: {
+          id: "user-1",
+          email: "test@test.com",
+          roles: ["member"],
+        },
+      });
+
+      const res = await request(app)
+        .post("/v1/auth/challenge/verify")
+        .set("User-Agent", "test-agent")
+        .send({
+          challengeId: "550e8400-e29b-41d4-a716-446655440001",
+          factorId: "550e8400-e29b-41d4-a716-446655440002",
+          token: "123456",
+        });
+
+      expect(res.status).toBe(403);
+      expect(prisma.factor.findUnique).not.toHaveBeenCalled();
+    });
+
+    it("should reject zkpass challenge verification when commitment is revoked on-chain", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      const { getStore } = await import("./store.js");
+      const { sha256Hex } = await import("./security.js");
+      vi.spyOn(chainClient.commitmentRegistry, "verify").mockResolvedValue(false);
+      await getStore().set(
+        "zkpass:challenge:550e8400-e29b-41d4-a716-446655440010",
+        JSON.stringify({ nonce: "n1", uid: "user@test.com", commitment: "0xabc" })
+      );
+      (prisma.mfaChallenge.findUnique as any).mockResolvedValue({
+        id: "550e8400-e29b-41d4-a716-446655440010",
+        userId: "user-1",
+        status: "pending",
+        attempts: 0,
+        expiresAt: new Date(Date.now() + 60_000),
+        ipHash: sha256Hex("::ffff:127.0.0.1"),
+        userAgentHash: sha256Hex("test-agent"),
+        user: {
+          id: "user-1",
+          email: "test@test.com",
+          roles: ["member"],
+        },
+      });
+      (prisma.factor.findUnique as any).mockResolvedValue({
+        id: "550e8400-e29b-41d4-a716-446655440011",
+        userId: "user-1",
+        type: "zk_passwordless",
+        status: "active",
+        commitment: "0xabc",
+      });
+
+      const res = await request(app)
+        .post("/v1/auth/challenge/verify")
+        .set("User-Agent", "test-agent")
+        .send({
+          challengeId: "550e8400-e29b-41d4-a716-446655440010",
+          factorId: "550e8400-e29b-41d4-a716-446655440011",
+          token: "zkpass",
+          proofData: {
+            pi_a: ["1", "2"],
+            pi_b: [["1", "2"], ["3", "4"]],
+            pi_c: ["1", "2"],
+            pub_signals: ["0xabc", "0xdef"],
+          },
+        });
+
+      expect(res.status).toBe(403);
+      expect(res.body.error).toContain("revoked on-chain");
+    });
+
   });
 
   describe("GET /v1/auth/me", () => {

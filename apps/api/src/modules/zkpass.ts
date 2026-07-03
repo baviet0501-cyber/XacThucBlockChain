@@ -1,8 +1,11 @@
-import { Router, Request, Response, NextFunction } from "express";
+import { Router } from "express";
 import { z } from "zod";
+import { config } from "../config.js";
 import { prisma } from "../db/prisma.js";
 import { authGuard } from "../middleware/auth.js";
+import { wrap } from "../middleware/async.js";
 import { getStore } from "../store.js";
+import { chainClient } from "./chain/client.js";
 import { AppError, FactorType, FactorStatus } from "@blockchain-mfa/shared";
 import {
   generateNonce,
@@ -12,11 +15,6 @@ import {
   generateStubProof,
   type ZKPassProof,
 } from "../zkp/passwordless.js";
-
-const wrap =
-  (fn: (req: Request, res: Response, next: NextFunction) => Promise<void>) =>
-  (req: Request, res: Response, next: NextFunction) =>
-    fn(req, res, next).catch(next);
 
 const challengeSchema = z.object({
   uid: z.string(),
@@ -66,6 +64,8 @@ export function registerZKPassRoutes(router: Router): Router {
         throw new AppError("FACTOR_001", 404, "ZKPass factor not found");
       }
 
+      const canonicalUid = factor.label || uid.trim().toLowerCase();
+
       // Generate a fresh nonce
       const nonce = generateNonce();
 
@@ -73,13 +73,13 @@ export function registerZKPassRoutes(router: Router): Router {
       const store = getStore();
       await store.set(
         `zkpass:challenge:${challengeId}`,
-        JSON.stringify({ nonce, uid, commitment: factor.commitment }),
+        JSON.stringify({ nonce, uid: canonicalUid, commitment: factor.commitment }),
         5 * 60 * 1000 // 5 minutes
       );
 
       res.json({
         nonce,
-        uid,
+        uid: canonicalUid,
         provingKeyURI: "/zkp/passwordless_final.zkey",
         circuitWasmURI: "/zkp/passwordless.wasm",
         expiresAt: new Date(
@@ -94,6 +94,13 @@ export function registerZKPassRoutes(router: Router): Router {
     "/zkpass/verify",
     wrap(async (req, res) => {
       const { challengeId, factorId, proof } = verifyProofSchema.parse(req.body);
+
+      const challenge = await prisma.mfaChallenge.findUnique({
+        where: { id: challengeId },
+      });
+      if (!challenge) {
+        throw new AppError("AUTH_004", 404, "Challenge not found");
+      }
 
       // Retrieve challenge data
       const store = getStore();
@@ -112,8 +119,22 @@ export function registerZKPassRoutes(router: Router): Router {
         where: { id: factorId },
       });
 
-      if (!factor || factor.type !== FactorType.ZkPasswordless) {
+      if (
+        !factor ||
+        factor.type !== FactorType.ZkPasswordless ||
+        factor.userId !== challenge.userId
+      ) {
         throw new AppError("FACTOR_003", 403, "Invalid factor");
+      }
+
+      const chainActive = factor.commitment
+        ? await chainClient.commitmentRegistry.verify(factor.commitment)
+        : null;
+      if (chainActive === false) {
+        throw new AppError("FACTOR_003", 403, "ZKPass factor has been revoked on-chain");
+      }
+      if (chainActive === null && config.isStrictBlockchainMode) {
+        throw new AppError("BLOCKCHAIN_003", 503, "Chain state unavailable for ZKPass verification");
       }
 
       // Verify the ZK proof against the commitment registered on the factor
@@ -139,6 +160,10 @@ export function registerZKPassRoutes(router: Router): Router {
     "/zkpass/stub-proof",
     authGuard,
     wrap(async (req, res) => {
+      if (!config.allowDevStubs) {
+        throw new AppError("ZK_002", 403, "Stub proofs are disabled outside development");
+      }
+
       const uid = req.body.uid || "dev-user";
 
       // Find the user's ZKPass factor

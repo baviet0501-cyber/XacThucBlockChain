@@ -10,7 +10,7 @@
  * tests take.
  */
 
-import { createWalletClient, createPublicClient, http, formatEther, parseEther, defineChain } from "viem";
+import { createWalletClient, createPublicClient, http, formatEther, parseEther, defineChain, nonceManager } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { config } from "../../config.js";
 
@@ -57,6 +57,19 @@ const COMMITMENT_REGISTRY_ABI = [
 ] as const;
 
 const MERKLE_ROOT_REGISTRY_ABI = [
+  {
+    type: "function",
+    name: "getRoot",
+    inputs: [{ name: "root", type: "bytes32" }],
+    outputs: [
+      { name: "user", type: "address" },
+      { name: "active", type: "bool" },
+      { name: "timestamp", type: "uint256" },
+      { name: "chainId", type: "uint256" },
+      { name: "usedCount", type: "uint256" },
+    ],
+    stateMutability: "view",
+  },
   {
     type: "function",
     name: "setRoot",
@@ -116,11 +129,15 @@ function isConfigured(): boolean {
   return !!(config.rpcUrl && config.privateKey);
 }
 
+export function createChainAccount(privateKey: string) {
+  let pk = privateKey;
+  if (!pk.startsWith("0x")) pk = "0x" + pk;
+  return privateKeyToAccount(pk as `0x${string}`, { nonceManager });
+}
+
 function getAccount() {
   if (!_account) {
-    let pk = config.privateKey!;
-    if (!pk.startsWith("0x")) pk = "0x" + pk;
-    _account = privateKeyToAccount(pk as `0x${string}`);
+    _account = createChainAccount(config.privateKey!);
   }
   return _account;
 }
@@ -260,6 +277,21 @@ export const chainClient = {
         chain: zkSyncSepolia,
       });
     },
+
+    async verifyActiveRoot(root: string): Promise<boolean | null> {
+      if (!isConfigured() || !config.merkleRootRegistryAddress) return null;
+      try {
+        const result = await getPublicClient().readContract({
+          address: config.merkleRootRegistryAddress as `0x${string}`,
+          abi: MERKLE_ROOT_REGISTRY_ABI,
+          functionName: "getRoot",
+          args: [padBytes32(root)],
+        });
+        return Boolean(result[1]);
+      } catch {
+        return null;
+      }
+    },
   },
 
   // ── AuthAuditTrail ────────────────────────────────
@@ -275,6 +307,21 @@ export const chainClient = {
         account: getAccount(),
         chain: zkSyncSepolia,
       });
+    },
+
+    async verifyEvent(eventHash: string): Promise<boolean | null> {
+      if (!isConfigured() || !config.auditContractAddress) return null;
+      try {
+        const result = await getPublicClient().readContract({
+          address: config.auditContractAddress as `0x${string}`,
+          abi: AUDIT_TRAIL_ABI,
+          functionName: "verifyEvent",
+          args: [padBytes32(eventHash)],
+        });
+        return Boolean(result[0]);
+      } catch {
+        return null;
+      }
     },
   },
 

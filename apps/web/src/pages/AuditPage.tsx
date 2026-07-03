@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Link2,
   AlertCircle,
+  Clock3,
   Filter,
   ChevronLeft,
   ChevronRight,
@@ -57,7 +58,7 @@ export function AuditPage() {
 
       {/* Stats */}
       {stats && (
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-7">
           <StatCard
             label={t("audit.stat.total")}
             value={stats.totalEvents}
@@ -84,6 +85,27 @@ export function AuditPage() {
             value={stats.simulatedCount}
             icon={AlertCircle}
             tone="yellow"
+            loading={loading}
+          />
+          <StatCard
+            label={t("audit.stat.queued")}
+            value={stats.queuedCount}
+            icon={Clock3}
+            tone="yellow"
+            loading={loading}
+          />
+          <StatCard
+            label={t("audit.stat.retryDue")}
+            value={stats.retryDueCount}
+            icon={AlertCircle}
+            tone="yellow"
+            loading={loading}
+          />
+          <StatCard
+            label={t("audit.stat.retryScheduled")}
+            value={stats.retryScheduledCount}
+            icon={Clock3}
+            tone="primary"
             loading={loading}
           />
         </div>

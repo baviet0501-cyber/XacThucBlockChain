@@ -6,11 +6,14 @@
 
 import { sha256Hex, keccak256ConcatHex } from "../crypto";
 import { generateTotp, currentTimestep } from "../crypto/totp";
+import type { ZkAuthTreeResponse } from "@blockchain-mfa/shared";
 
 // ─── Constants ──────────────────────────────────────
 
 const MERKLE_TREE_DEPTH = 8;
 const MERKLE_TREE_LEAF_COUNT = 1 << MERKLE_TREE_DEPTH; // 256
+const ZKAUTH_TREE_KEY = "zkauth:tree";
+const ZKAUTH_ROOT_KEY = "zkauth:root";
 
 // ─── Types ──────────────────────────────────────────
 
@@ -33,6 +36,49 @@ export interface ZkAuthEnrollmentResult {
   otpauthUri: string;        // otpauth:// URI to display/scan
   merkleRoot: string;
   treeJson: string;          // full tree for localStorage (login proofs)
+}
+
+interface StoredZkAuthTree {
+  root: string;
+  depth: number;
+  leaves: string[];
+  layers: string[][];
+  secret: string;
+  baseStep?: number;
+}
+
+export function getStoredZkAuthTree(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(ZKAUTH_TREE_KEY);
+}
+
+export function getStoredZkAuthRoot(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(ZKAUTH_ROOT_KEY);
+}
+
+export function storeZkAuthTree(treeJson: string, merkleRoot: string) {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(ZKAUTH_TREE_KEY, treeJson);
+  window.localStorage.setItem(ZKAUTH_ROOT_KEY, merkleRoot);
+}
+
+export function clearStoredZkAuthTree() {
+  if (typeof window === "undefined") return;
+  window.localStorage.removeItem(ZKAUTH_TREE_KEY);
+  window.localStorage.removeItem(ZKAUTH_ROOT_KEY);
+}
+
+export function hasStoredZkAuthTree(): boolean {
+  return Boolean(getStoredZkAuthTree());
+}
+
+export async function syncZkAuthTreeFromServer(
+  fetchTree: () => Promise<ZkAuthTreeResponse>
+) {
+  const tree = await fetchTree();
+  storeZkAuthTree(tree.treeJson, tree.merkleRoot);
+  return tree;
 }
 
 // ─── Node Hash (keccak256, on-chain compatible) ─────
@@ -129,6 +175,7 @@ export async function createZkAuthEnrollment(): Promise<ZkAuthEnrollmentResult> 
     leaves: tree.leaves,
     layers: tree.layers,
     secret: totpSecret,
+    baseStep,
   };
 
   return {
@@ -137,6 +184,48 @@ export async function createZkAuthEnrollment(): Promise<ZkAuthEnrollmentResult> 
     merkleRoot: tree.root,
     treeJson: JSON.stringify(treeForStorage),
   };
+}
+
+async function buildZkAuthTreeFromSecret(secret: string, baseStep = currentTimestep()) {
+  const leaves: string[] = [];
+  for (let i = 0; i < MERKLE_TREE_LEAF_COUNT; i++) {
+    const timestep = baseStep + i;
+    const code = await generateTotp(secret, timestep);
+    leaves.push(await sha256Hex(code + ":" + timestep));
+  }
+
+  const tree = await buildMerkleTree(leaves);
+  const treeForStorage: StoredZkAuthTree = {
+    root: tree.root,
+    depth: tree.depth,
+    leaves: tree.leaves,
+    layers: tree.layers,
+    secret,
+    baseStep,
+  };
+
+  return {
+    merkleRoot: tree.root,
+    treeJson: JSON.stringify(treeForStorage),
+  };
+}
+
+export async function rotateZkAuthTree(treeJson: string) {
+  const tree = JSON.parse(treeJson) as StoredZkAuthTree;
+  if (!tree.secret) {
+    throw new Error("Missing zkAuth secret");
+  }
+  return buildZkAuthTreeFromSecret(tree.secret);
+}
+
+export function isZkAuthTreeStale(treeJson: string): boolean {
+  try {
+    const tree = JSON.parse(treeJson) as StoredZkAuthTree;
+    if (!tree.baseStep) return false;
+    return currentTimestep() > tree.baseStep + MERKLE_TREE_LEAF_COUNT - 3;
+  } catch {
+    return false;
+  }
 }
 
 // ─── Proof Generation (Login) ───────────────────────

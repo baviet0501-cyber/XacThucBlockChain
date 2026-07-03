@@ -137,11 +137,19 @@ export function signRefreshToken(payload: JwtPayload): string {
   const options = {
     expiresIn: config.refreshExpiresIn,
   } as SignOptions;
-  return jwt.sign({ ...payload }, config.jwtSecret, options);
+  return jwt.sign({ ...payload }, config.refreshJwtSecret ?? config.jwtSecret, options);
+}
+
+export function verifyAccessToken(token: string): JwtPayload {
+  return jwt.verify(token, config.jwtSecret) as JwtPayload;
+}
+
+export function verifyRefreshToken(token: string): JwtPayload {
+  return jwt.verify(token, config.refreshJwtSecret ?? config.jwtSecret) as JwtPayload;
 }
 
 export function verifyToken(token: string): JwtPayload {
-  return jwt.verify(token, config.jwtSecret) as JwtPayload;
+  return verifyAccessToken(token);
 }
 
 // ─── Random Helpers ─────────────────────────────────

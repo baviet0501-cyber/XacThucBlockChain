@@ -2,7 +2,7 @@
  * ZKPass browser-side proof generation.
  *
  * In full production, this uses snarkjs to generate Groth16 proofs.
- * For development, we use a stub that simulates the proof.
+ * Development may fall back to a stub proof when local proving assets are absent.
  */
 
 import { sha256Hex } from "../crypto";
@@ -20,6 +20,42 @@ export interface ZKPassGenerateInput {
   uid: string;
   nonce: string;
   privateKey: string;
+}
+
+const FIELD_PRIME =
+  21888242871839275222246405745257275088548364400416034343698204186575808495617n;
+
+function canonicalizeUid(uid: string): string {
+  return uid.trim().toLowerCase();
+}
+
+export async function normalizeUidToField(uid: string): Promise<string> {
+  const digest = await sha256Hex(canonicalizeUid(uid));
+  return (BigInt("0x" + digest) % FIELD_PRIME).toString();
+}
+
+function useRealProofs() {
+  return import.meta.env.VITE_ZKPASS_REAL_PROOFS === "true";
+}
+
+async function fullProveZKPass(
+  uid: string,
+  nonce: string,
+  privateKey: string
+) {
+  const snarkjs = await import("snarkjs");
+  const circuitWasm = "/zkp/passwordless.wasm";
+  const provingKey = "/zkp/passwordless_final.zkey";
+
+  return (snarkjs as any).groth16.fullProve(
+    {
+      uid: await normalizeUidToField(uid),
+      nonce,
+      privateKey,
+    },
+    circuitWasm,
+    provingKey
+  );
 }
 
 // ─── Key Derivation ─────────────────────────────────
@@ -51,13 +87,19 @@ export async function deriveKey(uid: string, passphrase: string): Promise<string
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
   // Reduce to a valid BN254 field element for snarkjs compatibility.
-  const fieldPrime =
-    21888242871839275222246405745257275088548364400416034343698204186575808495617n;
-  return (BigInt("0x" + hashHex) % fieldPrime).toString();
+  return (BigInt("0x" + hashHex) % FIELD_PRIME).toString();
 }
 
 /** Compute the public commitment from a private key + uid. */
 export async function computeCommitment(privateKey: string, uid: string): Promise<string> {
+  if (useRealProofs()) {
+    const result = await fullProveZKPass(uid, "0", privateKey);
+    const commitment = result.publicSignals?.[0];
+    if (typeof commitment !== "string" || commitment.length === 0) {
+      throw new Error("ZKPass commitment generation failed");
+    }
+    return commitment;
+  }
   return "0x" + (await sha256Hex(privateKey + ":" + uid));
 }
 
@@ -66,25 +108,22 @@ export async function computeCommitment(privateKey: string, uid: string): Promis
 /**
  * Generate a ZKPass proof.
  * In production, calls snarkjs.groth16.fullProve() with the circuit wasm + zkey.
- * For development, returns a stub proof whose pub_signals[0] is the commitment.
+ * Development may fall back to a stub proof whose pub_signals[0] is the commitment.
  */
 export async function generateZKPassProof(
   uid: string,
   nonce: string,
   privateKey: string
 ): Promise<ZKPassProof> {
+  // ponytail: current enrolled commitments are SHA-256 stub commitments, not the
+  // Poseidon outputs from passwordless.circom. Keep client/server on stub mode
+  // unless we explicitly turn on the real circuit rollout end-to-end.
+  if (!useRealProofs()) {
+    return generateStubProof(uid, nonce, privateKey);
+  }
+
   try {
-    const snarkjs = await import("snarkjs");
-
-    const circuitWasm = "/zkp/passwordless.wasm";
-    const provingKey = "/zkp/passwordless_final.zkey";
-
-    const result = await (snarkjs as any).groth16.fullProve(
-      { uid, nonce, privateKey },
-      circuitWasm,
-      provingKey
-    );
-
+    const result = await fullProveZKPass(uid, nonce, privateKey);
     const proof = result.proof;
     const publicSignals = result.publicSignals;
 
@@ -97,8 +136,12 @@ export async function generateZKPassProof(
       pi_c: [proof.pi_c[0] as string, proof.pi_c[1] as string] as [string, string],
       pub_signals: publicSignals as string[],
     };
-  } catch {
-    return generateStubProof(uid, nonce, privateKey);
+  } catch (err) {
+    throw new Error(
+      err instanceof Error
+        ? `ZKPass proof generation failed: ${err.message}`
+        : "ZKPass proof generation failed"
+    );
   }
 }
 

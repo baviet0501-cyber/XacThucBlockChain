@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from "express";
-import { verifyToken, type JwtPayload } from "../security.js";
+import { verifyAccessToken, type JwtPayload } from "../security.js";
 import { getStore } from "../store.js";
 import { ErrorCodes, AppError } from "@blockchain-mfa/shared";
 
@@ -23,7 +23,7 @@ export function authGuard(
 
   const token = authHeader.slice(7);
   try {
-    const payload = verifyToken(token);
+    const payload = verifyAccessToken(token);
 
     // Check if token is revoked (in denylist)
     const store = getStore();      store.get(`denylist:${token}`).then((revoked) => {

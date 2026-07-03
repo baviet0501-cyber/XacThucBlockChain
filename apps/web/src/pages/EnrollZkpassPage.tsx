@@ -16,14 +16,16 @@ import { CodeBlock } from "../components/ui/CodeBlock";
 import { toast } from "../components/ui/Toast";
 import { factorApi } from "../api";
 import { useI18n } from "../hooks/useI18n";
-import { useSession } from "../hooks/useSession";
 
-export function EnrollZkpassPage() {
+interface EnrollZkpassPageProps {
+  userEmail?: string;
+}
+
+export function EnrollZkpassPage({ userEmail }: EnrollZkpassPageProps) {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const { user } = useSession();
   // UID is fixed to the account email — it acts as the PBKDF2 salt.
-  const uid = user?.email ?? "";
+  const uid = (userEmail ?? "").trim().toLowerCase();
   const [step, setStep] = useState<"loading" | "blocked" | "enroll" | "done">("loading");
   const [passphrase, setPassphrase] = useState("");
   const [showPass, setShowPass] = useState(false);

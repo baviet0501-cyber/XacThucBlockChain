@@ -1,15 +1,13 @@
-import { Router, Request, Response, NextFunction } from "express";
+import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../db/prisma.js";
+import { config } from "../config.js";
 import { authGuard } from "../middleware/auth.js";
+import { wrap } from "../middleware/async.js";
 import { getStore } from "../store.js";
+import { chainClient } from "./chain/client.js";
 import { AppError, FactorType, FactorStatus } from "@blockchain-mfa/shared";
 import { createZkAuthChallenge, verifyZkAuthProof, generateStubMerkleProof } from "../zkp/zkauth.js";
-
-const wrap =
-  (fn: (req: Request, res: Response, next: NextFunction) => Promise<void>) =>
-  (req: Request, res: Response, next: NextFunction) =>
-    fn(req, res, next).catch(next);
 
 const challengeSchema = z.object({
   challengeId: z.string().uuid(),
@@ -76,6 +74,13 @@ export function registerZkAuthRoutes(router: Router): Router {
     wrap(async (req, res) => {
       const { challengeId, factorId, token, merkleProof } = verifyProofSchema.parse(req.body);
 
+      const challenge = await prisma.mfaChallenge.findUnique({
+        where: { id: challengeId },
+      });
+      if (!challenge) {
+        throw new AppError("AUTH_004", 404, "Challenge not found");
+      }
+
       const store = getStore();
       const challengeData = await store.get(`zkauth:challenge:${challengeId}`);
       if (!challengeData) {
@@ -85,8 +90,18 @@ export function registerZkAuthRoutes(router: Router): Router {
       const { timestep, merkleRoot } = JSON.parse(challengeData);
 
       const factor = await prisma.factor.findUnique({ where: { id: factorId } });
-      if (!factor || factor.type !== FactorType.ZkTotp) {
+      if (!factor || factor.type !== FactorType.ZkTotp || factor.userId !== challenge.userId) {
         throw new AppError("FACTOR_003", 403, "Invalid factor");
+      }
+
+      const chainActive = factor.merkleRoot
+        ? await chainClient.merkleRootRegistry.verifyActiveRoot(factor.merkleRoot)
+        : null;
+      if (chainActive === false) {
+        throw new AppError("FACTOR_003", 403, "zkAuth factor has been revoked on-chain");
+      }
+      if (chainActive === null && config.isStrictBlockchainMode) {
+        throw new AppError("BLOCKCHAIN_003", 503, "Chain state unavailable for zkAuth verification");
       }
 
       // Verify Merkle proof

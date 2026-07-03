@@ -3,6 +3,7 @@ import type {
   RegisterResponse,
   LoginRequest,
   LoginResponse,
+  RefreshResponse,
   VerifyChallengeRequest,
   FactorInfo,
   TotpEnrollRequest,
@@ -10,6 +11,8 @@ import type {
   ZkPassEnrollRequest,
   ZkAuthEnrollRequest,
   ZkAuthConfirmRequest,
+  ZkAuthRotateRequest,
+  ZkAuthTreeResponse,
   AuditEventResponse,
   AuditStatsResponse,
   BlockchainStatusResponse,
@@ -18,39 +21,48 @@ import type {
 } from "@blockchain-mfa/shared";
 
 const BASE_URL = "/v1";
+let accessToken: string | null = null;
+
+export function setAccessToken(token: string | null) {
+  accessToken = token;
+}
+
+export function getAccessToken() {
+  return accessToken;
+}
 
 async function request<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const token = localStorage.getItem("accessToken");
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...(options.headers as Record<string, string>),
   };
 
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
+  if (accessToken) {
+    headers["Authorization"] = `Bearer ${accessToken}`;
   }
 
   const res = await fetch(`${BASE_URL}${path}`, {
     ...options,
     headers,
+    credentials: "same-origin",
   });
 
   const data = await res.json();
 
   if (!res.ok) {
     // If 401, try refresh
-    if (res.status === 401 && token) {
+    if (res.status === 401 && accessToken && path !== "/auth/refresh") {
       const refreshed = await tryRefresh();
       if (refreshed) {
         // Retry with new token
-        const newToken = localStorage.getItem("accessToken");
-        headers["Authorization"] = `Bearer ${newToken}`;
+        headers["Authorization"] = `Bearer ${accessToken}`;
         const retryRes = await fetch(`${BASE_URL}${path}`, {
           ...options,
           headers,
+          credentials: "same-origin",
         });
         const retryData = await retryRes.json();
         if (retryRes.ok) return retryData;
@@ -64,28 +76,22 @@ async function request<T>(
 }
 
 async function tryRefresh(): Promise<boolean> {
-  const refreshToken = localStorage.getItem("refreshToken");
-  if (!refreshToken) return false;
-
   try {
     const res = await fetch(`${BASE_URL}/auth/refresh`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refreshToken }),
+      body: JSON.stringify({}),
+      credentials: "same-origin",
     });
     const data = await res.json();
     if (res.ok && data.accessToken) {
-      localStorage.setItem("accessToken", data.accessToken);
-      localStorage.setItem("refreshToken", data.refreshToken);
+      setAccessToken(data.accessToken);
       return true;
     }
-    // Refresh failed — clear tokens
-    localStorage.removeItem("accessToken");
-    localStorage.removeItem("refreshToken");
+    setAccessToken(null);
     return false;
   } catch {
-    localStorage.removeItem("accessToken");
-    localStorage.removeItem("refreshToken");
+    setAccessToken(null);
     return false;
   }
 }
@@ -106,15 +112,21 @@ export const authApi = {
     }),
 
   verifyChallenge: (data: VerifyChallengeRequest) =>
-    request<{ status: string; accessToken: string; refreshToken: string; user: PublicUser }>(
+    request<{ status: string; accessToken: string; user: PublicUser }>(
       "/auth/challenge/verify",
       { method: "POST", body: JSON.stringify(data) }
     ),
 
-  logout: (refreshToken?: string, allDevices?: boolean) =>
+  refresh: () =>
+    request<RefreshResponse>("/auth/refresh", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+
+  logout: (allDevices?: boolean) =>
     request<{ message: string }>("/auth/logout", {
       method: "POST",
-      body: JSON.stringify({ refreshToken, allDevices }),
+      body: JSON.stringify({ allDevices }),
     }),
 
   me: () =>
@@ -153,6 +165,15 @@ export const factorApi = {
 
   zkauthConfirm: (data: ZkAuthConfirmRequest) =>
     request<{ status: string; recoveryCodes: string[] }>("/factors/zkauth/confirm", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  zkauthTree: () =>
+    request<ZkAuthTreeResponse>("/factors/zkauth/tree"),
+
+  zkauthRotate: (data: ZkAuthRotateRequest) =>
+    request<{ factorId: string; merkleRoot: string; status: string }>("/factors/zkauth/rotate", {
       method: "POST",
       body: JSON.stringify(data),
     }),

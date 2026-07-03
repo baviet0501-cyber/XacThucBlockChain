@@ -1,7 +1,8 @@
-import { Router, Request, Response, NextFunction } from "express";
+import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../db/prisma.js";
 import { authGuard } from "../middleware/auth.js";
+import { wrap } from "../middleware/async.js";
 import { chainClient } from "./chain/client.js";
 import {
   createTotpSecret,
@@ -13,27 +14,33 @@ import {
   createRecoveryCodeHash,
 } from "../security.js";
 import { config } from "../config.js";
-import {
-  AppError,
-  FactorType,
-  FactorStatus,
-} from "@blockchain-mfa/shared";
+import { AppError, FactorType, FactorStatus } from "@blockchain-mfa/shared";
 
-/** Fire-and-forget: log warning on failure, never reject. */
-function warnOnChain(label: string, err: unknown) {
-  console.warn(`[chain] ${label} failed (off-chain state unaffected):`, err instanceof Error ? err.message : err);
+const ZKPASS_REAL_CIRCUIT_VERSION = "v1.0.0";
+
+function isBlockchainFactor(type: string): boolean {
+  return type === FactorType.ZkPasswordless || type === FactorType.ZkTotp;
 }
 
-/** Render a string (e.g. an otpauth:// URI) as a base64 PNG data URL. */
+async function waitForChainWrite(
+  action: string,
+  sendTx: () => Promise<`0x${string}` | null>
+): Promise<void> {
+  const txHash = await sendTx();
+  if (!txHash) {
+    throw new AppError("BLOCKCHAIN_002", 502, `${action} did not produce a transaction hash`);
+  }
+
+  const receipt = await chainClient.waitForTx(txHash);
+  if (!receipt || receipt.status !== "success") {
+    throw new AppError("BLOCKCHAIN_002", 502, `${action} transaction failed`);
+  }
+}
+
 async function toQrDataUrl(text: string): Promise<string> {
   const qrModule = await import("qrcode");
   return qrModule.default.toDataURL(text);
 }
-
-const wrap =
-  (fn: (req: Request, res: Response, next: NextFunction) => Promise<void>) =>
-  (req: Request, res: Response, next: NextFunction) =>
-    fn(req, res, next).catch(next);
 
 const totpEnrollSchema = z.object({
   label: z.string().max(50).optional(),
@@ -42,10 +49,6 @@ const totpEnrollSchema = z.object({
 const totpConfirmSchema = z.object({
   factorId: z.string().uuid(),
   token: z.string().length(6),
-});
-
-const revokeFactorSchema = z.object({
-  id: z.string().uuid(),
 });
 
 const zkpassEnrollSchema = z.object({
@@ -59,6 +62,7 @@ const zkpassEnrollSchema = z.object({
 const zkauthEnrollSchema = z.object({
   merkleRoot: z.string(),
   treeStorageUri: z.string(),
+  treeJson: z.string().min(10).optional(),
   circuitVersion: z.string(),
   verifierAddress: z.string().optional(),
   totpSecret: z.string(),
@@ -71,8 +75,22 @@ const zkauthConfirmSchema = z.object({
   token: z.string().length(6),
 });
 
+const zkauthRotateSchema = z.object({
+  merkleRoot: z.string(),
+  treeStorageUri: z.string(),
+  treeJson: z.string().min(10),
+  chainId: z.number(),
+});
+
+function isEnrollmentBusy(status: string): boolean {
+  return (
+    status === FactorStatus.Active ||
+    status === FactorStatus.PendingChainConfirm ||
+    status === FactorStatus.PendingRevoke
+  );
+}
+
 export function registerFactorRoutes(router: Router): Router {
-  // ── List factors ─────────────────────────────────
   router.get(
     "/factors",
     authGuard,
@@ -80,7 +98,15 @@ export function registerFactorRoutes(router: Router): Router {
       const factors = await prisma.factor.findMany({
         where: {
           userId: req.user!.userId,
-          status: { in: [FactorStatus.Active, FactorStatus.Pending] },
+          status: {
+            in: [
+              FactorStatus.Active,
+              FactorStatus.Pending,
+              FactorStatus.PendingChainConfirm,
+              FactorStatus.PendingRevoke,
+              FactorStatus.ChainFailed,
+            ],
+          },
         },
         orderBy: { createdAt: "desc" },
       });
@@ -94,12 +120,11 @@ export function registerFactorRoutes(router: Router): Router {
           confirmedAt: f.confirmedAt?.toISOString() ?? null,
           createdAt: f.createdAt.toISOString(),
         })),
-        mfaRequired: factors.some((f) => f.status === "active"),
+        mfaRequired: factors.some((f) => f.status === FactorStatus.Active),
       });
     })
   );
 
-  // ── TOTP Enroll ──────────────────────────────────
   router.post(
     "/factors/totp/enroll",
     authGuard,
@@ -118,15 +143,14 @@ export function registerFactorRoutes(router: Router): Router {
       const encrypted = encryptSecret(totpSecret, config.appEncryptionKey);
 
       if (existing) {
-        // Block re-enrollment while the factor is active — the user must revoke first.
         if (existing.status === FactorStatus.Active) {
           throw new AppError(
             "FACTOR_008",
             409,
-            "Active TOTP factor already exists — revoke it first"
+            "Active TOTP factor already exists â€” revoke it first"
           );
         }
-        // Otherwise (pending/revoked) reset the existing row to pending with a fresh secret.
+
         await prisma.factor.update({
           where: { id: existing.id },
           data: {
@@ -140,13 +164,12 @@ export function registerFactorRoutes(router: Router): Router {
             keySalt: encrypted.salt,
           },
         });
-        const factor = { ...existing, status: FactorStatus.Pending };
 
         const qrUrl = generateTotpQrUrl(totpSecret, user.email);
         const qrCode = await toQrDataUrl(qrUrl);
 
         res.status(201).json({
-          factorId: factor.id,
+          factorId: existing.id,
           secret: totpSecret,
           qrCode,
         });
@@ -177,7 +200,6 @@ export function registerFactorRoutes(router: Router): Router {
     })
   );
 
-  // ── TOTP Confirm ─────────────────────────────────
   router.post(
     "/factors/totp/confirm",
     authGuard,
@@ -189,10 +211,12 @@ export function registerFactorRoutes(router: Router): Router {
       });
 
       if (!factor) throw new AppError("FACTOR_001", 404, "Factor not found");
-      if (factor.userId !== req.user!.userId)
+      if (factor.userId !== req.user!.userId) {
         throw new AppError("FACTOR_003", 403, "Factor not owned by user");
-      if (factor.status !== "pending")
+      }
+      if (factor.status !== FactorStatus.Pending) {
         throw new AppError("FACTOR_002", 400, "Factor already confirmed");
+      }
 
       const secret = decryptSecret(
         {
@@ -216,7 +240,6 @@ export function registerFactorRoutes(router: Router): Router {
         },
       });
 
-      // Generate recovery codes
       const recoveryCodes = createRecoveryCodes();
       await prisma.recoveryCode.createMany({
         data: await Promise.all(
@@ -235,7 +258,6 @@ export function registerFactorRoutes(router: Router): Router {
     })
   );
 
-  // ── ZKPass Enroll ────────────────────────────────
   router.post(
     "/factors/zkpass/enroll",
     authGuard,
@@ -243,179 +265,354 @@ export function registerFactorRoutes(router: Router): Router {
       const { uid, commitment, publicKey, circuitVersion, verifierAddress } =
         zkpassEnrollSchema.parse(req.body);
 
-      // Check UID uniqueness (global — a given commitment may only be enrolled once)
-      const conflict = await prisma.factor.findFirst({
-        where: { commitment, type: FactorType.ZkPasswordless },
-      });
-      if (conflict) throw new AppError("ZK_004", 409, "UID already registered");
+      if (config.isStrictBlockchainMode && !config.isRealZkPassProofMode) {
+        throw new AppError(
+          "ZK_001",
+          503,
+          "ZKPass proof mode must be real before enrolling in strict blockchain mode"
+        );
+      }
+
+      if (
+        config.isRealZkPassProofMode &&
+        circuitVersion !== ZKPASS_REAL_CIRCUIT_VERSION
+      ) {
+        throw new AppError(
+          "ZK_002",
+          400,
+          `Unsupported ZKPass circuitVersion for real proof mode: expected ${ZKPASS_REAL_CIRCUIT_VERSION}`
+        );
+      }
+
+      if (config.isStrictBlockchainMode) {
+        const { hasVerificationKey } = await import("../zkp/passwordless.js");
+        if (!hasVerificationKey()) {
+          throw new AppError("ZK_001", 503, "ZK verification key is required before enrolling ZKPass");
+        }
+      }
 
       const existing = await prisma.factor.findFirst({
         where: { userId: req.user!.userId, type: FactorType.ZkPasswordless },
       });
-      if (existing) {
-        if (existing.status === FactorStatus.Active) {
-          throw new AppError(
-            "FACTOR_008",
-            409,
-            "Active ZKPass factor already exists — revoke it first"
-          );
-        }
-        // pending/revoked → reset row and activate with new commitment.
-        await prisma.factor.update({
-          where: { id: existing.id },
-          data: {
-            status: FactorStatus.Active,
-            confirmedAt: new Date(),
-            revokedAt: null,
-            label: uid,
-            commitment,
-            publicKey: publicKey ?? null,
-            circuitVersion,
-            verifierContract: verifierAddress,
-          },
-        });
-        // Anchor commitment on-chain (best-effort; DB write is authoritative).
-        chainClient.commitmentRegistry
-          .register({ commitment, uidHash: uid })
-          .catch((err) => warnOnChain("commitmentRegistry.register", err));
-        res.status(201).json({ factorId: existing.id, status: "active" });
-        return;
+
+      const conflict = await prisma.factor.findFirst({
+        where: { commitment, type: FactorType.ZkPasswordless },
+      });
+      if (conflict && conflict.userId !== req.user!.userId) {
+        throw new AppError("ZK_004", 409, "UID already registered");
       }
 
-      const factor = await prisma.factor.create({
-        data: {
-          userId: req.user!.userId,
-          type: FactorType.ZkPasswordless,
-          status: FactorStatus.Active,
-          confirmedAt: new Date(),
-          label: uid,
-          commitment,
-          publicKey,
-          circuitVersion,
-          verifierContract: verifierAddress,
-        },
-      });
+      if (existing && isEnrollmentBusy(existing.status)) {
+        throw new AppError(
+          "FACTOR_008",
+          409,
+          "Active ZKPass factor already exists â€” revoke it first"
+        );
+      }
 
-      // Anchor commitment on-chain (best-effort; DB write is authoritative).
-      chainClient.commitmentRegistry
-        .register({ commitment, uidHash: uid })
-        .catch((err) => warnOnChain("commitmentRegistry.register", err));
+      const factorId = existing?.id;
+      const initialStatus = chainClient.enabled
+        ? FactorStatus.PendingChainConfirm
+        : FactorStatus.Active;
+
+      const factor = existing
+        ? await prisma.factor.update({
+            where: { id: existing.id },
+            data: {
+              status: initialStatus,
+              confirmedAt: chainClient.enabled ? null : new Date(),
+              revokedAt: null,
+              label: uid,
+              commitment,
+              publicKey: publicKey ?? null,
+              circuitVersion,
+              verifierContract: verifierAddress,
+            },
+          })
+        : await prisma.factor.create({
+            data: {
+              userId: req.user!.userId,
+              type: FactorType.ZkPasswordless,
+              status: initialStatus,
+              confirmedAt: chainClient.enabled ? null : new Date(),
+              label: uid,
+              commitment,
+              publicKey,
+              circuitVersion,
+              verifierContract: verifierAddress,
+            },
+          });
+
+      if (chainClient.enabled) {
+        try {
+          await waitForChainWrite("commitmentRegistry.register", () =>
+            chainClient.commitmentRegistry.register({ commitment, uidHash: uid })
+          );
+          await prisma.factor.update({
+            where: { id: factor.id },
+            data: {
+              status: FactorStatus.Active,
+              confirmedAt: new Date(),
+            },
+          });
+        } catch (err) {
+          await prisma.factor.update({
+            where: { id: factor.id },
+            data: {
+              status: FactorStatus.ChainFailed,
+              confirmedAt: null,
+            },
+          });
+          throw err;
+        }
+      }
 
       res.status(201).json({
-        factorId: factor.id,
-        status: "active",
+        factorId: factorId ?? factor.id,
+        status: chainClient.enabled ? "pending_chain_confirm" : "active",
       });
     })
   );
 
-  // ── zkAuth Enroll ────────────────────────────────
   router.post(
     "/factors/zkauth/enroll",
     authGuard,
     wrap(async (req, res) => {
-      const { merkleRoot, treeStorageUri, circuitVersion, verifierAddress, totpSecret, otpauthUri, chainId } =
-        zkauthEnrollSchema.parse(req.body);
+      const {
+        merkleRoot,
+        treeStorageUri,
+        treeJson,
+        circuitVersion,
+        verifierAddress,
+        totpSecret,
+        otpauthUri,
+        chainId,
+      } = zkauthEnrollSchema.parse(req.body);
 
       const existing = await prisma.factor.findFirst({
         where: { userId: req.user!.userId, type: FactorType.ZkTotp },
       });
 
-      const encrypted = encryptSecret(totpSecret, config.appEncryptionKey);
-
-      if (existing) {
-        if (existing.status === FactorStatus.Active) {
-          throw new AppError(
-            "FACTOR_008",
-            409,
-            "Active zkAuth factor already exists — revoke it first"
-          );
-        }
-        await prisma.factor.update({
-          where: { id: existing.id },
-          data: {
-            status: FactorStatus.Pending,
-            confirmedAt: null,
-            revokedAt: null,
-            label: `zkAuth-${chainId}`,
-            merkleRoot,
-            treeStorageUri,
-            circuitVersion,
-            verifierContract: verifierAddress,
-            secretCiphertext: encrypted.ciphertext,
-            secretIv: encrypted.iv,
-            secretTag: encrypted.tag,
-            keySalt: encrypted.salt,
-          },
-        });
-        await prisma.merkleTreeCache.upsert({
-          where: { factorId: existing.id },
-          update: { root: merkleRoot, storageUri: treeStorageUri },
-          create: {
-            factorId: existing.id,
-            root: merkleRoot,
-            treeJson: "{}",
-            storageUri: treeStorageUri,
-          },
-        });
-        // Anchor Merkle root on-chain (best-effort; DB is authoritative).
-        chainClient.merkleRootRegistry
-          .setRoot({ root: merkleRoot })
-          .catch((err) => warnOnChain("merkleRootRegistry.setRoot", err));
-        const qrCode = await toQrDataUrl(otpauthUri);
-        res.status(201).json({
-          factorId: existing.id,
-          status: "pending",
-          otpauthUri,
-          qrCode,
-        });
-        return;
+      if (existing && isEnrollmentBusy(existing.status)) {
+        throw new AppError(
+          "FACTOR_008",
+          409,
+          "Active zkAuth factor already exists â€” revoke it first"
+        );
       }
 
-      const factor = await prisma.factor.create({
-        data: {
-          userId: req.user!.userId,
-          type: FactorType.ZkTotp,
-          status: FactorStatus.Pending,
-          label: `zkAuth-${chainId}`,
-          merkleRoot,
-          treeStorageUri,
-          circuitVersion,
-          verifierContract: verifierAddress,
-          secretCiphertext: encrypted.ciphertext,
-          secretIv: encrypted.iv,
-          secretTag: encrypted.tag,
-          keySalt: encrypted.salt,
-        },
-      });
+      const encrypted = encryptSecret(totpSecret, config.appEncryptionKey);
+      const initialStatus = chainClient.enabled
+        ? FactorStatus.PendingChainConfirm
+        : FactorStatus.Pending;
+
+      const factor = existing
+        ? await prisma.factor.update({
+            where: { id: existing.id },
+            data: {
+              status: initialStatus,
+              confirmedAt: null,
+              revokedAt: null,
+              label: `zkAuth-${chainId}`,
+              merkleRoot,
+              treeStorageUri,
+              circuitVersion,
+              verifierContract: verifierAddress,
+              secretCiphertext: encrypted.ciphertext,
+              secretIv: encrypted.iv,
+              secretTag: encrypted.tag,
+              keySalt: encrypted.salt,
+            },
+          })
+        : await prisma.factor.create({
+            data: {
+              userId: req.user!.userId,
+              type: FactorType.ZkTotp,
+              status: initialStatus,
+              label: `zkAuth-${chainId}`,
+              merkleRoot,
+              treeStorageUri,
+              circuitVersion,
+              verifierContract: verifierAddress,
+              secretCiphertext: encrypted.ciphertext,
+              secretIv: encrypted.iv,
+              secretTag: encrypted.tag,
+              keySalt: encrypted.salt,
+            },
+          });
 
       await prisma.merkleTreeCache.upsert({
         where: { factorId: factor.id },
-        update: { root: merkleRoot, storageUri: treeStorageUri },
+        update: { root: merkleRoot, treeJson: treeJson ?? "{}", storageUri: treeStorageUri },
         create: {
           factorId: factor.id,
           root: merkleRoot,
-          treeJson: "{}",
+          treeJson: treeJson ?? "{}",
           storageUri: treeStorageUri,
         },
       });
 
-      // Anchor Merkle root on-chain (best-effort; DB is authoritative).
-      chainClient.merkleRootRegistry
-        .setRoot({ root: merkleRoot })
-        .catch((err) => warnOnChain("merkleRootRegistry.setRoot", err));
+      if (chainClient.enabled) {
+        try {
+          await waitForChainWrite("merkleRootRegistry.setRoot", () =>
+            chainClient.merkleRootRegistry.setRoot({ root: merkleRoot })
+          );
+          await prisma.factor.update({
+            where: { id: factor.id },
+            data: { status: FactorStatus.Pending },
+          });
+        } catch (err) {
+          await prisma.factor.update({
+            where: { id: factor.id },
+            data: { status: FactorStatus.ChainFailed },
+          });
+          throw err;
+        }
+      }
 
       const qrCode = await toQrDataUrl(otpauthUri);
 
       res.status(201).json({
         factorId: factor.id,
-        status: "pending",
+        status: chainClient.enabled ? "pending_chain_confirm" : "pending",
         otpauthUri,
         qrCode,
       });
     })
   );
 
-  // ── zkAuth Confirm ───────────────────────────────
+  router.get(
+    "/factors/zkauth/tree",
+    authGuard,
+    wrap(async (req, res) => {
+      const factor = await prisma.factor.findFirst({
+        where: {
+          userId: req.user!.userId,
+          type: FactorType.ZkTotp,
+          status: {
+            in: [
+              FactorStatus.Active,
+              FactorStatus.Pending,
+              FactorStatus.PendingChainConfirm,
+              FactorStatus.ChainFailed,
+            ],
+          },
+        },
+        orderBy: { updatedAt: "desc" },
+      });
+
+      if (!factor) {
+        throw new AppError("FACTOR_001", 404, "zkAuth factor not found");
+      }
+
+      const cache = await prisma.merkleTreeCache.findUnique({
+        where: { factorId: factor.id },
+      });
+
+      if (!cache || !cache.treeJson || cache.treeJson === "{}") {
+        throw new AppError("FACTOR_001", 404, "zkAuth tree cache not found");
+      }
+
+      res.json({
+        factorId: factor.id,
+        merkleRoot: cache.root,
+        treeJson: cache.treeJson,
+        storageUri: cache.storageUri ?? null,
+      });
+    })
+  );
+
+  router.post(
+    "/factors/zkauth/rotate",
+    authGuard,
+    wrap(async (req, res) => {
+      const { merkleRoot, treeStorageUri, treeJson, chainId } = zkauthRotateSchema.parse(req.body);
+
+      const factor = await prisma.factor.findFirst({
+        where: {
+          userId: req.user!.userId,
+          type: FactorType.ZkTotp,
+          status: FactorStatus.Active,
+        },
+      });
+
+      if (!factor) {
+        throw new AppError("FACTOR_001", 404, "Active zkAuth factor not found");
+      }
+
+      const existingCache = await prisma.merkleTreeCache.findUnique({
+        where: { factorId: factor.id },
+      });
+
+      const nextStatus = chainClient.enabled
+        ? FactorStatus.PendingChainConfirm
+        : FactorStatus.Active;
+
+      await prisma.factor.update({
+        where: { id: factor.id },
+        data: {
+          status: nextStatus,
+          label: `zkAuth-${chainId}`,
+          merkleRoot,
+          treeStorageUri,
+        },
+      });
+
+      await prisma.merkleTreeCache.upsert({
+        where: { factorId: factor.id },
+        update: { root: merkleRoot, treeJson, storageUri: treeStorageUri },
+        create: {
+          factorId: factor.id,
+          root: merkleRoot,
+          treeJson,
+          storageUri: treeStorageUri,
+        },
+      });
+
+      if (chainClient.enabled) {
+        try {
+          await waitForChainWrite("merkleRootRegistry.setRoot", () =>
+            chainClient.merkleRootRegistry.setRoot({ root: merkleRoot })
+          );
+          await prisma.factor.update({
+            where: { id: factor.id },
+            data: { status: FactorStatus.Active, confirmedAt: new Date() },
+          });
+        } catch (err) {
+          await prisma.factor.update({
+            where: { id: factor.id },
+            data: {
+              status: FactorStatus.Active,
+              merkleRoot: factor.merkleRoot,
+              treeStorageUri: factor.treeStorageUri,
+            },
+          });
+          await prisma.merkleTreeCache.upsert({
+            where: { factorId: factor.id },
+            update: {
+              root: factor.merkleRoot ?? merkleRoot,
+              treeJson: existingCache?.treeJson ?? "{}",
+              storageUri: factor.treeStorageUri,
+            },
+            create: {
+              factorId: factor.id,
+              root: factor.merkleRoot ?? merkleRoot,
+              treeJson: existingCache?.treeJson ?? "{}",
+              storageUri: factor.treeStorageUri,
+            },
+          });
+          throw err;
+        }
+      }
+
+      res.json({
+        factorId: factor.id,
+        merkleRoot,
+        status: "active",
+      });
+    })
+  );
+
   router.post(
     "/factors/zkauth/confirm",
     authGuard,
@@ -424,15 +621,23 @@ export function registerFactorRoutes(router: Router): Router {
 
       const factor = await prisma.factor.findUnique({ where: { id: factorId } });
       if (!factor) throw new AppError("FACTOR_001", 404, "Factor not found");
-      if (factor.userId !== req.user!.userId)
+      if (factor.userId !== req.user!.userId) {
         throw new AppError("FACTOR_003", 403, "Factor not owned by user");
-      if (factor.status !== "pending")
+      }
+      if (factor.status !== FactorStatus.Pending) {
         throw new AppError("FACTOR_002", 400, "Factor already confirmed");
-      if (!factor.secretCiphertext)
+      }
+      if (!factor.secretCiphertext) {
         throw new AppError("FACTOR_004", 400, "Factor has no stored secret");
+      }
 
       const secret = decryptSecret(
-        { ciphertext: factor.secretCiphertext, iv: factor.secretIv!, tag: factor.secretTag!, salt: factor.keySalt ?? undefined },
+        {
+          ciphertext: factor.secretCiphertext,
+          iv: factor.secretIv!,
+          tag: factor.secretTag!,
+          salt: factor.keySalt ?? undefined,
+        },
         config.appEncryptionKey
       );
 
@@ -466,7 +671,6 @@ export function registerFactorRoutes(router: Router): Router {
     })
   );
 
-  // ── Revoke factor ────────────────────────────────
   router.delete(
     "/factors/:id",
     authGuard,
@@ -475,26 +679,50 @@ export function registerFactorRoutes(router: Router): Router {
 
       const factor = await prisma.factor.findUnique({ where: { id } });
       if (!factor) throw new AppError("FACTOR_001", 404, "Factor not found");
-      if (factor.userId !== req.user!.userId)
+      if (factor.userId !== req.user!.userId) {
         throw new AppError("FACTOR_003", 403, "Factor not owned by user");
+      }
 
-      await prisma.factor.update({
-        where: { id },
-        data: {
-          status: FactorStatus.Revoked,
-          revokedAt: new Date(),
-        },
-      });
+      if (chainClient.enabled && isBlockchainFactor(factor.type)) {
+        const previousStatus = factor.status;
+        await prisma.factor.update({
+          where: { id },
+          data: { status: FactorStatus.PendingRevoke },
+        });
 
-      // Revoke on-chain (best-effort; DB status is authoritative).
-      if (factor.type === FactorType.ZkPasswordless && factor.commitment) {
-        chainClient.commitmentRegistry
-          .revoke(factor.commitment)
-          .catch((err) => warnOnChain("commitmentRegistry.revoke", err));
-      } else if (factor.type === FactorType.ZkTotp && factor.merkleRoot) {
-        chainClient.merkleRootRegistry
-          .revokeRoot(factor.merkleRoot)
-          .catch((err) => warnOnChain("merkleRootRegistry.revokeRoot", err));
+        try {
+          if (factor.type === FactorType.ZkPasswordless && factor.commitment) {
+            await waitForChainWrite("commitmentRegistry.revoke", () =>
+              chainClient.commitmentRegistry.revoke(factor.commitment!)
+            );
+          } else if (factor.type === FactorType.ZkTotp && factor.merkleRoot) {
+            await waitForChainWrite("merkleRootRegistry.revokeRoot", () =>
+              chainClient.merkleRootRegistry.revokeRoot(factor.merkleRoot!)
+            );
+          }
+
+          await prisma.factor.update({
+            where: { id },
+            data: {
+              status: FactorStatus.Revoked,
+              revokedAt: new Date(),
+            },
+          });
+        } catch (err) {
+          await prisma.factor.update({
+            where: { id },
+            data: { status: previousStatus },
+          });
+          throw err;
+        }
+      } else {
+        await prisma.factor.update({
+          where: { id },
+          data: {
+            status: FactorStatus.Revoked,
+            revokedAt: new Date(),
+          },
+        });
       }
 
       res.json({ message: "factor_revoked" });

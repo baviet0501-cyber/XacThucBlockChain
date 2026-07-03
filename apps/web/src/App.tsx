@@ -54,7 +54,7 @@ function AppRoutes() {
             isAuthenticated ? (
               <Navigate to="/" replace />
             ) : (
-              <RegisterPage onLogin={setTokens} />
+              <RegisterPage />
             )
           }
         />
@@ -105,7 +105,7 @@ function AppRoutes() {
                   path="/enroll/zkpass"
                   element={
                     isAuthenticated ? (
-                      <EnrollZkpassPage />
+                      <EnrollZkpassPage userEmail={user?.email} />
                     ) : (
                       <Navigate to="/login" replace />
                     )

@@ -14,12 +14,13 @@
     "dev:contracts": "npm run dev -w apps/contracts",
     "build": "npm run build -w packages/shared && npm run build -w apps/api && npm run build -w apps/web",
     "build:contracts": "npm run build -w apps/contracts",
+    "release:preflight": "node scripts/release-preflight.mjs",
     "db:generate": "npm run db:generate -w apps/api",
     "db:migrate": "npm run db:migrate -w apps/api",
     "db:seed": "npm run db:seed -w apps/api",
     "test": "npm run test -w apps/api",
     "test:contracts": "npm run test -w apps/contracts",
-    "lint": "tsc --noEmit",
+    "lint": "npm run build -w packages/shared && npm run lint --workspaces --if-present",
     "postinstall": "node scripts/patch-zksync-solc.cjs"
   },
   "devDependencies": {

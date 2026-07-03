@@ -48,16 +48,16 @@ export function EnrollZkauthPage() {
   const generateMerkle = async () => {
     setLoading(true);
     try {
-      const { createZkAuthEnrollment } = await import("../zkp/zkauth");
+      const { createZkAuthEnrollment, storeZkAuthTree } = await import("../zkp/zkauth");
       const result = await createZkAuthEnrollment();
 
       // Persist the tree so the login flow can later build a Merkle proof.
-      localStorage.setItem("zkauth:tree", result.treeJson);
-      localStorage.setItem("zkauth:root", result.merkleRoot);
+      storeZkAuthTree(result.treeJson, result.merkleRoot);
 
       const data = await factorApi.zkauthEnroll({
         merkleRoot: result.merkleRoot,
         treeStorageUri: `local:${result.merkleRoot.slice(0, 16)}`,
+        treeJson: result.treeJson,
         circuitVersion: "v1.0.0",
         totpSecret: result.totpSecret,
         otpauthUri: result.otpauthUri,

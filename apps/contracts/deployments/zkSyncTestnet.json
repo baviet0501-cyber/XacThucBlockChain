@@ -2,27 +2,27 @@
   "network": "zkSyncTestnet",
   "chainId": 300,
   "contracts": {
-    "AuthAuditTrail": "0x9F0f504147a308a616DE4f89Cf82403a1c09a158",
-    "CommitmentRegistry": "0xCA40C9dFc20973d9797E069f54Cd04d13BFEbA17",
-    "MerkleRootRegistry": "0xcB2FEc5E4e8e36E0d5B1132E9B0Aa587e8f90dAa"
+    "AuthAuditTrail": "0x15aEe1672727eBeF127aa65fA0A8CFae57FB50d1",
+    "CommitmentRegistry": "0x3383F2c35388715A2bDeDdDf8aB808802bF4e958",
+    "MerkleRootRegistry": "0x570547600A4469Fc54653F757212e8E502cF3849"
   },
   "verified": [
     {
       "name": "AuthAuditTrail",
-      "address": "0x9F0f504147a308a616DE4f89Cf82403a1c09a158",
-      "status": "verify_skipped: The address provided as argument contains a contract, but its bytecode doesn't match any of your loc"
+      "address": "0x15aEe1672727eBeF127aa65fA0A8CFae57FB50d1",
+      "status": "verify_skipped: Axios error (code: ENOTFOUND) during the contract verification request\n Reason: undefined"
     },
     {
       "name": "CommitmentRegistry",
-      "address": "0xCA40C9dFc20973d9797E069f54Cd04d13BFEbA17",
-      "status": "verify_skipped: The address provided as argument contains a contract, but its bytecode doesn't match any of your loc"
+      "address": "0x3383F2c35388715A2bDeDdDf8aB808802bF4e958",
+      "status": "verify_skipped: Axios error (code: ENOTFOUND) during the contract verification request\n Reason: undefined"
     },
     {
       "name": "MerkleRootRegistry",
-      "address": "0xcB2FEc5E4e8e36E0d5B1132E9B0Aa587e8f90dAa",
-      "status": "verify_skipped: The address provided as argument contains a contract, but its bytecode doesn't match any of your loc"
+      "address": "0x570547600A4469Fc54653F757212e8E502cF3849",
+      "status": "verify_skipped: Axios error (code: ENOTFOUND) during the contract verification request\n Reason: undefined"
     }
   ],
-  "deployer": "0xaab70715D40403eb43842CCB813b805EFAc69496",
-  "timestamp": "2026-06-22T17:49:13.474Z"
+  "deployer": "0x1308708f01066c1BEE82781298fEE777B51fa6db",
+  "timestamp": "2026-06-30T09:02:25.467Z"
 }

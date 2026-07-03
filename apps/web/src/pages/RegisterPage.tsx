@@ -15,15 +15,11 @@ import { Button } from "../components/ui/Button";
 import { toast } from "../components/ui/Toast";
 import { BrandPanel } from "../components/auth/BrandPanel";
 import { LocaleToggle } from "../components/ui/LocaleToggle";
-import { authApi, factorApi } from "../api";
+import { authApi, factorApi, setAccessToken } from "../api";
 import { CopyButton } from "../components/ui/CopyButton";
 import { useI18n } from "../hooks/useI18n";
 
-interface RegisterPageProps {
-  onLogin: (accessToken: string, refreshToken: string) => void;
-}
-
-export function RegisterPage({ onLogin }: RegisterPageProps) {
+export function RegisterPage() {
   const navigate = useNavigate();
   const { t, locale } = useI18n();
   const [step, setStep] = useState<"form" | "qr" | "confirm" | "done">("form");
@@ -48,10 +44,8 @@ export function RegisterPage({ onLogin }: RegisterPageProps) {
     try {
       const result = await authApi.register({ email, password, displayName });
 
-      if (result.accessToken && result.refreshToken) {
-        localStorage.setItem("accessToken", result.accessToken);
-        localStorage.setItem("refreshToken", result.refreshToken);
-        onLogin(result.accessToken, result.refreshToken);
+      if (result.accessToken) {
+        setAccessToken(result.accessToken);
       }
 
       if (result.totpEnrollment) {

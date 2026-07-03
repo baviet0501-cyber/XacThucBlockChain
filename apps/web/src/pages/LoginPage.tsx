@@ -20,12 +20,12 @@ import { toast } from "../components/ui/Toast";
 import { BrandPanel } from "../components/auth/BrandPanel";
 import { LocaleToggle } from "../components/ui/LocaleToggle";
 import { useI18n } from "../hooks/useI18n";
-import { authApi } from "../api";
+import { authApi, factorApi } from "../api";
 import type { FactorInfo } from "@blockchain-mfa/shared";
 import { cn } from "../lib/cn";
 
 interface LoginPageProps {
-  onLogin: (accessToken: string, refreshToken: string) => void;
+  onLogin: (accessToken: string, user: import("@blockchain-mfa/shared").PublicUser) => void;
 }
 
 /** 6-box OTP input that auto-advances. */
@@ -169,7 +169,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
         setSelectedFactorType(result.factors[0]?.type || "");
         setLoading(false);
       } else if (result.status === "authenticated") {
-        onLogin(result.accessToken, result.refreshToken);
+        onLogin(result.accessToken, result.user);
         toast(t("login.success"), "success");
         navigate("/");
       }
@@ -190,27 +190,46 @@ export function LoginPage({ onLogin }: LoginPageProps) {
       let token = mfaToken;
 
       if (selectedFactorType === "zk_totp") {
-        const { generateMerkleProofFromTree } = await import("../zkp/zkauth");
-        const treeJson = localStorage.getItem("zkauth:tree");
+        const {
+          generateMerkleProofFromTree,
+          getStoredZkAuthTree,
+          syncZkAuthTreeFromServer,
+        } = await import("../zkp/zkauth");
+        let treeJson = getStoredZkAuthTree();
+        if (!treeJson) {
+          try {
+            treeJson = (await syncZkAuthTreeFromServer(factorApi.zkauthTree)).treeJson;
+          } catch {
+            treeJson = null;
+          }
+        }
         if (treeJson) {
           merkleProof = await generateMerkleProofFromTree(treeJson, mfaToken);
+          if (!merkleProof) {
+            try {
+              treeJson = (await syncZkAuthTreeFromServer(factorApi.zkauthTree)).treeJson;
+              merkleProof = await generateMerkleProofFromTree(treeJson, mfaToken);
+            } catch {
+              merkleProof = null;
+            }
+          }
           if (!merkleProof) {
             toast(t("login.verifyFailed"), "error");
             setMfaLoading(false);
             return;
           }
+        } else {
+          toast(t("login.verifyFailed"), "error");
+          setMfaLoading(false);
+          return;
         }
       } else if (selectedFactorType === "zk_passwordless") {
-        // UID is fixed to the account email; derive the key from the passphrase.
-        const { deriveKey } = await import("../zkp");
+        // Server returns canonical UID for this enrolled factor.
         if (zkpassInput.length < 8) {
           toast(t("login.verifyFailed"), "error");
           setMfaLoading(false);
           return;
         }
-        const privateKey = await deriveKey(email, zkpassInput);
-        const { generateZKPassProof } = await import("../zkp");
-        // The challenge nonce is minted server-side; fetch it before proving.
         const challengeRes = await fetch(`/v1/zkpass/challenge`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -221,8 +240,10 @@ export function LoginPage({ onLogin }: LoginPageProps) {
           setMfaLoading(false);
           return;
         }
-        const { nonce } = await challengeRes.json();
-        proofData = await generateZKPassProof(email, nonce, privateKey);
+        const { nonce, uid } = await challengeRes.json();
+        const { deriveKey, generateZKPassProof } = await import("../zkp");
+        const privateKey = await deriveKey(uid, zkpassInput);
+        proofData = await generateZKPassProof(uid, nonce, privateKey);
         // token is unused for zk_passwordless but the schema requires the field.
         token = "zkpass";
       }
@@ -235,7 +256,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
         merkleProof,
       });
 
-      onLogin(result.accessToken, result.refreshToken);
+      onLogin(result.accessToken, result.user);
       toast(t("login.authSuccess"), "success");
       navigate("/");
     } catch (err: any) {
