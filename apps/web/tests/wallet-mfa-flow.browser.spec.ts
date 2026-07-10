@@ -168,6 +168,130 @@ test("submits and confirms both registry transactions only when required", async
   ]);
 });
 
+test("preserves the first transaction hash when its receipt times out", async ({ page }) => {
+  await page.goto("/login");
+
+  const result = await page.evaluate(async ({ address }) => {
+    const { registerWalletFactors, WalletFactorRegistrationError } = await import("/src/wallet/mfaFlow.ts");
+    const commitmentHash = `0x${"aa".repeat(32)}`;
+    const rootHash = `0x${"bb".repeat(32)}`;
+    let sends = 0;
+    let commitmentMined = false;
+    const progress: Array<Record<string, string>> = [];
+    const provider = {
+      async request(args: { method: string; params?: unknown }) {
+        if (args.method === "eth_chainId") return "0x12c";
+        if (args.method === "eth_sendTransaction") { sends++; return sends === 1 ? commitmentHash : rootHash; }
+        if (args.method === "eth_getTransactionReceipt") {
+          const hash = (args.params as [string])[0];
+          if (hash === commitmentHash && !commitmentMined) return null;
+          return { status: "0x1" };
+        }
+        throw new Error(`unexpected method: ${args.method}`);
+      },
+    };
+    try {
+      await registerWalletFactors(provider, address, {
+        requiresTransactions: true,
+        commitment: "1",
+        uidHash: `0x${"22".repeat(32)}`,
+        merkleRoot: "2",
+        commitmentRegistryAddress: "0x0000000000000000000000000000000000000001",
+        merkleRootRegistryAddress: "0x0000000000000000000000000000000000000002",
+      }, { receiptAttempts: 1, receiptPollMs: 0, onProgress: (hashes) => progress.push({ ...hashes }) });
+      return { kind: "resolved", sends, progress };
+    } catch (error) {
+      if (!(error instanceof WalletFactorRegistrationError)) throw error;
+      commitmentMined = true;
+      const retried = await registerWalletFactors(provider, address, {
+        requiresTransactions: true,
+        commitment: "1",
+        uidHash: `0x${"22".repeat(32)}`,
+        merkleRoot: "2",
+        commitmentRegistryAddress: "0x0000000000000000000000000000000000000001",
+        merkleRootRegistryAddress: "0x0000000000000000000000000000000000000002",
+      }, { txHashes: error.txHashes, receiptAttempts: 1, receiptPollMs: 0 });
+      return {
+        kind: "registration",
+        hashes: error.txHashes,
+        retried,
+        sends,
+        progress,
+      };
+    }
+  }, { address: ADDRESS });
+
+  expect(result).toEqual({
+    kind: "registration",
+    hashes: { commitmentTxHash: `0x${"aa".repeat(32)}` },
+    retried: {
+      commitmentTxHash: `0x${"aa".repeat(32)}`,
+      rootTxHash: `0x${"bb".repeat(32)}`,
+    },
+    sends: 2,
+    progress: [{ commitmentTxHash: `0x${"aa".repeat(32)}` }],
+  });
+});
+
+test("retries only a reverted second transaction and never duplicates the successful first", async ({ page }) => {
+  await page.goto("/login");
+
+  const result = await page.evaluate(async ({ address }) => {
+    const { registerWalletFactors, WalletFactorRegistrationError } = await import("/src/wallet/mfaFlow.ts");
+    const commitmentHash = `0x${"aa".repeat(32)}`;
+    const failedRootHash = `0x${"bb".repeat(32)}`;
+    const retriedRootHash = `0x${"cc".repeat(32)}`;
+    const sent = [commitmentHash, failedRootHash, retriedRootHash];
+    const sendCalls: string[] = [];
+    const provider = {
+      async request(args: { method: string; params?: unknown }) {
+        if (args.method === "eth_chainId") return "0x12c";
+        if (args.method === "eth_sendTransaction") {
+          const hash = sent.shift()!;
+          sendCalls.push(hash);
+          return hash;
+        }
+        if (args.method === "eth_getTransactionReceipt") {
+          const hash = (args.params as [string])[0];
+          return { status: hash === failedRootHash ? "0x0" : "0x1" };
+        }
+        throw new Error(`unexpected method: ${args.method}`);
+      },
+    };
+    const prepared = {
+      requiresTransactions: true,
+      commitment: "1",
+      uidHash: `0x${"22".repeat(32)}`,
+      merkleRoot: "2",
+      commitmentRegistryAddress: "0x0000000000000000000000000000000000000001",
+      merkleRootRegistryAddress: "0x0000000000000000000000000000000000000002",
+    };
+    let firstHashes = {};
+    try {
+      await registerWalletFactors(provider, address, prepared, { onProgress: (hashes) => { firstHashes = { ...hashes }; } });
+    } catch (error) {
+      if (!(error instanceof WalletFactorRegistrationError)) throw error;
+      firstHashes = error.txHashes;
+    }
+    const completed = await registerWalletFactors(provider, address, prepared, { txHashes: firstHashes });
+    return { sendCalls, firstHashes, completed };
+  }, { address: ADDRESS });
+
+  expect(result.sendCalls).toEqual([
+    `0x${"aa".repeat(32)}`,
+    `0x${"bb".repeat(32)}`,
+    `0x${"cc".repeat(32)}`,
+  ]);
+  expect(result.firstHashes).toEqual({
+    commitmentTxHash: `0x${"aa".repeat(32)}`,
+    rootTxHash: `0x${"bb".repeat(32)}`,
+  });
+  expect(result.completed).toEqual({
+    commitmentTxHash: `0x${"aa".repeat(32)}`,
+    rootTxHash: `0x${"cc".repeat(32)}`,
+  });
+});
+
 test("wallet operation generation aborts on provider events and fresh RPC mismatch", async ({ page }) => {
   await page.goto("/login");
 

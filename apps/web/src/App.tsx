@@ -66,7 +66,7 @@ function AppRoutes() {
         />
         <Route
           path="/recover-wallet"
-          element={isAuthenticated ? <Navigate to="/" replace /> : <RecoverWalletPage />}
+          element={<RecoverWalletPage />}
         />
         <Route
           path="/enroll/wallet-mfa"

@@ -177,6 +177,9 @@ export function SecurityPage() {
 
   const activeCount = factors.filter((f) => f.status === "active").length;
   const failedFactors = factors.filter((f) => f.status === "chain_failed");
+  const hasWalletBoundFactors = factors.some(
+    (factor) => factor.type === "zk_passwordless" || factor.type === "zk_totp"
+  );
   const chainBadgeKey: LocaleKey = blockchainStatus?.connected && isKnownTestnetChain(blockchainStatus.chainId)
     ? "demo.badge.testnet"
     : blockchainStatus?.anchorMode === "evm"
@@ -300,6 +303,15 @@ export function SecurityPage() {
           </Button>
         </CardHeader>
 
+        {hasWalletBoundFactors && (
+          <div className="mb-4 flex flex-col gap-3 rounded-xl border border-primary-200 bg-primary-50/60 p-4 dark:border-primary-500/20 dark:bg-primary-500/5 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-text-muted">{t("security.walletMfaAtomicGuidance")}</p>
+            <Button size="sm" variant="secondary" onClick={() => navigate("/recover-wallet")}>
+              {t("security.recoverRebind")}
+            </Button>
+          </div>
+        )}
+
         {loading ? (
           <div className="space-y-4">
             {[1, 2, 3].map((i) => (
@@ -365,7 +377,7 @@ export function SecurityPage() {
                   </div>
                 </div>
 
-                {f.status === "active" && (
+                {f.status === "active" && f.type !== "zk_passwordless" && f.type !== "zk_totp" && (
                   <Button
                     variant="danger"
                     size="sm"

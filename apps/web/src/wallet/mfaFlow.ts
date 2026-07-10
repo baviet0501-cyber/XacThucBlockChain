@@ -143,21 +143,46 @@ function fieldBytes32(value: string): Hash {
 async function waitForReceipt(
   provider: Eip1193Provider,
   hash: Hash,
-  operation?: WalletOperation
-): Promise<void> {
-  for (let attempt = 0; attempt < 60; attempt++) {
+  operation?: WalletOperation,
+  attempts = 60,
+  pollMs = 1_000
+): Promise<"success" | "reverted"> {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     await operation?.checkpoint();
     const receipt = await provider.request({ method: "eth_getTransactionReceipt", params: [hash] });
     await operation?.checkpoint();
     if (receipt && typeof receipt === "object") {
       const status = (receipt as { status?: unknown }).status;
-      if (status === "0x1") return;
-      if (status === "0x0") throw new Error("Wallet MFA registry transaction reverted");
+      if (status === "0x1") return "success";
+      if (status === "0x0") return "reverted";
     }
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    if (attempt + 1 < attempts) await new Promise((resolve) => setTimeout(resolve, pollMs));
     await operation?.checkpoint();
   }
   throw new Error("Wallet MFA registry transaction receipt timed out");
+}
+
+export interface WalletFactorTxHashes {
+  commitmentTxHash?: Hash;
+  rootTxHash?: Hash;
+}
+
+export interface RegisterWalletFactorsOptions {
+  operation?: WalletOperation;
+  txHashes?: WalletFactorTxHashes;
+  onProgress?: (hashes: WalletFactorTxHashes) => void;
+  receiptAttempts?: number;
+  receiptPollMs?: number;
+}
+
+export class WalletFactorRegistrationError extends Error {
+  readonly txHashes: WalletFactorTxHashes;
+
+  constructor(message: string, txHashes: WalletFactorTxHashes, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "WalletFactorRegistrationError";
+    this.txHashes = { ...txHashes };
+  }
 }
 
 export async function registerWalletFactors(
@@ -171,32 +196,69 @@ export async function registerWalletFactors(
     commitmentRegistryAddress?: string;
     merkleRootRegistryAddress?: string;
   },
-  operation?: WalletOperation
-): Promise<{ commitmentTxHash?: Hash; rootTxHash?: Hash }> {
+  operationOrOptions?: WalletOperation | RegisterWalletFactorsOptions
+): Promise<WalletFactorTxHashes> {
   if (!prepared.requiresTransactions) return {};
   if (!prepared.commitmentRegistryAddress || !prepared.merkleRootRegistryAddress) {
     throw new Error("Wallet MFA registry addresses are unavailable");
   }
+  const options: RegisterWalletFactorsOptions = operationOrOptions && "checkpoint" in operationOrOptions
+    ? { operation: operationOrOptions }
+    : operationOrOptions ?? {};
+  const operation = options.operation;
+  const txHashes: WalletFactorTxHashes = { ...options.txHashes };
+  const preserve = (update: WalletFactorTxHashes) => {
+    Object.assign(txHashes, update);
+    options.onProgress?.({ ...txHashes });
+  };
   const transport = custom(provider);
   const walletClient = createWalletClient({ account: account as Address, chain: zkSyncSepoliaTestnet, transport });
-  await operation?.checkpoint();
-  const commitmentTxHash = await walletClient.writeContract({
-    address: prepared.commitmentRegistryAddress as Address,
-    abi: commitmentAbi,
-    functionName: "register",
-    args: [fieldBytes32(prepared.commitment), prepared.uidHash as Hash],
-  });
-  await operation?.checkpoint();
-  await waitForReceipt(provider, commitmentTxHash, operation);
-  await operation?.checkpoint();
-  const rootTxHash = await walletClient.writeContract({
-    address: prepared.merkleRootRegistryAddress as Address,
-    abi: merkleRootAbi,
-    functionName: "setRoot",
-    args: [fieldBytes32(prepared.merkleRoot)],
-  });
-  await operation?.checkpoint();
-  await waitForReceipt(provider, rootTxHash, operation);
-  await operation?.checkpoint();
-  return { commitmentTxHash, rootTxHash };
+  const receipt = (hash: Hash) => waitForReceipt(
+    provider,
+    hash,
+    operation,
+    options.receiptAttempts,
+    options.receiptPollMs
+  );
+  try {
+    await operation?.checkpoint();
+    if (txHashes.commitmentTxHash && await receipt(txHashes.commitmentTxHash) === "reverted") {
+      delete txHashes.commitmentTxHash;
+      options.onProgress?.({ ...txHashes });
+    }
+    if (!txHashes.commitmentTxHash) {
+      const hash = await walletClient.writeContract({
+        address: prepared.commitmentRegistryAddress as Address,
+        abi: commitmentAbi,
+        functionName: "register",
+        args: [fieldBytes32(prepared.commitment), prepared.uidHash as Hash],
+      });
+      preserve({ commitmentTxHash: hash });
+      await operation?.checkpoint();
+      if (await receipt(hash) === "reverted") throw new Error("Wallet MFA commitment transaction reverted");
+    }
+
+    await operation?.checkpoint();
+    if (txHashes.rootTxHash && await receipt(txHashes.rootTxHash) === "reverted") {
+      delete txHashes.rootTxHash;
+      options.onProgress?.({ ...txHashes });
+    }
+    if (!txHashes.rootTxHash) {
+      const hash = await walletClient.writeContract({
+        address: prepared.merkleRootRegistryAddress as Address,
+        abi: merkleRootAbi,
+        functionName: "setRoot",
+        args: [fieldBytes32(prepared.merkleRoot)],
+      });
+      preserve({ rootTxHash: hash });
+      await operation?.checkpoint();
+      if (await receipt(hash) === "reverted") throw new Error("Wallet MFA root transaction reverted");
+    }
+    await operation?.checkpoint();
+    return { ...txHashes };
+  } catch (cause) {
+    if (cause instanceof WalletFactorRegistrationError) throw cause;
+    const message = cause instanceof Error ? cause.message : "Wallet MFA registry transaction failed";
+    throw new WalletFactorRegistrationError(message, txHashes, { cause });
+  }
 }

@@ -82,6 +82,109 @@ test("mounted enrollment wizard sequences QR, proofs/encryption, prepare, and co
     "/v1/factors/wallet-mfa/enroll/prepare",
     "/v1/factors/wallet-mfa/enroll/complete",
   ]);
+  await page.getByRole("button", { name: /continue to app/i }).click();
+  await expect(page.getByTestId("location")).toHaveText("/");
+});
+
+test("wallet enrollment retries a failed second transaction without rebuilding proofs and submits known hashes to complete", async ({ page }) => {
+  const apiCalls: string[] = [];
+  const bodies: any[] = [];
+  let completeAttempts = 0;
+  await installApi(page, apiCalls, bodies);
+  await page.route("**/v1/factors/wallet-mfa/enroll/complete", async (route) => {
+    apiCalls.push("/v1/factors/wallet-mfa/enroll/complete");
+    bodies.push(route.request().postDataJSON());
+    completeAttempts++;
+    if (completeAttempts === 1) {
+      await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "Registry transaction pending" }) });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "active", recoveryCodes: [] }) });
+  });
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).mountEnrollment(false, undefined, undefined, "root-retry"));
+
+  await page.getByRole("button", { name: /connect metamask/i }).click();
+  await page.locator('input[inputmode="numeric"]').fill("123456");
+  await page.getByRole("button", { name: /create proofs/i }).click();
+  await expect(page.getByRole("alert")).toContainText(/pending/i);
+  const pendingContext = await page.evaluate(async () => (await import("/src/wallet/setupContext.ts")).getPendingWalletEnrollment());
+  expect(pendingContext).toEqual({
+    enrollmentId: "binding-1",
+    commitmentTxHash: `0x${"aa".repeat(32)}`,
+    rootTxHash: `0x${"bb".repeat(32)}`,
+  });
+  expect(JSON.stringify(pendingContext)).not.toMatch(/cipher|tree|secret|totp/i);
+  await page.getByRole("button", { name: /retry.*transaction/i }).click();
+  await expect(page.getByRole("heading", { name: /mfa activated/i })).toBeVisible();
+
+  const harness = await page.evaluate(() => window.__walletHarness!);
+  expect(harness.calls).toEqual([
+    "authorize-bind", "artifacts", "proofs-encrypt",
+    "transactions:1", "transactions:2",
+  ]);
+  const completionBodies = bodies.filter((body) => body?.enrollmentId === "binding-1" && (body?.commitmentTxHash || body?.rootTxHash));
+  expect(completionBodies).toEqual([
+    {
+      enrollmentId: "binding-1",
+      commitmentTxHash: `0x${"aa".repeat(32)}`,
+      rootTxHash: `0x${"bb".repeat(32)}`,
+    },
+    {
+      enrollmentId: "binding-1",
+      commitmentTxHash: `0x${"aa".repeat(32)}`,
+      rootTxHash: `0x${"cc".repeat(32)}`,
+    },
+  ]);
+  expect(await page.evaluate(async () => (await import("/src/wallet/setupContext.ts")).getPendingWalletEnrollment())).toBeNull();
+});
+
+test("setup enrollment shows active success with empty idempotent recovery codes then continues to login", async ({ page }) => {
+  const apiCalls: string[] = [];
+  await installApi(page, apiCalls);
+  await page.route("**/v1/factors/wallet-mfa/enroll/complete", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ status: "active", recoveryCodes: [] }),
+  }));
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).mountEnrollment(false, undefined, "setup-scoped"));
+  await page.getByRole("button", { name: /connect metamask/i }).click();
+  await page.locator('input[inputmode="numeric"]').fill("123456");
+  await page.getByRole("button", { name: /create proofs/i }).click();
+  await expect(page.getByRole("heading", { name: /mfa activated/i })).toBeVisible();
+  await expect(page.getByText(/recovery-0/)).toHaveCount(0);
+  await page.getByRole("button", { name: /continue to sign in/i }).click();
+  await expect(page.getByTestId("location")).toHaveText("/login");
+});
+
+test("security page replaces wallet-bound single-factor revoke with atomic recovery guidance", async ({ page }) => {
+  const apiCalls: string[] = [];
+  await page.route("**/v1/factors", (route) => {
+    apiCalls.push(new URL(route.request().url()).pathname);
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        factors: [
+          { id: "zkp", type: "zk_passwordless", status: "active", label: "wallet", confirmedAt: null, createdAt: "2026-07-10T00:00:00.000Z" },
+          { id: "zka", type: "zk_totp", status: "active", label: "zkAuth-300", confirmedAt: null, createdAt: "2026-07-10T00:00:00.000Z" },
+          { id: "totp", type: "totp", status: "active", label: "legacy", confirmedAt: null, createdAt: "2026-07-10T00:00:00.000Z" },
+        ],
+        mfaRequired: true,
+      }),
+    });
+  });
+  await page.route("**/v1/blockchain/status", (route) => route.fulfill({ status: 500, body: "{}" }));
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).mountSecurity());
+
+  await expect(page.getByRole("button", { name: /recover.*rebind/i })).toBeVisible();
+  await expect(page.getByRole("button", { name: /revoke/i })).toHaveCount(1);
+  await page.getByRole("button", { name: /recover.*rebind/i }).click();
+  await expect(page.getByTestId("location")).toHaveText("/recover-wallet");
+  expect(apiCalls).not.toContain("/v1/factors/zkp/revoke");
+  expect(apiCalls).not.toContain("/v1/factors/zka/revoke");
 });
 
 test("account change during enrollment prevents prepare and completion", async ({ page }) => {

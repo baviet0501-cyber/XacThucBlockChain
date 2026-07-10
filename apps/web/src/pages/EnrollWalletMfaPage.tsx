@@ -9,11 +9,22 @@ import { Input } from "../components/ui/Input";
 import { toast } from "../components/ui/Toast";
 import { useI18n } from "../hooks/useI18n";
 import { encryptCredentialBundle, getEncryptionPublicKey, type CredentialBundleV1 } from "../wallet/credentialBundle";
-import { authorizeWallet, injectedMetaMask, registerWalletFactors, type WalletOperation } from "../wallet/mfaFlow";
+import {
+  authorizeWallet,
+  injectedMetaMask,
+  registerWalletFactors,
+  WalletFactorRegistrationError,
+  type WalletFactorTxHashes,
+  type WalletOperation,
+} from "../wallet/mfaFlow";
 import type { Eip1193Provider } from "../wallet/metamask";
 import { generateZkSecret } from "../wallet/zkSecret";
-import type { ZkProofData } from "@blockchain-mfa/shared";
-import { clearWalletSetupContext } from "../wallet/setupContext";
+import type { WalletMfaPrepareResponse, ZkProofData } from "@blockchain-mfa/shared";
+import {
+  clearPendingWalletEnrollment,
+  clearWalletSetupContext,
+  setPendingWalletEnrollment,
+} from "../wallet/setupContext";
 
 export interface PendingEnrollment {
   provider: Eip1193Provider;
@@ -49,6 +60,14 @@ export interface EnrollWalletMfaServices {
     zkauthProof: ZkProofData;
   }>;
   register: typeof registerWalletFactors;
+}
+
+interface PendingChainEnrollment {
+  provider: Eip1193Provider;
+  operation: WalletOperation;
+  account: string;
+  prepared: WalletMfaPrepareResponse;
+  txHashes: WalletFactorTxHashes;
 }
 
 const defaultServices: EnrollWalletMfaServices = {
@@ -110,6 +129,8 @@ export function EnrollWalletMfaPage({
   const [totp, setTotp] = useState("");
   const [loading, setLoading] = useState(false);
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const [completed, setCompleted] = useState(false);
+  const [chainPending, setChainPending] = useState<PendingChainEnrollment | null>(null);
   const [error, setError] = useState("");
   const operationRef = useRef<WalletOperation | null>(null);
   const mountedRef = useRef(false);
@@ -123,14 +144,10 @@ export function EnrollWalletMfaPage({
     };
   }, []);
 
-  useEffect(() => {
-    if (!pending) return;
-    return () => pending.operation.dispose();
-  }, [pending]);
-
   const begin = async () => {
     setLoading(true);
     setError("");
+    clearPendingWalletEnrollment();
     let operation: WalletOperation | undefined;
     let retained = false;
     try {
@@ -178,11 +195,63 @@ export function EnrollWalletMfaPage({
     }
   };
 
+  const finishChainEnrollment = async (state: PendingChainEnrollment) => {
+    setLoading(true);
+    setError("");
+    let txHashes = { ...state.txHashes };
+    try {
+      const transactions = await services.register(
+        state.provider,
+        state.account,
+        state.prepared,
+        {
+          operation: state.operation,
+          txHashes,
+          onProgress: (next) => {
+            txHashes = { ...next };
+            setPendingWalletEnrollment({ enrollmentId: state.prepared.enrollmentId, ...txHashes });
+            setChainPending((current) => current ? { ...current, txHashes } : current);
+          },
+        }
+      );
+      txHashes = transactions;
+      setChainPending((current) => current ? { ...current, txHashes } : current);
+    } catch (cause) {
+      if (cause instanceof WalletFactorRegistrationError) txHashes = cause.txHashes;
+      setPendingWalletEnrollment({ enrollmentId: state.prepared.enrollmentId, ...txHashes });
+      setChainPending((current) => current ? { ...current, txHashes } : current);
+    }
+
+    try {
+      const result = await state.operation.run(() => walletMfaApi.complete({
+        enrollmentId: state.prepared.enrollmentId,
+        ...txHashes,
+        recoveryToken: setupToken,
+      }));
+      await state.operation.checkpoint();
+      setRecoveryCodes(result.recoveryCodes);
+      setCompleted(true);
+      clearPendingWalletEnrollment();
+      setChainPending(null);
+      setPending(null);
+      setTotp("");
+      if (setupToken) clearWalletSetupContext();
+      toast(t("walletMfa.complete"), "success");
+      state.operation.dispose();
+      if (operationRef.current === state.operation) operationRef.current = null;
+    } catch (cause) {
+      const message = (cause as { error?: string })?.error || (cause instanceof Error ? cause.message : t("walletMfa.failed"));
+      setError(message);
+      setChainPending({ ...state, txHashes });
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const finish = async () => {
     if (!pending || !/^\d{6}$/.test(totp)) return;
     setLoading(true);
     setError("");
-    let succeeded = false;
     const operation = pending.operation;
     try {
       const preparation = await operation.run(() => services.buildPreparation(pending, totp, operation));
@@ -200,33 +269,28 @@ export function EnrollWalletMfaPage({
         zkauthCircuitVersion: "v1.0.0",
         recoveryToken: setupToken,
       }));
-      const transactions = await services.register(
-        pending.provider,
-        pending.account,
+      const chainState: PendingChainEnrollment = {
+        provider: pending.provider,
+        operation,
+        account: pending.account,
         prepared,
-        operation
-      );
-      await operation.checkpoint();
-      const completed = await operation.run(() => walletMfaApi.complete({
-        enrollmentId: prepared.enrollmentId,
-        ...transactions,
-        recoveryToken: setupToken,
-      }));
-      await operation.checkpoint();
-      setRecoveryCodes(completed.recoveryCodes);
+        txHashes: {},
+      };
+      setPendingWalletEnrollment({ enrollmentId: prepared.enrollmentId });
       setPending(null);
       setTotp("");
-      if (setupToken) clearWalletSetupContext();
-      toast(t("walletMfa.complete"), "success");
-      succeeded = true;
+      setChainPending(chainState);
+      setLoading(false);
+      await finishChainEnrollment(chainState);
     } catch (cause) {
       setError((cause as { error?: string })?.error || (cause instanceof Error ? cause.message : t("walletMfa.failed")));
-    } finally {
-      operation.dispose();
-      if (operationRef.current === operation) operationRef.current = null;
-      if (!succeeded) setPending(null);
       setLoading(false);
     }
+  };
+
+  const continueAfterSuccess = () => {
+    setRecoveryCodes([]);
+    navigate(setupToken ? "/login" : "/", { replace: true });
   };
 
   return (
@@ -237,16 +301,24 @@ export function EnrollWalletMfaPage({
       </div>
       <Card padding="lg">
         {error && <p role="alert" className="mb-4 text-sm text-danger-600">{error}</p>}
-        {recoveryCodes.length > 0 ? (
+        {completed ? (
           <div className="space-y-4 text-center">
             <ShieldCheck className="mx-auto h-10 w-10 text-accent-green-500" />
             <h2 className="text-subtitle text-text">{t("walletMfa.complete")}</h2>
-            <CodeBlock value={recoveryCodes.join("\n")} label={t("walletMfa.recoveryCodes")} />
-            {setupToken && (
-              <Button className="w-full" size="lg" onClick={() => navigate("/login", { replace: true })}>
-                Continue to sign in
-              </Button>
+            {recoveryCodes.length > 0 && (
+              <CodeBlock value={recoveryCodes.join("\n")} label={t("walletMfa.recoveryCodes")} />
             )}
+            <Button className="w-full" size="lg" onClick={continueAfterSuccess}>
+              {t(setupToken ? "walletMfa.continueLogin" : "walletMfa.continueApp")}
+            </Button>
+          </div>
+        ) : chainPending ? (
+          <div className="space-y-4 text-center">
+            <WalletCards className="mx-auto h-10 w-10 text-primary-500" />
+            <p className="text-sm text-text-muted">{t("walletMfa.pendingTransactions")}</p>
+            <Button className="w-full" size="lg" loading={loading} onClick={() => finishChainEnrollment(chainPending)}>
+              {t("walletMfa.retryTransactions")}
+            </Button>
           </div>
         ) : !pending ? (
           <div className="space-y-5 text-center">

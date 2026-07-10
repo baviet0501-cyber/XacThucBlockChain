@@ -7,8 +7,9 @@ import { LoginPage, type WalletLoginServices } from "../src/pages/LoginPage";
 import { RegisterPage } from "../src/pages/RegisterPage";
 import { RecoverWalletPage, type RecoverWalletServices } from "../src/pages/RecoverWalletPage";
 import { WalletEnrollmentRoute } from "../src/App";
+import { SecurityPage } from "../src/pages/SecurityPage";
 import { clearWalletSetupContext, setWalletSetupContext } from "../src/wallet/setupContext";
-import { createWalletOperation } from "../src/wallet/mfaFlow";
+import { createWalletOperation, WalletFactorRegistrationError } from "../src/wallet/mfaFlow";
 import type { Eip1193Provider } from "../src/wallet/metamask";
 
 const ADDRESS = "0x1234567890abcdef1234567890abcdef12345678";
@@ -61,11 +62,11 @@ function LocationProbe() {
 
 let root: Root | null = null;
 
-function render(element: React.ReactElement) {
+function render(element: React.ReactElement, initialPath = "/") {
   root?.unmount();
   document.body.innerHTML = '<div id="wallet-harness"></div>';
   root = createRoot(document.getElementById("wallet-harness")!);
-  root.render(<MemoryRouter>{<I18nProvider>{element}</I18nProvider>}</MemoryRouter>);
+  root.render(<MemoryRouter initialEntries={[initialPath]}>{<I18nProvider>{element}</I18nProvider>}</MemoryRouter>);
 }
 
 function state() {
@@ -85,7 +86,8 @@ function state() {
 export function mountEnrollment(
   abortDuringPreparation = false,
   pauseAt?: "authorize" | "proving",
-  setupToken?: string
+  setupToken?: string,
+  registrationScenario?: "root-retry"
 ) {
   const harness = state();
   const services: EnrollWalletMfaServices = {
@@ -108,21 +110,32 @@ export function mountEnrollment(
       if (abortDuringPreparation) harness.provider.abortAccount();
       return { commitment: "1", ciphertext: "cipher", zkauthTimestep: 4, zkpassProof: proof, zkauthProof: proof };
     },
-    register: async () => {
-      harness.calls.push("transactions");
+    register: async (_provider, _account, _prepared, operationOrOptions) => {
+      const attempt = harness.calls.filter((call) => call.startsWith("transactions")).length + 1;
+      harness.calls.push(registrationScenario ? `transactions:${attempt}` : "transactions");
+      if (registrationScenario === "root-retry") {
+        if (attempt === 1) {
+          throw new WalletFactorRegistrationError("Root registry transaction reverted", {
+            commitmentTxHash: `0x${"aa".repeat(32)}`,
+            rootTxHash: `0x${"bb".repeat(32)}`,
+          });
+        }
+        return {
+          commitmentTxHash: `0x${"aa".repeat(32)}`,
+          rootTxHash: `0x${"cc".repeat(32)}`,
+        };
+      }
       return {};
     },
   };
-  if (setupToken) {
-    render(
-      <Routes>
-        <Route path="/" element={<EnrollWalletMfaPage services={services} setupToken={setupToken} />} />
-        <Route path="/login" element={<LocationProbe />} />
-      </Routes>
-    );
-  } else {
-    render(<EnrollWalletMfaPage services={services} />);
-  }
+  render(
+    <Routes>
+      <Route path="/" element={<LocationProbe />} />
+      <Route path="/enroll" element={<EnrollWalletMfaPage services={services} setupToken={setupToken} />} />
+      <Route path="/login" element={<LocationProbe />} />
+    </Routes>,
+    "/enroll"
+  );
 }
 
 export function mountLogin(
@@ -241,4 +254,14 @@ export function mountEnrollmentGuard(hasSetupContext: boolean, authenticated = f
   clearWalletSetupContext();
   if (hasSetupContext) setWalletSetupContext("setup-guard");
   render(<WalletEnrollmentRoute isAuthenticated={authenticated} />);
+}
+
+export function mountSecurity() {
+  state();
+  render(
+    <Routes>
+      <Route path="/" element={<SecurityPage />} />
+      <Route path="/recover-wallet" element={<LocationProbe />} />
+    </Routes>
+  );
 }

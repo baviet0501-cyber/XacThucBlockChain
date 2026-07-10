@@ -7,6 +7,14 @@ export interface WalletSetupContext {
 
 let current: WalletSetupContext | null = null;
 
+export interface PendingWalletEnrollment {
+  enrollmentId: string;
+  commitmentTxHash?: string;
+  rootTxHash?: string;
+}
+
+let pendingEnrollment: PendingWalletEnrollment | null = null;
+
 export function setWalletSetupContext(setupToken: string): WalletSetupContext {
   current = { setupToken, expiresAt: Date.now() + SETUP_CONTEXT_TTL_MS };
   return current;
@@ -22,4 +30,16 @@ export function getWalletSetupContext(): WalletSetupContext | null {
 
 export function clearWalletSetupContext(): void {
   current = null;
+}
+
+export function setPendingWalletEnrollment(value: PendingWalletEnrollment): void {
+  pendingEnrollment = { ...value };
+}
+
+export function getPendingWalletEnrollment(): PendingWalletEnrollment | null {
+  return pendingEnrollment ? { ...pendingEnrollment } : null;
+}
+
+export function clearPendingWalletEnrollment(): void {
+  pendingEnrollment = null;
 }
