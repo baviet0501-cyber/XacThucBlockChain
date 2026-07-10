@@ -26,13 +26,14 @@ const createSchema = z.object({
 const verifySchema = z.object({
   challengeId: z.string().uuid(),
   address: z.string(),
-  signature: z.string().regex(/^0x[0-9a-fA-F]+$/),
+  signature: z.string().regex(/^0x[0-9a-fA-F]{130}$/),
 }).strict();
 
 interface StoredWalletChallenge {
   challengeId: string;
   userId: string;
   address: string;
+  siweAddress: string;
   purpose: WalletChallengePurpose;
   mfaChallengeId?: string;
   ipHash: string;
@@ -51,6 +52,14 @@ function normalizeAddress(address: string): string {
   }
 }
 
+function checksumAddress(address: string): string {
+  try {
+    return getAddress(address);
+  } catch {
+    throw new AppError("AUTH_004", 422, "Invalid wallet address");
+  }
+}
+
 function requestContext(req: Request): { ipHash: string; userAgentHash: string } {
   return {
     ipHash: sha256Hex(req.ip ?? ""),
@@ -62,10 +71,10 @@ function walletDomain(): string {
   return new URL(config.webOrigin).host;
 }
 
-function buildSiweMessage(input: Pick<StoredWalletChallenge, "address" | "purpose" | "nonce" | "issuedAt" | "expiresAt">): string {
+function buildSiweMessage(input: Pick<StoredWalletChallenge, "siweAddress" | "purpose" | "nonce" | "issuedAt" | "expiresAt">): string {
   return [
     `${walletDomain()} wants you to sign in with your Ethereum account:`,
-    input.address,
+    input.siweAddress,
     "",
     `Authorize wallet ${input.purpose} for Blockchain MFA.`,
     "",
@@ -146,7 +155,8 @@ export function registerWalletChallengeRoutes(router: Router): Router {
     if (config.chainId !== 300) {
       throw new AppError("AUTH_004", 503, "Wallet authentication requires chain 300");
     }
-    const address = normalizeAddress(input.address);
+    const siweAddress = checksumAddress(input.address);
+    const address = siweAddress.toLowerCase();
     const userId = await resolveChallengeUser(
       req,
       address,
@@ -159,6 +169,7 @@ export function registerWalletChallengeRoutes(router: Router): Router {
       challengeId: randomId(),
       userId,
       address,
+      siweAddress,
       purpose: input.purpose,
       mfaChallengeId: input.mfaChallengeId,
       ...requestContext(req),
@@ -204,11 +215,16 @@ export function registerWalletChallengeRoutes(router: Router): Router {
     if (challenge.message !== buildSiweMessage(challenge)) {
       throw new AppError("AUTH_004", 403, "Wallet challenge message context mismatch");
     }
-    const valid = await verifyMessage({
-      address: address as `0x${string}`,
-      message: challenge.message,
-      signature: input.signature as `0x${string}`,
-    });
+    let valid = false;
+    try {
+      valid = await verifyMessage({
+        address: address as `0x${string}`,
+        message: challenge.message,
+        signature: input.signature as `0x${string}`,
+      });
+    } catch {
+      valid = false;
+    }
     if (!valid) throw new AppError("AUTH_001", 401, "Invalid wallet signature");
 
     const walletProofToken = mintWalletProof({
@@ -216,6 +232,7 @@ export function registerWalletChallengeRoutes(router: Router): Router {
       userId: challenge.userId,
       address,
       challengeId: challenge.challengeId,
+      mfaChallengeId: challenge.mfaChallengeId,
     });
     res.json({ walletProofToken, purpose: challenge.purpose, address });
   }));

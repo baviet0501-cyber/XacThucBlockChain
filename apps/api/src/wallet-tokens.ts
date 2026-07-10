@@ -16,6 +16,7 @@ export interface WalletProofPayload {
   userId: string;
   address: string;
   challengeId: string;
+  mfaChallengeId?: string;
   jti: string;
 }
 

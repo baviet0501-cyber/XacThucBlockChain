@@ -96,6 +96,32 @@ describe("wallet challenges", () => {
     });
     expect(response.body.message).toContain("Chain ID: 300");
     expect(response.body.message).toContain("mfa.example.com wants you to sign in");
+    expect(response.body.message).toContain(account.address);
+  });
+
+  it("binds a password-started MFA challenge into the wallet proof", async () => {
+    const mfaChallengeId = "550e8400-e29b-41d4-a716-446655440000";
+    (prisma.mfaChallenge.findUnique as any).mockResolvedValue({
+      id: mfaChallengeId,
+      userId: "user-1",
+      status: "pending",
+      expiresAt: new Date(Date.now() + 60_000),
+      ipHash: sha256Hex("::ffff:127.0.0.1"),
+      userAgentHash: sha256Hex(userAgent),
+    });
+    const challenge = await request(app)
+      .post("/v1/wallet/challenges")
+      .set("User-Agent", userAgent)
+      .send({ address: account.address, purpose: "login", mfaChallengeId });
+    const signature = await account.signMessage({ message: challenge.body.message });
+    const verified = await request(app)
+      .post("/v1/wallet/challenges/verify")
+      .set("User-Agent", userAgent)
+      .send({ challengeId: challenge.body.challengeId, address: account.address, signature });
+
+    expect(verified.status).toBe(200);
+    expect(verifyWalletProof(verified.body.walletProofToken, "login").mfaChallengeId)
+      .toBe(mfaChallengeId);
   });
 
   it("requires a pending MFA challenge to belong to the login binding owner", async () => {
@@ -181,6 +207,26 @@ describe("wallet challenges", () => {
       .send({ challengeId: challenge.body.challengeId, address: account.address, signature });
     expect(first.status).toBe(401);
     expect(replay.status).toBe(410);
+  });
+
+  it("rejects malformed Ethereum signatures without returning 500", async () => {
+    const shortChallenge = await createChallenge(app, "bind");
+    const short = await request(app)
+      .post("/v1/wallet/challenges/verify")
+      .set("User-Agent", userAgent)
+      .send({ challengeId: shortChallenge.body.challengeId, address: account.address, signature: "0x12" });
+    expect(short.status).toBe(422);
+
+    const invalidChallenge = await createChallenge(app, "bind");
+    const invalid = await request(app)
+      .post("/v1/wallet/challenges/verify")
+      .set("User-Agent", userAgent)
+      .send({
+        challengeId: invalidChallenge.body.challengeId,
+        address: account.address,
+        signature: `0x${"00".repeat(65)}`,
+      });
+    expect(invalid.status).toBe(401);
   });
 
   it("rejects wrong address and request context", async () => {
