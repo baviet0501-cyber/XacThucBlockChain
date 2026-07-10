@@ -2,6 +2,50 @@ import { expect, test } from "@playwright/test";
 
 const ADDRESS = "0x1234567890abcdef1234567890abcdef12345678";
 
+test("authenticated users can enter recovery without receiving application access from recovery", async ({ page }) => {
+  await page.route("**/v1/auth/refresh", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ accessToken: "access-token" }),
+  }));
+  await page.route("**/v1/auth/me", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({
+      user: {
+        id: "user-1",
+        email: "user@example.test",
+        displayName: "User",
+        roles: ["member"],
+        mfaEnabled: true,
+        createdAt: "2026-07-10T00:00:00.000Z",
+        lastLoginAt: null,
+      },
+    }),
+  }));
+  await page.route("**/v1/auth/recovery/start", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ recoveryToken: "recovery-token", scope: "wallet:rebind" }),
+  }));
+
+  await page.goto("/recover-wallet");
+  await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).mountApplication());
+
+  await expect(page.getByRole("heading", { name: "Recover wallet access" })).toBeVisible();
+  await expect(page.getByText(/Recovery never creates an application session/i)).toBeVisible();
+  await expect(page).toHaveURL(/\/recover-wallet$/);
+
+  await page.getByLabel("Email").fill("user@example.test");
+  await page.getByLabel("Password").fill("SecurePass123");
+  await page.getByLabel("Recovery code").fill("RECOVERY-CODE");
+  await page.getByRole("button", { name: "Verify recovery" }).click();
+  await expect(page.getByRole("button", { name: "Connect new wallet" })).toBeVisible();
+  await page.getByRole("button", { name: "Back to sign in" }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+});
+
 async function installApi(page: import("@playwright/test").Page, calls: string[], bodies: unknown[] = []) {
   await page.route("**/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;

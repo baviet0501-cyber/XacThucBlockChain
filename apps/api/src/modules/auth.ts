@@ -26,6 +26,7 @@ import { wrap } from "../middleware/async.js";
 import { chainClient } from "./chain/client.js";
 import { createAuthEvent } from "./audit-anchor.js";
 import { normalizeZkAuthPublicSignals } from "../zkp/zkauth-proof.js";
+import { clearRefreshCookie, setRefreshCookie } from "../refresh-cookie.js";
 import {
   AppError,
   ErrorCodes,
@@ -35,7 +36,6 @@ import {
   type RegisterResponse,
   type AuthTokens,
   CHALLENGE_TTL_MINUTES,
-  SESSION_TTL_DAYS,
   MAX_MFA_ATTEMPTS,
   FactorType,
   FactorStatus,
@@ -95,36 +95,7 @@ const logoutSchema = z.object({
   allDevices: z.boolean().optional(),
 });
 
-const refreshCookieName = "refreshToken";
 const ZKPASS_REAL_CIRCUIT_VERSION = "v1.0.0";
-
-function refreshCookieValue(token: string) {
-  const maxAge = SESSION_TTL_DAYS * 24 * 60 * 60;
-  return [
-    `${refreshCookieName}=${encodeURIComponent(token)}`,
-    "HttpOnly",
-    "Path=/",
-    "SameSite=Lax",
-    `Max-Age=${maxAge}`,
-    config.isDev ? "" : "Secure",
-  ]
-    .filter(Boolean)
-    .join("; ");
-}
-
-function clearRefreshCookieValue() {
-  return [
-    `${refreshCookieName}=`,
-    "HttpOnly",
-    "Path=/",
-    "SameSite=Lax",
-    "Max-Age=0",
-    "Expires=Thu, 01 Jan 1970 00:00:00 GMT",
-    config.isDev ? "" : "Secure",
-  ]
-    .filter(Boolean)
-    .join("; ");
-}
 
 function readRefreshToken(req: { body?: unknown; headers: { cookie?: string | string[] | undefined } }) {
   const bodyToken = (req.body as { refreshToken?: string } | undefined)?.refreshToken;
@@ -136,17 +107,9 @@ function readRefreshToken(req: { body?: unknown; headers: { cookie?: string | st
   if (!cookieHeader) return undefined;
 
   const match = cookieHeader.match(
-    new RegExp(`(?:^|; )${refreshCookieName}=([^;]+)`)
+    new RegExp("(?:^|; )refreshToken=([^;]+)")
   );
   return match ? decodeURIComponent(match[1]) : undefined;
-}
-
-function setRefreshCookie(res: { setHeader: (name: string, value: string) => void }, token: string) {
-  res.setHeader("Set-Cookie", refreshCookieValue(token));
-}
-
-function clearRefreshCookie(res: { setHeader: (name: string, value: string) => void }) {
-  res.setHeader("Set-Cookie", clearRefreshCookieValue());
 }
 
 async function createWalletEnrollmentToken(userId: string): Promise<string> {
@@ -819,6 +782,17 @@ export function registerAuthRoutes(router: Router): Router {
             } catch {
               // Token invalid, ignore
             }
+          } else if (req.user) {
+            // Cookie-less API clients can still revoke the session authenticated
+            // by their access token, invalidating its corresponding refresh token.
+            await prisma.session.updateMany({
+              where: {
+                id: req.user.sessionId,
+                userId: req.user.userId,
+                revokedAt: null,
+              },
+              data: { revokedAt: new Date() },
+            });
           }
         }
 

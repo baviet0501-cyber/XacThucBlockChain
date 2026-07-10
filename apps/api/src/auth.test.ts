@@ -237,11 +237,15 @@ describe("Auth API", () => {
       const logoutRes = await request(app)
         .post("/v1/auth/logout")
         .set("Authorization", `Bearer ${refreshRes.body.accessToken}`)
-        .set("Cookie", [rotatedCookie!.split(";")[0]])
         .send({});
 
       expect(logoutRes.status).toBe(200);
       expect(logoutRes.headers["set-cookie"]?.[0]).toContain("Max-Age=0");
+      expect((prisma.session.updateMany as any).mock.calls[1][0].where).toMatchObject({
+        id: expect.any(String),
+        userId: user.id,
+        revokedAt: null,
+      });
 
       const refreshAfterLogoutRes = await request(app)
         .post("/v1/auth/refresh")
@@ -297,6 +301,46 @@ describe("Auth API", () => {
           }),
         })
       );
+    });
+
+    it("sends the scoped cookie to logout, revokes its session, and clears it", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      const { signRefreshToken } = await import("./security.js");
+      const browser = request.agent(app);
+      const refreshToken = signRefreshToken({
+        userId: "user-1",
+        email: "test@test.com",
+        roles: ["member"],
+        sessionId: "source-session",
+      });
+      (prisma.session.findFirst as any)
+        .mockResolvedValueOnce({ id: "source-session", factorsUsed: 2, factorsRequired: 2 })
+        .mockImplementationOnce((args: any) => Promise.resolve({
+          id: args.where.id,
+          userId: args.where.userId,
+          revokedAt: null,
+          expiresAt: new Date(Date.now() + 60_000),
+        }));
+      (prisma.session.updateMany as any).mockResolvedValue({ count: 1 });
+      (prisma.session.create as any).mockResolvedValue({});
+
+      const rotated = await browser.post("/v1/auth/refresh").send({ refreshToken });
+      expect(rotated.status).toBe(200);
+      expect(rotated.headers["set-cookie"]?.[0]).toContain("Path=/v1/auth");
+
+      const logout = await browser.post("/v1/auth/logout")
+        .set("Authorization", `Bearer ${rotated.body.accessToken}`)
+        .send({});
+      expect(logout.status).toBe(200);
+      expect(logout.headers["set-cookie"]?.[0]).toContain("Path=/v1/auth");
+      expect(logout.headers["set-cookie"]?.[0]).toContain("Max-Age=0");
+      expect((prisma.session.updateMany as any).mock.calls[1][0].where).toMatchObject({
+        userId: "user-1",
+        tokenHash: expect.any(String),
+        revokedAt: null,
+      });
+
+      expect((await browser.post("/v1/auth/refresh").send({})).status).toBe(401);
     });
   });
 

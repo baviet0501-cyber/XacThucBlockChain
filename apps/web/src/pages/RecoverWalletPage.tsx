@@ -44,7 +44,13 @@ const defaultServices: RecoverWalletServices = {
   recoveryRebind: walletMfaApi.recoveryRebind,
 };
 
-export function RecoverWalletPage({ services = defaultServices }: { services?: RecoverWalletServices } = {}) {
+export function RecoverWalletPage({
+  services = defaultServices,
+  onRecoveryAuthorized,
+}: {
+  services?: RecoverWalletServices;
+  onRecoveryAuthorized?: () => void;
+} = {}) {
   const navigate = useNavigate();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -75,6 +81,7 @@ export function RecoverWalletPage({ services = defaultServices }: { services?: R
     try {
       const result = await services.recoveryStart(payload);
       if (result.scope !== "wallet:rebind") throw new Error("Invalid recovery scope");
+      onRecoveryAuthorized?.();
       setRecoveryToken(result.recoveryToken);
     } catch (cause) {
       setError((cause as { error?: string })?.error || (cause instanceof Error ? cause.message : "Recovery failed"));

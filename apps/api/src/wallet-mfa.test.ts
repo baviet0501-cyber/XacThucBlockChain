@@ -14,6 +14,7 @@ vi.mock("./config.js", () => ({
     merkleRootRegistryAddress: "0x0000000000000000000000000000000000000022",
     isStrictBlockchainMode: false,
     isRealZkPassProofMode: true,
+    isDev: true,
   },
 }));
 
@@ -62,6 +63,7 @@ vi.mock("./modules/chain/client.js", () => ({
 
 import request from "supertest";
 import { errorMiddleware } from "./middleware/error.js";
+import { config } from "./config.js";
 import { reconcileWalletMfaEnrollments, registerWalletMfaRoutes } from "./modules/wallet-mfa.js";
 import { sha256Hex, signAccessToken } from "./security.js";
 import { createRecoveryCodeHash, hashPassword } from "./security.js";
@@ -138,6 +140,7 @@ async function activeWalletProof(purpose: "bind" | "login" | "rebind", walletAdd
 describe("wallet MFA enrollment and ordered login", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    (config as { isDev: boolean }).isDev = true;
     prismaMock.session.findFirst.mockResolvedValue({
       id: "session-1", userId: "user-1", factorsUsed: 2, factorsRequired: 2,
       expiresAt: new Date(Date.now() + 60_000),
@@ -641,7 +644,11 @@ describe("wallet MFA enrollment and ordered login", () => {
     expect(prismaMock.recoveryCode.createMany).toHaveBeenCalledTimes(1);
   });
 
-  it("requires ZKPass then zkAuth and consumes both proof challenges", async () => {
+  it.each([
+    ["development", true, false],
+    ["production", false, true],
+  ])("requires ordered proofs and issues the common refresh cookie in %s", async (_environment, isDev, expectSecure) => {
+    (config as { isDev: boolean }).isDev = isDev;
     const app = makeApp();
     const walletProofToken = await activeWalletProof("login");
     prismaMock.walletBinding.findUnique.mockResolvedValue({
@@ -681,6 +688,12 @@ describe("wallet MFA enrollment and ordered login", () => {
     expect(done.status).toBe(200);
     expect(verifyZkAuth).toHaveBeenLastCalledWith(proof, "222", zkp.body.timestep + 1, zkp.body.nonce);
     expect(done.body.accessToken).toEqual(expect.any(String));
+    const cookie = done.headers["set-cookie"]?.[0] ?? "";
+    expect(cookie).toContain("HttpOnly");
+    expect(cookie).toContain("SameSite=Strict");
+    expect(cookie).toContain("Path=/v1/auth");
+    expect(cookie).toContain("Max-Age=2592000");
+    expect(cookie.includes("; Secure")).toBe(expectSecure);
     expect((await request(app).post("/v1/auth/wallet/verify-zkauth").send({ flowId: restarted.body.flowId, proof })).status).toBe(410);
   });
 

@@ -80,7 +80,7 @@ class MemoryStore implements Store {
   private isExpired(key: string): boolean {
     const entry = this.data.get(key);
     if (!entry || entry.expiresAt === null) return false;
-    return Date.now() > entry.expiresAt;
+    return Date.now() >= entry.expiresAt;
   }
 
   async get(key: string): Promise<string | null> {
@@ -130,8 +130,13 @@ class MemoryStore implements Store {
     return next;
   }
 
-  async expire(_key: string, _ttlMs: number): Promise<void> {
-    // memory store handles expiry on read
+  async expire(key: string, ttlMs: number): Promise<void> {
+    if (this.isExpired(key)) {
+      this.data.delete(key);
+      return;
+    }
+    const entry = this.data.get(key);
+    if (entry) entry.expiresAt = Date.now() + ttlMs;
   }
 
   async sadd(key: string, member: string): Promise<void> {

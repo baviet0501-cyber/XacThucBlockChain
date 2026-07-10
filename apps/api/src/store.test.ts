@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { getStore } from "./store.js";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("Store.take", () => {
   it("returns a value once and deletes it atomically", async () => {
@@ -37,5 +41,30 @@ describe("Store.compareAndSet", () => {
 
     expect(results.filter(Boolean)).toHaveLength(1);
     expect(["wallet-a", "wallet-b"]).toContain(await store.get(key));
+  });
+});
+
+describe("Store.expire", () => {
+  it("starts a TTL window for an existing counter and permits a fresh window after expiry", async () => {
+    vi.useFakeTimers();
+    const store = getStore();
+    const key = `rate:${crypto.randomUUID()}`;
+
+    expect(await store.incr(key)).toBe(1);
+    await store.expire(key, 1_000);
+    expect(await store.incr(key)).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(await store.incr(key)).toBe(1);
+  });
+
+  it("does nothing for a missing key, matching Redis PEXPIRE", async () => {
+    vi.useFakeTimers();
+    const store = getStore();
+    const key = `missing:${crypto.randomUUID()}`;
+    await store.expire(key, 1_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await store.get(key)).toBeNull();
   });
 });

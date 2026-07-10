@@ -4,6 +4,7 @@ import { AppError, FactorStatus, FactorType } from "@blockchain-mfa/shared";
 import { config } from "../config.js";
 import { prisma } from "../db/prisma.js";
 import { wrap } from "../middleware/async.js";
+import { setRefreshCookie } from "../refresh-cookie.js";
 import {
   createRecoveryCodeHash,
   createRecoveryCodes,
@@ -773,7 +774,7 @@ export function registerWalletMfaRoutes(router: Router): Router {
       req.ip ?? "unknown",
       req.get("user-agent") ?? "unknown"
     );
-    res.setHeader("Set-Cookie", `refreshToken=${tokens.refreshToken}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`);
+    setRefreshCookie(res, tokens.refreshToken);
     res.json({ accessToken: tokens.accessToken, user: { id: user.id, email: user.email, displayName: user.displayName, roles: user.roles } });
   }));
 

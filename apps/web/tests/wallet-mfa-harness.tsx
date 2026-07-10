@@ -7,6 +7,7 @@ import { LoginPage, type WalletLoginServices } from "../src/pages/LoginPage";
 import { RegisterPage } from "../src/pages/RegisterPage";
 import { RecoverWalletPage, type RecoverWalletServices } from "../src/pages/RecoverWalletPage";
 import { WalletEnrollmentRoute } from "../src/App";
+import App from "../src/App";
 import { SecurityPage } from "../src/pages/SecurityPage";
 import { clearWalletSetupContext, setWalletSetupContext } from "../src/wallet/setupContext";
 import { createWalletOperation, WalletFactorRegistrationError } from "../src/wallet/mfaFlow";
@@ -67,6 +68,13 @@ function render(element: React.ReactElement, initialPath = "/") {
   document.body.innerHTML = '<div id="wallet-harness"></div>';
   root = createRoot(document.getElementById("wallet-harness")!);
   root.render(<MemoryRouter initialEntries={[initialPath]}>{<I18nProvider>{element}</I18nProvider>}</MemoryRouter>);
+}
+
+export function mountApplication() {
+  root?.unmount();
+  document.body.innerHTML = '<div id="wallet-harness"></div>';
+  root = createRoot(document.getElementById("wallet-harness")!);
+  root.render(<App />);
 }
 
 function state() {
