@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Mail,
@@ -12,6 +12,7 @@ import {
   Smartphone,
   Activity,
   Check,
+  WalletCards,
 } from "lucide-react";
 import { Card } from "../components/ui/Card";
 import { Input } from "../components/ui/Input";
@@ -20,12 +21,25 @@ import { toast } from "../components/ui/Toast";
 import { BrandPanel } from "../components/auth/BrandPanel";
 import { LocaleToggle } from "../components/ui/LocaleToggle";
 import { useI18n } from "../hooks/useI18n";
-import { authApi } from "../api";
+import { authApi, walletMfaApi } from "../api";
 import type { FactorInfo } from "@blockchain-mfa/shared";
 import { cn } from "../lib/cn";
+import { authorizeWallet, injectedMetaMask } from "../wallet/mfaFlow";
+import { decryptCredentialBundle, type CredentialBundleV1 } from "../wallet/credentialBundle";
+import { observeMetaMask, type Eip1193Provider } from "../wallet/metamask";
 
 interface LoginPageProps {
   onLogin: (accessToken: string, user: import("@blockchain-mfa/shared").PublicUser) => void;
+}
+
+interface WalletLoginState {
+  provider: Eip1193Provider;
+  account: string;
+  flowId: string;
+  bundle: CredentialBundleV1;
+  timestep: number;
+  nonce: string;
+  merkleRoot: string;
 }
 
 /** 6-box OTP input that auto-advances. */
@@ -148,13 +162,85 @@ export function LoginPage({ onLogin }: LoginPageProps) {
   const [challengeId, setChallengeId] = useState<string | null>(null);
   const [factors, setFactors] = useState<FactorInfo[]>([]);
   const [mfaToken, setMfaToken] = useState("");
-  const [zkpassInput, setZkpassInput] = useState("");
-  const [zkauthPassphrase, setZkauthPassphrase] = useState("");
-  const [showZkpass, setShowZkpass] = useState(false);
   const [selectedFactor, setSelectedFactor] = useState<string>("");
   const [mfaLoading, setMfaLoading] = useState(false);
   const [selectedFactorType, setSelectedFactorType] = useState<string>("");
   const [mfaError, setMfaError] = useState("");
+  const [walletLogin, setWalletLogin] = useState<WalletLoginState | null>(null);
+  const [walletTotp, setWalletTotp] = useState("");
+
+  useEffect(() => {
+    if (!walletLogin) return;
+    return observeMetaMask(
+      walletLogin.provider,
+      (change) => {
+        const invalid = change.type === "chainChanged"
+          ? !change.supported
+          : change.accounts[0]?.toLowerCase() !== walletLogin.account;
+        if (invalid) {
+          setWalletLogin(null);
+          setWalletTotp("");
+          setError(t("login.walletSessionChanged"));
+        }
+      },
+      (eventError) => setError(eventError.message)
+    );
+  }, [walletLogin, t]);
+
+  const handleWalletStart = async (mfaChallengeId?: string) => {
+    setLoading(true);
+    setError("");
+    setMfaError("");
+    try {
+      const provider = injectedMetaMask();
+      const authorized = await authorizeWallet(provider, "login", { mfaChallengeId });
+      const flow = await walletMfaApi.start({ walletProofToken: authorized.walletProofToken });
+      const bundle = await decryptCredentialBundle(provider, authorized.account, flow.encryptedBundle);
+      const { generateRealZKPassProof } = await import("../zkp");
+      const proof = await generateRealZKPassProof(flow.zkpass.uid, flow.zkpass.nonce, bundle.zkPassSecret);
+      await walletMfaApi.verifyZkpass({ flowId: flow.flowId, proof });
+      setWalletLogin({
+        provider,
+        account: authorized.account,
+        flowId: flow.flowId,
+        bundle,
+        timestep: flow.zkauth.timestep,
+        nonce: flow.zkauth.nonce,
+        merkleRoot: flow.zkauth.merkleRoot,
+      });
+    } catch (cause) {
+      const message = (cause as { error?: string })?.error || (cause instanceof Error ? cause.message : t("login.walletFailed"));
+      if (mfaChallengeId) setMfaError(message); else setError(message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleWalletTotp = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!walletLogin || !/^\d{6}$/.test(walletTotp)) return;
+    setMfaLoading(true);
+    setMfaError("");
+    try {
+      const { generateZkAuthProofFromTree } = await import("../zkp/zkauth");
+      const result = await generateZkAuthProofFromTree(walletLogin.bundle.zkAuth.treeJson, walletTotp, {
+        merkleRoot: walletLogin.merkleRoot,
+        nonce: walletLogin.nonce,
+        timestep: walletLogin.timestep,
+      });
+      if (!result) throw new Error(t("login.walletInvalidTotp"));
+      const authenticated = await walletMfaApi.verifyZkauth({
+        flowId: walletLogin.flowId,
+        proof: result.proof,
+      });
+      onLogin(authenticated.accessToken, authenticated.user);
+      navigate("/");
+    } catch (cause) {
+      setMfaError((cause as { error?: string })?.error || (cause instanceof Error ? cause.message : t("login.walletFailed")));
+    } finally {
+      setMfaLoading(false);
+    }
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -189,85 +275,17 @@ export function LoginPage({ onLogin }: LoginPageProps) {
     setMfaError("");
 
     try {
-      let proofData: any = undefined;
       let token = mfaToken;
 
-      if (selectedFactorType === "zk_totp") {
-        if (zkauthPassphrase.length < 12) {
-          setMfaError(t("login.zkauthPassphraseRequired"));
-          setMfaLoading(false);
-          return;
-        }
-        const { generateZkAuthProofFromTree, getStoredZkAuthTree } = await import("../zkp/zkauth");
-        const treeJson = await getStoredZkAuthTree(zkauthPassphrase);
-        if (!treeJson) {
-          setMfaError(t("login.zkauthTreeMissing"));
-          setMfaLoading(false);
-          return;
-        }
-        const challengeRes = await fetch(`/v1/zkauth/challenge`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ challengeId, factorId: selectedFactor }),
-        });
-        if (!challengeRes.ok) {
-          toast(t("login.verifyFailed"), "error");
-          setMfaLoading(false);
-          return;
-        }
-        const challenge = await challengeRes.json();
-        const zkAuthProof = await generateZkAuthProofFromTree(treeJson, mfaToken, challenge);
-        if (!zkAuthProof) {
-          toast(t("login.verifyFailed"), "error");
-          setMfaLoading(false);
-          return;
-        }
-        const verifyRes = await fetch(`/v1/zkauth/verify`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            challengeId,
-            factorId: selectedFactor,
-            timestep: zkAuthProof.timestep,
-            proof: zkAuthProof.proof,
-          }),
-        });
-        if (!verifyRes.ok) {
-          toast(t("login.verifyFailed"), "error");
-          setMfaLoading(false);
-          return;
-        }
-        token = "zkauth";
-      } else if (selectedFactorType === "zk_passwordless") {
-        // Server returns canonical UID for this enrolled factor.
-        if (zkpassInput.length < 8) {
-          toast(t("login.verifyFailed"), "error");
-          setMfaLoading(false);
-          return;
-        }
-        const challengeRes = await fetch(`/v1/zkpass/challenge`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ uid: email, challengeId }),
-        });
-        if (!challengeRes.ok) {
-          toast(t("login.verifyFailed"), "error");
-          setMfaLoading(false);
-          return;
-        }
-        const { nonce, uid } = await challengeRes.json();
-        const { deriveKey, generateZKPassProof } = await import("../zkp");
-        const privateKey = await deriveKey(uid, zkpassInput);
-        proofData = await generateZKPassProof(uid, nonce, privateKey);
-        // token is unused for zk_passwordless but the schema requires the field.
-        token = "zkpass";
+      if (selectedFactorType === "zk_totp" || selectedFactorType === "zk_passwordless") {
+        await handleWalletStart(challengeId!);
+        return;
       }
 
       const result = await authApi.verifyChallenge({
         challengeId: challengeId!,
         factorId: selectedFactor,
         token,
-        proofData,
       });
 
       onLogin(result.accessToken, result.user);
@@ -280,6 +298,27 @@ export function LoginPage({ onLogin }: LoginPageProps) {
     }
   };
 
+  if (walletLogin) {
+    return (
+      <AuthShell>
+        <Card padding="lg" className="animate-fade-in">
+          <div className="mb-6 text-center">
+            <WalletCards className="mx-auto mb-3 h-10 w-10 text-primary-500" />
+            <h2 className="text-subtitle text-text">{t("login.walletTotpTitle")}</h2>
+            <p className="mt-1 text-sm text-text-muted">{t("login.walletTotpDesc")}</p>
+          </div>
+          {mfaError && <p role="alert" className="mb-4 text-sm text-danger-600">{mfaError}</p>}
+          <form onSubmit={handleWalletTotp} className="space-y-5">
+            <OtpInput value={walletTotp} onChange={setWalletTotp} />
+            <Button type="submit" loading={mfaLoading} disabled={walletTotp.length !== 6} className="w-full" size="lg">
+              {t("login.verifySignIn")}
+            </Button>
+          </form>
+        </Card>
+      </AuthShell>
+    );
+  }
+
   // ---- MFA verify view ----
   if (challengeId) {
     return (
@@ -289,8 +328,6 @@ export function LoginPage({ onLogin }: LoginPageProps) {
             onClick={() => {
               setChallengeId(null);
               setMfaToken("");
-              setZkpassInput("");
-              setZkauthPassphrase("");
             }}
             className="mb-6 flex items-center gap-1.5 text-sm font-medium text-text-subtle transition-colors hover:text-text"
           >
@@ -306,6 +343,16 @@ export function LoginPage({ onLogin }: LoginPageProps) {
               {t(factorDescKey(selectedFactorType))}
             </p>
           </div>
+
+          <Button
+            type="button"
+            variant="outline"
+            className="mb-5 w-full"
+            loading={loading}
+            onClick={() => handleWalletStart(challengeId)}
+          >
+            <WalletCards className="h-4 w-4" /> {t("login.walletContinue")}
+          </Button>
 
           <form onSubmit={handleMfaVerify} className="space-y-5">
             {factors.length > 1 ? (
@@ -326,7 +373,6 @@ export function LoginPage({ onLogin }: LoginPageProps) {
                             setSelectedFactorType(f.type);
                             setMfaError("");
                             setMfaToken("");
-                            setZkauthPassphrase("");
                           }}
                         aria-pressed={selected}
                         className={cn(
@@ -397,43 +443,10 @@ export function LoginPage({ onLogin }: LoginPageProps) {
                   ? t("login.zkpassEnter")
                   : t("login.verifyCode")}
               </label>
-              {selectedFactorType === "zk_passwordless" ? (
-                <Input
-                  type={showZkpass ? "text" : "password"}
-                  icon={Fingerprint}
-                  placeholder={t("login.zkpassPlaceholder")}
-                  value={zkpassInput}
-                  onChange={(e) => setZkpassInput(e.target.value)}
-                  required
-                  autoFocus
-                  trailingIcon={
-                    <button
-                      type="button"
-                      onClick={() => setShowZkpass((s) => !s)}
-                      className="rounded p-1 text-text-subtle hover:text-text"
-                      tabIndex={-1}
-                    >
-                      {showZkpass ? (
-                        <EyeOff className="h-4 w-4" />
-                      ) : (
-                        <Eye className="h-4 w-4" />
-                      )}
-                    </button>
-                  }
-                />
-              ) : selectedFactorType === "zk_totp" ? (
-                <div className="space-y-4">
-                  <OtpInput value={mfaToken} onChange={setMfaToken} />
-                  <Input
-                    type="password"
-                    label={t("login.zkauthPassphrase")}
-                    placeholder={t("login.zkauthPassphrasePlaceholder")}
-                    value={zkauthPassphrase}
-                    onChange={(e) => setZkauthPassphrase(e.target.value)}
-                    minLength={12}
-                    required
-                  />
-                </div>
+              {selectedFactorType === "zk_passwordless" || selectedFactorType === "zk_totp" ? (
+                <p className="rounded-lg border border-primary-200 bg-primary-50 p-3 text-sm text-primary-700 dark:border-primary-500/20 dark:bg-primary-500/10 dark:text-primary-300">
+                  {t("login.walletRequired")}
+                </p>
               ) : (
                 <OtpInput value={mfaToken} onChange={setMfaToken} />
               )}
@@ -461,8 +474,8 @@ export function LoginPage({ onLogin }: LoginPageProps) {
             ) : (
               <KeyRound className="h-3.5 w-3.5" />
             )}
-            {selectedFactorType === "zk_passwordless"
-              ? t("login.zkpassHint")
+            {selectedFactorType === "zk_passwordless" || selectedFactorType === "zk_totp"
+              ? t("login.walletRequired")
               : t("login.openAuthApp")}
           </p>
         </Card>
@@ -529,6 +542,16 @@ export function LoginPage({ onLogin }: LoginPageProps) {
             className="w-full"
           >
             {t("login.signIn")}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="lg"
+            className="w-full"
+            loading={loading}
+            onClick={() => handleWalletStart()}
+          >
+            <WalletCards className="h-4 w-4" /> {t("login.walletDirect")}
           </Button>
         </form>
 

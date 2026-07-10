@@ -62,6 +62,32 @@ async function fullProveZKPass(
   );
 }
 
+function formatZKPassProof(result: any): ZKPassProof {
+  const proof = result.proof;
+  return {
+    pi_a: [proof.pi_a[0] as string, proof.pi_a[1] as string],
+    pi_b: [
+      [proof.pi_b[0][0] as string, proof.pi_b[0][1] as string],
+      [proof.pi_b[1][0] as string, proof.pi_b[1][1] as string],
+    ],
+    pi_c: [proof.pi_c[0] as string, proof.pi_c[1] as string],
+    pub_signals: (result.publicSignals as unknown[]).map(String),
+  };
+}
+
+/** Always use the production Groth16 circuit, including during wallet-bound enrollment/login. */
+export async function generateRealZKPassProof(
+  uid: string,
+  nonce: string,
+  privateKey: string
+): Promise<ZKPassProof> {
+  try {
+    return formatZKPassProof(await fullProveZKPass(uid, nonce, privateKey));
+  } catch (error) {
+    throw new Error(error instanceof Error ? `ZKPass proof generation failed: ${error.message}` : "ZKPass proof generation failed");
+  }
+}
+
 // ─── Key Derivation ─────────────────────────────────
 
 /**
@@ -127,19 +153,7 @@ export async function generateZKPassProof(
   }
 
   try {
-    const result = await fullProveZKPass(uid, nonce, privateKey);
-    const proof = result.proof;
-    const publicSignals = result.publicSignals;
-
-    return {
-      pi_a: [proof.pi_a[0] as string, proof.pi_a[1] as string] as [string, string],
-      pi_b: [
-        [proof.pi_b[0][0] as string, proof.pi_b[0][1] as string],
-        [proof.pi_b[1][0] as string, proof.pi_b[1][1] as string],
-      ] as [[string, string], [string, string]],
-      pi_c: [proof.pi_c[0] as string, proof.pi_c[1] as string] as [string, string],
-      pub_signals: publicSignals as string[],
-    };
+    return formatZKPassProof(await fullProveZKPass(uid, nonce, privateKey));
   } catch (err) {
     throw new Error(
       err instanceof Error

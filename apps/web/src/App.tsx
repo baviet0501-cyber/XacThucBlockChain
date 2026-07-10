@@ -16,8 +16,7 @@ import { SecurityPage } from "./pages/SecurityPage";
 import { AuditPage } from "./pages/AuditPage";
 import { OnboardingPage } from "./pages/OnboardingPage";
 import { EnrollTotpPage } from "./pages/EnrollTotpPage";
-import { EnrollZkpassPage } from "./pages/EnrollZkpassPage";
-import { EnrollZkauthPage } from "./pages/EnrollZkauthPage";
+import { EnrollWalletMfaPage } from "./pages/EnrollWalletMfaPage";
 
 function AppRoutes() {
   const { user, loading, isAuthenticated, setTokens, logout } = useSession();
@@ -102,29 +101,27 @@ function AppRoutes() {
                   }
                 />
                 <Route
-                  path="/enroll/zkpass"
+                  path="/enroll/wallet-mfa"
                   element={
                     isAuthenticated ? (
-                      <EnrollZkpassPage userEmail={user?.email} />
+                      <EnrollWalletMfaPage />
                     ) : (
                       <Navigate to="/login" replace />
                     )
                   }
                 />
                 <Route
+                  path="/enroll/zkpass"
+                  element={<Navigate to="/enroll/wallet-mfa" replace />}
+                />
+                <Route
                   path="/enroll/zkauth"
-                  element={
-                    isAuthenticated ? (
-                      <EnrollZkauthPage />
-                    ) : (
-                      <Navigate to="/login" replace />
-                    )
-                  }
+                  element={<Navigate to="/enroll/wallet-mfa" replace />}
                 />
                 {/* Legacy /zkpass deep-link → canonical enroll route. */}
                 <Route
                   path="/zkpass"
-                  element={<Navigate to="/enroll/zkpass" replace />}
+                  element={<Navigate to="/enroll/wallet-mfa" replace />}
                 />
                 <Route
                   path="/security"
