@@ -803,6 +803,9 @@ describe("wallet MFA enrollment and ordered login", () => {
     expect(response.status).toBe(200);
     expect(response.body.recoveryToken).toEqual(expect.any(String));
     expect(response.body.accessToken).toBeUndefined();
+    expect(response.headers["set-cookie"]).toEqual(expect.arrayContaining([
+      expect.stringMatching(/refreshToken=;.*Max-Age=0/),
+    ]));
     expect(prismaMock.recoveryCode.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: "recovery-1", usedAt: null },
       data: expect.objectContaining({ usedAt: expect.any(Date) }),

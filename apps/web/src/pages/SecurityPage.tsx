@@ -266,10 +266,12 @@ export function SecurityPage() {
                 {!isWalletMfaFactor(factor) && (
                   <Button
                     size="sm"
-                    variant="secondary"
-                    onClick={() => navigate("/wallet-mfa")}
+                    variant="danger"
+                    loading={revoking === factor.id}
+                    onClick={() => handleRevoke(factor.id)}
                   >
-                    {t("security.retryEnroll")}
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {t("security.revoke")}
                   </Button>
                 )}
               </div>

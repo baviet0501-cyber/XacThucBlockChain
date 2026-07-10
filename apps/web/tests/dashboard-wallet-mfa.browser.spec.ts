@@ -29,6 +29,7 @@ interface FactorResponseController {
 interface AuthenticatedApiController {
   factors: FactorResponseController;
   factorRequestCount: number;
+  factorRevocations: string[];
   walletEnrollmentCalls: string[];
 }
 
@@ -39,6 +40,7 @@ async function installAuthenticatedApi(
   const controller: AuthenticatedApiController = {
     factors: { current: initialFactors },
     factorRequestCount: 0,
+    factorRevocations: [],
     walletEnrollmentCalls: [],
   };
   await page.route("**/v1/auth/refresh", (route) => route.fulfill({
@@ -74,6 +76,16 @@ async function installAuthenticatedApi(
             factors: controller.factors.current,
             mfaRequired: controller.factors.current.length > 0,
           }),
+    });
+  });
+  await page.route("**/v1/factors/*", (route) => {
+    const factorId = new URL(route.request().url()).pathname.split("/").pop()!;
+    controller.factorRevocations.push(factorId);
+    controller.factors.current = [];
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ status: FactorStatus.Revoked }),
     });
   });
   for (const pattern of [
@@ -236,7 +248,7 @@ test("failed wallet MFA ends the enrollment loop with recovery and rebind", asyn
   await expect(page.getByRole("button", { name: /add factor|thêm yếu tố/i })).toHaveCount(0);
 });
 
-test("legacy failed factor uses canonical re-enrollment without wallet recovery", async ({ page }) => {
+test("legacy failed factor must be revoked before canonical enrollment", async ({ page }) => {
   const legacyFailed: FactorInfo = {
     ...activePair[0],
     id: "legacy-passwordless",
@@ -245,15 +257,20 @@ test("legacy failed factor uses canonical re-enrollment without wallet recovery"
     confirmedAt: null,
   };
 
-  await mountApp(page, "/security", [legacyFailed]);
+  const controller = await mountApp(page, "/security", [legacyFailed]);
 
   await expect(page).toHaveURL(/\/security$/);
-  await expect(page.getByRole("button", { name: /re-enroll|đăng ký lại/i })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: /revoke|thu hồi/i })).toHaveCount(1);
   await expect(page.getByRole("button", {
     name: /recover and rebind wallet|khôi phục và liên kết lại ví/i,
   })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /re-enroll|đăng ký lại/i })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /add factor|thêm yếu tố/i })).toHaveCount(0);
-  await page.getByRole("button", { name: /re-enroll|đăng ký lại/i }).click();
+
+  await page.getByRole("button", { name: /revoke|thu hồi/i }).click();
+  await expect.poll(() => controller.factorRevocations).toEqual(["legacy-passwordless"]);
+  await expect(page.getByRole("button", { name: /add factor|thêm yếu tố/i })).toBeVisible();
+  await page.getByRole("button", { name: /add factor|thêm yếu tố/i }).click();
   await expect(page).toHaveURL(/\/enroll\/wallet-mfa$/);
 });
 
@@ -295,17 +312,19 @@ test("pending wallet MFA stays on the reconciliation view while awaiting its rec
   await expect(page).toHaveURL(/\/security$/);
 });
 
-test("authenticated recovery awaits server logout and cannot restore the old session", async ({ page }) => {
+test("recovery start clears the client session without a redundant logout request", async ({ page }) => {
   let authenticated = true;
   let logoutCalls = 0;
-  let releaseLogout!: () => void;
-  const logoutReleased = new Promise<void>((resolve) => { releaseLogout = resolve; });
+  let refreshCalls = 0;
 
-  await page.route("**/v1/auth/refresh", (route) => route.fulfill({
-    status: authenticated ? 200 : 401,
-    contentType: "application/json",
-    body: JSON.stringify(authenticated ? { accessToken: "test-access" } : { error: "unauthenticated" }),
-  }));
+  await page.route("**/v1/auth/refresh", (route) => {
+    refreshCalls += 1;
+    return route.fulfill({
+      status: authenticated ? 200 : 401,
+      contentType: "application/json",
+      body: JSON.stringify(authenticated ? { accessToken: "test-access" } : { error: "unauthenticated" }),
+    });
+  });
   await page.route("**/v1/auth/me", (route) => route.fulfill({
     status: authenticated ? 200 : 401,
     contentType: "application/json",
@@ -323,19 +342,21 @@ test("authenticated recovery awaits server logout and cannot restore the old ses
       activeSessions: 1,
     } : { error: "unauthenticated" }),
   }));
-  await page.route("**/v1/auth/recovery/start", (route) => route.fulfill({
-    status: 200,
-    contentType: "application/json",
-    body: JSON.stringify({ recoveryToken: "recovery-token", scope: "wallet:rebind" }),
-  }));
-  await page.route("**/v1/auth/logout", async (route) => {
-    logoutCalls += 1;
-    await logoutReleased;
+  await page.route("**/v1/auth/recovery/start", (route) => {
     authenticated = false;
-    await route.fulfill({
+    return route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({ message: "Logged out" }),
+      headers: { "Set-Cookie": "refreshToken=; Path=/v1/auth; Max-Age=0" },
+      body: JSON.stringify({ recoveryToken: "recovery-token", scope: "wallet:rebind" }),
+    });
+  });
+  await page.route("**/v1/auth/logout", (route) => {
+    logoutCalls += 1;
+    return route.fulfill({
+      status: 401,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "revoked session" }),
     });
   });
 
@@ -345,14 +366,14 @@ test("authenticated recovery awaits server logout and cannot restore the old ses
   await page.getByLabel("Recovery code").fill("RECOVERY-CODE");
   await page.getByRole("button", { name: "Verify recovery" }).click();
 
-  await expect.poll(() => logoutCalls).toBe(1);
-  await expect(page.getByRole("button", { name: "Connect new wallet" })).toHaveCount(0);
-  releaseLogout();
   await expect(page.getByRole("button", { name: "Connect new wallet" })).toBeVisible();
+  expect(logoutCalls).toBe(0);
   expect(await page.evaluate(() => `${JSON.stringify(localStorage)}${JSON.stringify(sessionStorage)}`))
     .not.toContain("recovery-token");
 
+  const refreshCallsBeforeReload = refreshCalls;
   await page.reload();
+  await expect.poll(() => refreshCalls).toBeGreaterThan(refreshCallsBeforeReload);
   await expect(page.getByRole("button", { name: "Verify recovery" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Connect new wallet" })).toHaveCount(0);
 });

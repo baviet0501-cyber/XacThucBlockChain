@@ -31,7 +31,7 @@ export function WalletEnrollmentRoute({ isAuthenticated }: { isAuthenticated: bo
 }
 
 function AppRoutes() {
-  const { user, loading, isAuthenticated, setTokens, logout } = useSession();
+  const { user, loading, isAuthenticated, setTokens, clearSession, logout } = useSession();
 
   if (loading) {
     return (
@@ -71,7 +71,7 @@ function AppRoutes() {
         />
         <Route
           path="/recover-wallet"
-          element={<RecoverWalletPage onRecoveryAuthorized={logout} />}
+          element={<RecoverWalletPage onRecoveryAuthorized={clearSession} />}
         />
         <Route
           path="/enroll/wallet-mfa"

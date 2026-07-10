@@ -4,7 +4,7 @@ import { AppError, FactorStatus, FactorType } from "@blockchain-mfa/shared";
 import { config } from "../config.js";
 import { prisma } from "../db/prisma.js";
 import { wrap } from "../middleware/async.js";
-import { setRefreshCookie } from "../refresh-cookie.js";
+import { clearRefreshCookie, setRefreshCookie } from "../refresh-cookie.js";
 import {
   createRecoveryCodeHash,
   createRecoveryCodes,
@@ -834,6 +834,7 @@ export function registerWalletMfaRoutes(router: Router): Router {
       await getStore().del(walletRecoveryStoreKey(recovery.jti, "rebind"));
       throw error;
     }
+    clearRefreshCookie(res);
     res.json({ recoveryToken, scope: "wallet:rebind" });
   }));
 
