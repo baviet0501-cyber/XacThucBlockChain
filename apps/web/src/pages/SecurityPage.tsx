@@ -27,6 +27,7 @@ import { useI18n } from "../hooks/useI18n";
 import type { LocaleKey } from "../i18n/en";
 import { cn } from "../lib/cn";
 import type { BlockchainStatusResponse } from "@blockchain-mfa/shared";
+import { deriveWalletMfaState } from "../wallet/factorState";
 
 const KNOWN_TESTNET_CHAIN_IDS = new Set([300, 11155111, 11155420, 17000, 80002, 421614, 84532]);
 
@@ -182,13 +183,12 @@ export function SecurityPage() {
   const activeCount = factors.filter((f) => f.status === "active").length;
   const failedFactors = factors.filter((f) => f.status === "chain_failed");
   const hasWalletBoundFactors = factors.some(isWalletBoundZkFactor);
+  const walletState = deriveWalletMfaState(factors);
   const chainBadgeKey: LocaleKey = blockchainStatus?.connected && isKnownTestnetChain(blockchainStatus.chainId)
     ? "demo.badge.testnet"
     : blockchainStatus?.anchorMode === "evm"
       ? "demo.badge.evm"
       : "demo.badge.blockchain";
-  const getEnrollRoute = () => "/enroll/wallet-mfa";
-
   return (
     <div className="space-y-8 animate-fade-in">
       {/* Header */}
@@ -280,9 +280,9 @@ export function SecurityPage() {
                 <Button
                   size="sm"
                   variant="secondary"
-                  onClick={() => navigate(getEnrollRoute())}
+                  onClick={() => navigate("/recover-wallet")}
                 >
-                  {t("security.retryEnroll")}
+                  {t("security.recoverRebind")}
                 </Button>
               </div>
             ))}
@@ -299,10 +299,12 @@ export function SecurityPage() {
               {t("security.activeCount", { n: activeCount })}
             </CardDescription>
           </div>
-          <Button size="sm" onClick={() => navigate("/enroll/wallet-mfa")}>
-            <Plus className="h-3.5 w-3.5" />
-            {t("security.addFactor")}
-          </Button>
+          {walletState === "absent" && (
+            <Button size="sm" onClick={() => navigate("/wallet-mfa")}>
+              <Plus className="h-3.5 w-3.5" />
+              {t("security.addFactor")}
+            </Button>
+          )}
         </CardHeader>
 
         {hasWalletBoundFactors && (
@@ -326,7 +328,7 @@ export function SecurityPage() {
             title={t("security.noFactors")}
             description={t("security.noFactorsDesc")}
             action={
-              <Button size="sm" onClick={() => navigate("/enroll/totp")}>
+              <Button size="sm" onClick={() => navigate("/wallet-mfa")}>
                 <Plus className="h-3.5 w-3.5" />
                 {t("security.enrollFactor")}
               </Button>

@@ -90,6 +90,11 @@ async function installAuthenticatedApi(
     contentType: "application/json",
     body: JSON.stringify({ status: "ok" }),
   }));
+  await page.route("**/v1/blockchain/status", (route) => route.fulfill({
+    status: 500,
+    contentType: "application/json",
+    body: "{}",
+  }));
   return controller;
 }
 
@@ -202,6 +207,39 @@ test("active wallet MFA users cannot reopen enrollment routes", async ({ page })
 
 test("attention enrollment goes to security instead of reopening the wizard", async ({ page }) => {
   await mountApp(page, "/enroll/wallet-mfa", [activePair[0]]);
+  await expect(page).toHaveURL(/\/security$/);
+});
+
+test("failed wallet MFA ends the enrollment loop with recovery and rebind", async ({ page }) => {
+  const failedPair: FactorInfo[] = [
+    { ...activePair[0], status: FactorStatus.ChainFailed, confirmedAt: null },
+    activePair[1],
+  ];
+
+  await mountApp(page, "/wallet-mfa", failedPair);
+
+  await expect(page).toHaveURL(/\/security$/);
+  await expect(page.getByRole("button", {
+    name: /recover and rebind wallet|khôi phục và liên kết lại ví/i,
+  }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: /re-enroll|đăng ký lại/i })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /add factor|thêm yếu tố/i })).toHaveCount(0);
+});
+
+test("pending wallet MFA stays on the reconciliation view while awaiting its receipt", async ({ page }) => {
+  const pendingPair: FactorInfo[] = [
+    activePair[0],
+    { ...activePair[1], status: FactorStatus.PendingChainConfirm, confirmedAt: null },
+  ];
+
+  await mountApp(page, "/wallet-mfa", pendingPair);
+
+  await expect(page).toHaveURL(/\/security$/);
+  await expect(page.getByText(
+    /enrollment transaction sent.*receipt is confirmed|đã gửi giao dịch đăng ký.*receipt được xác nhận/i,
+  )).toBeVisible();
+  await expect(page.getByRole("button", { name: /add factor|thêm yếu tố/i })).toHaveCount(0);
+  await page.waitForTimeout(4100);
   await expect(page).toHaveURL(/\/security$/);
 });
 
