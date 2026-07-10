@@ -241,6 +241,14 @@ export const chainClient = {
     return isConfigured() ? getAccount().address : null;
   },
 
+  /** Registry destinations fixed by server configuration, never by request input. */
+  get registryAddresses() {
+    return {
+      commitment: getCommitmentRegistryAddress() ?? null,
+      merkleRoot: getMerkleRootRegistryAddress() ?? null,
+    };
+  },
+
   async getChainId(): Promise<number | null> {
     if (!isConfigured()) return null;
     try {
@@ -411,14 +419,21 @@ export const chainClient = {
     },
   },
 
-  /** Wait for a tx to be mined; returns blockNumber or null. */
-  async waitForTx(hash: `0x${string}`): Promise<{ blockNumber: number; status: "success" | "failed" } | null> {
+  /** Wait for a tx to be mined; returns the fields needed to validate its origin and destination. */
+  async waitForTx(hash: `0x${string}`): Promise<{
+    blockNumber: number;
+    status: "success" | "failed";
+    from: string;
+    to: string | null;
+  } | null> {
     if (!isConfigured()) return null;
     try {
       const receipt = await getPublicClient().waitForTransactionReceipt({ hash, timeout: 60_000 });
       return {
         blockNumber: Number(receipt.blockNumber),
         status: receipt.status === "success" ? "success" : "failed",
+        from: receipt.from,
+        to: receipt.to,
       };
     } catch {
       return null;
