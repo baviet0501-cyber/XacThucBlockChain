@@ -56,7 +56,7 @@ vi.mock("./modules/chain/client.js", () => ({
 import request from "supertest";
 import { errorMiddleware } from "./middleware/error.js";
 import { registerWalletMfaRoutes } from "./modules/wallet-mfa.js";
-import { signAccessToken } from "./security.js";
+import { sha256Hex, signAccessToken } from "./security.js";
 import { getStore } from "./store.js";
 import { mintWalletProof, verifyWalletProof, walletProofStoreKey } from "./wallet-tokens.js";
 
@@ -82,7 +82,14 @@ function makeApp() {
 }
 
 async function activeWalletProof(purpose: "bind" | "login") {
-  const token = mintWalletProof({ purpose, userId: "user-1", address, challengeId: crypto.randomUUID() });
+  const token = mintWalletProof({
+    purpose,
+    userId: "user-1",
+    address,
+    challengeId: crypto.randomUUID(),
+    ipHash: sha256Hex("::ffff:127.0.0.1"),
+    userAgentHash: sha256Hex(""),
+  });
   const payload = verifyWalletProof(token, purpose);
   await getStore().set(walletProofStoreKey(payload.jti), "1", 300_000);
   return token;
@@ -254,5 +261,24 @@ describe("wallet MFA enrollment and ordered login", () => {
     expect(done.status).toBe(200);
     expect(done.body.accessToken).toEqual(expect.any(String));
     expect((await request(app).post("/v1/auth/wallet/verify-zkauth").send({ flowId: restarted.body.flowId, proof })).status).toBe(410);
+  });
+
+  it("rejects a wallet proof when the request context changes after SIWE", async () => {
+    const app = makeApp();
+    const walletProofToken = await activeWalletProof("login");
+    prismaMock.walletBinding.findUnique.mockResolvedValue({
+      id: "binding-1", userId: "user-1", address, status: "active",
+      credentialBundle: { ciphertext: "encrypted-only", scheme: "x25519-xsalsa20-poly1305", version: 1 },
+      factors: [
+        { id: "factor-zkp", type: "zk_passwordless", status: "active", commitment: "111" },
+        { id: "factor-zkauth", type: "zk_totp", status: "active", merkleRoot: "222" },
+      ],
+      user: { id: "user-1", email: "user@example.com", displayName: "User", roles: ["member"] },
+    });
+    const response = await request(app)
+      .post("/v1/auth/wallet/start")
+      .set("User-Agent", "changed-after-signature")
+      .send({ walletProofToken });
+    expect(response.status).toBe(403);
   });
 });

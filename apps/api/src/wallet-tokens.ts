@@ -17,6 +17,8 @@ export interface WalletProofPayload {
   address: string;
   challengeId: string;
   mfaChallengeId?: string;
+  ipHash: string;
+  userAgentHash: string;
   jti: string;
 }
 
@@ -45,7 +47,10 @@ export function verifyRecoveryToken(token: string): RecoveryTokenPayload {
   return payload as RecoveryTokenPayload;
 }
 
-export function mintWalletProof(input: Omit<WalletProofPayload, "scope" | "jti">): string {
+type WalletProofInput = Omit<WalletProofPayload, "scope" | "jti" | "ipHash" | "userAgentHash"> &
+  Partial<Pick<WalletProofPayload, "ipHash" | "userAgentHash">>;
+
+export function mintWalletProof(input: WalletProofInput): string {
   return jwt.sign(
     { scope: "wallet:proof", ...input, jti: randomId() },
     config.jwtSecret,
@@ -64,6 +69,8 @@ export function verifyWalletProof(
     !payload.userId ||
     !payload.address ||
     !payload.challengeId ||
+    !payload.ipHash ||
+    !payload.userAgentHash ||
     !payload.jti
   ) {
     throw new Error("Invalid wallet proof scope or purpose");

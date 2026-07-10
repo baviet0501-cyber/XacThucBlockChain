@@ -63,6 +63,8 @@ interface EnrollmentChallenge {
   uid: string;
   zkpassNonce: string;
   zkauthNonce: string;
+  ipHash: string;
+  userAgentHash: string;
 }
 
 interface WalletLoginFlow {
@@ -77,6 +79,8 @@ interface WalletLoginFlow {
   zkauthNonce: string;
   timestep: number;
   mfaChallengeId?: string;
+  ipHash: string;
+  userAgentHash: string;
 }
 
 function enrollmentKey(id: string) {
@@ -106,16 +110,31 @@ function parseCiphertextEnvelope(ciphertext: string) {
   }
 }
 
-function requireWalletProof(token: string, purpose: "bind" | "login") {
+function requestContext(req: { ip?: string; get(name: string): string | undefined }) {
+  return {
+    ipHash: sha256Hex(req.ip ?? ""),
+    userAgentHash: sha256Hex(req.get("user-agent") ?? ""),
+  };
+}
+
+function requireWalletProof(token: string, purpose: "bind" | "login", req?: { ip?: string; get(name: string): string | undefined }) {
   try {
-    return verifyWalletProof(token, purpose);
-  } catch {
+    const proof = verifyWalletProof(token, purpose);
+    if (req) {
+      const context = requestContext(req);
+      if (proof.ipHash !== context.ipHash || proof.userAgentHash !== context.userAgentHash) {
+        throw new AppError("AUTH_004", 403, "Wallet proof request context mismatch");
+      }
+    }
+    return proof;
+  } catch (error) {
+    if (error instanceof AppError) throw error;
     throw new AppError("AUTH_001", 401, `Valid ${purpose} wallet proof required`);
   }
 }
 
-async function consumeWalletProof(token: string, purpose: "bind" | "login") {
-  const proof = requireWalletProof(token, purpose);
+async function consumeWalletProof(token: string, purpose: "bind" | "login", req: { ip?: string; get(name: string): string | undefined }) {
+  const proof = requireWalletProof(token, purpose, req);
   const active = await getStore().take(walletProofStoreKey(proof.jti));
   if (!active) throw new AppError("AUTH_001", 401, "Wallet proof expired or consumed");
   return proof;
@@ -148,7 +167,7 @@ export function registerWalletMfaRoutes(router: Router): Router {
     authGuard,
     wrap(async (req, res) => {
       const { walletProofToken } = proofTokenSchema.parse(req.body);
-      const wallet = await consumeWalletProof(walletProofToken, "bind");
+      const wallet = await consumeWalletProof(walletProofToken, "bind", req);
       if (wallet.userId !== req.user!.userId) throw new AppError("AUTH_001", 401, "Wallet proof user mismatch");
       const user = await prisma.user.findUnique({ where: { id: req.user!.userId } });
       if (!user) throw new AppError("AUTH_002", 404, "User not found");
@@ -159,6 +178,7 @@ export function registerWalletMfaRoutes(router: Router): Router {
         uid: user.email.trim().toLowerCase(),
         zkpassNonce: BigInt(`0x${randomToken(16)}`).toString(),
         zkauthNonce: BigInt(`0x${randomToken(16)}`).toString(),
+        ...requestContext(req),
       };
       await getStore().set(enrollmentKey(enrollment.enrollmentId), JSON.stringify(enrollment), ENROLL_TTL_MS);
       res.status(201).json(enrollment);
@@ -170,7 +190,7 @@ export function registerWalletMfaRoutes(router: Router): Router {
     authGuard,
     wrap(async (req, res) => {
       const input = prepareSchema.parse(req.body);
-      const wallet = requireWalletProof(input.walletProofToken, "bind");
+      const wallet = requireWalletProof(input.walletProofToken, "bind", req);
       if (wallet.userId !== req.user!.userId) throw new AppError("AUTH_001", 401, "Wallet proof user mismatch");
       const raw = await getStore().take(enrollmentKey(input.enrollmentId));
       if (!raw) throw new AppError("AUTH_007", 410, "Wallet enrollment challenge expired or consumed");
@@ -279,7 +299,7 @@ export function registerWalletMfaRoutes(router: Router): Router {
 
   router.post("/auth/wallet/start", wrap(async (req, res) => {
     const { walletProofToken } = proofTokenSchema.parse(req.body);
-    const wallet = await consumeWalletProof(walletProofToken, "login");
+    const wallet = await consumeWalletProof(walletProofToken, "login", req);
     const binding = await prisma.walletBinding.findUnique({
       where: { address: wallet.address },
       include: { credentialBundle: true, factors: true, user: true },
@@ -302,6 +322,7 @@ export function registerWalletMfaRoutes(router: Router): Router {
       zkauthNonce: BigInt(`0x${randomToken(16)}`).toString(),
       timestep: Math.floor(Date.now() / 30_000),
       mfaChallengeId: wallet.mfaChallengeId,
+      ...requestContext(req),
     };
     await getStore().set(flowKey(flow.flowId), JSON.stringify(flow), FLOW_TTL_MS);
     res.status(201).json({
@@ -319,6 +340,8 @@ export function registerWalletMfaRoutes(router: Router): Router {
     const raw = await getStore().take(flowKey(input.flowId));
     if (!raw) throw new AppError("AUTH_007", 410, "Wallet login flow expired or consumed");
     const flow = JSON.parse(raw) as WalletLoginFlow;
+    const context = requestContext(req);
+    if (flow.ipHash !== context.ipHash || flow.userAgentHash !== context.userAgentHash) throw new AppError("AUTH_004", 403, "Wallet login context mismatch");
     if (flow.stage !== "awaiting_zkpass") throw new AppError("AUTH_004", 409, "ZKPass proof is not expected");
     if (!(await verifyZKPassProof(input.proof, flow.uid, flow.zkpassNonce, flow.commitment))) {
       throw new AppError("AUTH_005", 401, "Invalid ZKPass proof");
@@ -333,6 +356,8 @@ export function registerWalletMfaRoutes(router: Router): Router {
     const raw = await getStore().take(flowKey(input.flowId));
     if (!raw) throw new AppError("AUTH_007", 410, "Wallet login flow expired or consumed");
     const flow = JSON.parse(raw) as WalletLoginFlow;
+    const context = requestContext(req);
+    if (flow.ipHash !== context.ipHash || flow.userAgentHash !== context.userAgentHash) throw new AppError("AUTH_004", 403, "Wallet login context mismatch");
     if (flow.stage !== "awaiting_zkauth") throw new AppError("AUTH_004", 409, "zkAuth proof cannot be used before ZKPass");
     const signals = normalizeZkAuthPublicSignals(input.proof.pub_signals);
     if (

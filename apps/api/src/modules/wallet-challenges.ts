@@ -235,6 +235,8 @@ export function registerWalletChallengeRoutes(router: Router): Router {
       address,
       challengeId: challenge.challengeId,
       mfaChallengeId: challenge.mfaChallengeId,
+      ipHash: challenge.ipHash,
+      userAgentHash: challenge.userAgentHash,
     });
     const proofPayload = verifyWalletProof(walletProofToken, challenge.purpose);
     await getStore().set(walletProofStoreKey(proofPayload.jti), "1", 5 * 60_000);
