@@ -1,10 +1,17 @@
 import { expect, test } from "@playwright/test";
 import nacl from "tweetnacl";
+import { privateKeyToAccount } from "viem/accounts";
 
 const BN254_FIELD = BigInt("21888242871839275222246405745257275088548364400416034343698204186575808495617");
-const ADDRESS = "0x1234567890abcdef1234567890abcdef12345678";
+const TEST_ACCOUNT = privateKeyToAccount(`0x${"0".repeat(63)}1`);
+const OTHER_ACCOUNT = privateKeyToAccount(`0x${"0".repeat(63)}2`);
+const ADDRESS = TEST_ACCOUNT.address.toLowerCase();
 const BASE_STEP = 123456;
-const VALID_SIGNATURE = `0x${"ab".repeat(65)}`;
+const SIWE_ISSUED_AT = "2026-07-10T00:00:00.000Z";
+
+function expectedSiweMessage(address: string): string {
+  return `mfa.example wants you to sign in with your Ethereum account:\n${address}\n\nSign in to Blockchain MFA with your wallet.\n\nURI: https://mfa.example/login\nVersion: 1\nChain ID: 300\nNonce: abcdefgh\nIssued At: ${SIWE_ISSUED_AT}`;
+}
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/v1/**", (route) => route.fulfill({
@@ -64,9 +71,11 @@ test("connects MetaMask and switches to chain 300", async ({ page }) => {
 });
 
 test("signs a human-readable chain-300 SIWE message with personal_sign", async ({ page }) => {
+  const expectedMessage = expectedSiweMessage(ADDRESS);
+  const validSignature = await TEST_ACCOUNT.signMessage({ message: expectedMessage });
   await page.goto("/");
 
-  const result = await page.evaluate(async ({ address, validSignature }) => {
+  const result = await page.evaluate(async ({ address, validSignature, issuedAt }) => {
     const modulePath = "/src/wallet/metamask.ts";
     const { createSiweMessage, signSiweMessage } = await import(modulePath);
     let signedParams: unknown;
@@ -86,18 +95,58 @@ test("signs a human-readable chain-300 SIWE message with personal_sign", async (
       uri: "https://mfa.example/login",
       walletAddress: address,
       nonce: "abcdefgh",
-      issuedAt: "2026-07-10T00:00:00.000Z",
+      issuedAt,
     });
     const signature = await signSiweMessage(provider, address, message);
     return { message, signature, signedParams };
-  }, { address: ADDRESS, validSignature: VALID_SIGNATURE });
+  }, { address: ADDRESS, validSignature, issuedAt: SIWE_ISSUED_AT });
 
+  expect(result.message).toBe(expectedMessage);
   expect(result.message).toContain("mfa.example wants you to sign in with your Ethereum account:");
   expect(result.message).toContain(`\n${ADDRESS}\n`);
   expect(result.message).toContain("Chain ID: 300");
   expect(result.message).toContain("Nonce: abcdefgh");
-  expect(result.signature).toBe(VALID_SIGNATURE);
+  expect(result.signature).toBe(validSignature);
   expect(result.signedParams).toEqual([result.message, ADDRESS]);
+});
+
+test("rejects valid-length signatures from the wrong message or wallet", async ({ page }) => {
+  const message = expectedSiweMessage(ADDRESS);
+  const wrongMessageSignature = await TEST_ACCOUNT.signMessage({ message: `${message} altered` });
+  const wrongWalletSignature = await OTHER_ACCOUNT.signMessage({ message });
+  await page.goto("/");
+
+  const errors = await page.evaluate(async ({ address, message, signatures }) => {
+    const modulePath = "/src/wallet/metamask.ts";
+    const { signSiweMessage } = await import(modulePath);
+    const attempt = async (signature: string) => {
+      const provider = {
+        async request({ method }: { method: string }) {
+          if (method === "eth_accounts") return [address];
+          if (method === "eth_chainId") return "0x12c";
+          if (method === "personal_sign") return signature;
+          throw new Error(`unexpected method: ${method}`);
+        },
+      };
+      try {
+        await signSiweMessage(provider, address, message);
+        return "resolved";
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    };
+    return {
+      wrongMessage: await attempt(signatures.wrongMessage),
+      wrongWallet: await attempt(signatures.wrongWallet),
+    };
+  }, {
+    address: ADDRESS,
+    message,
+    signatures: { wrongMessage: wrongMessageSignature, wrongWallet: wrongWalletSignature },
+  });
+
+  expect(errors.wrongMessage).toMatch(/signature/i);
+  expect(errors.wrongWallet).toMatch(/signature/i);
 });
 
 test("rejects signing when the active account or chain does not match", async ({ page }) => {
@@ -220,13 +269,15 @@ test("rolls back partial event registration and routes malformed events to onErr
     const modulePath = "/src/wallet/metamask.ts";
     const { observeMetaMask } = await import(modulePath);
     const partialListeners = new Map<string, (...args: unknown[]) => void>();
+    const removedEvents: string[] = [];
     const partialProvider = {
       request: async () => null,
       on(event: string, listener: (...args: unknown[]) => void) {
-        if (event === "chainChanged") throw new Error("chain listener unavailable");
         partialListeners.set(event, listener);
+        if (event === "chainChanged") throw new Error("chain listener unavailable");
       },
       removeListener(event: string, listener: (...args: unknown[]) => void) {
+        removedEvents.push(event);
         if (partialListeners.get(event) === listener) partialListeners.delete(event);
       },
     };
@@ -253,11 +304,12 @@ test("rolls back partial event registration and routes malformed events to onErr
     listeners.get("accountsChanged")?.(["malformed"]);
     listeners.get("chainChanged")?.("not-hex");
     unsubscribe();
-    return { registrationError, partialCount: partialListeners.size, detected, errors };
+    return { registrationError, partialCount: partialListeners.size, removedEvents, detected, errors };
   });
 
   expect(result.registrationError).toMatch(/chain listener/i);
   expect(result.partialCount).toBe(0);
+  expect(result.removedEvents).toEqual(["accountsChanged", "chainChanged"]);
   expect(result.detected).toEqual([]);
   expect(result.errors).toHaveLength(2);
 });

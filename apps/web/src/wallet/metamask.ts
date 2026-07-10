@@ -1,3 +1,5 @@
+import { verifyMessage, type Address, type Hex } from "viem";
+
 export const MFA_CHAIN_ID = 300;
 export const MFA_CHAIN_ID_HEX = "0x12c";
 
@@ -127,6 +129,16 @@ export async function signSiweMessage(
   if (typeof signature !== "string" || signature.length !== 132 || !SIGNATURE_PATTERN.test(signature)) {
     throw new Error("MetaMask returned an invalid signature");
   }
+  try {
+    const verified = await verifyMessage({
+      address: account as Address,
+      message,
+      signature: signature as Hex,
+    });
+    if (!verified) throw new Error("Signature account mismatch");
+  } catch {
+    throw new Error("MetaMask signature does not match the SIWE message and account");
+  }
   return signature;
 }
 
@@ -151,11 +163,20 @@ export function observeMetaMask(
       onError(error instanceof Error ? error : new Error(String(error)));
     }
   };
-  provider.on("accountsChanged", accountsChanged);
   try {
+    provider.on("accountsChanged", accountsChanged);
     provider.on("chainChanged", chainChanged);
   } catch (error) {
-    provider.removeListener("accountsChanged", accountsChanged);
+    try {
+      provider.removeListener("accountsChanged", accountsChanged);
+    } catch {
+      // Continue so both partially-installed listeners get a cleanup attempt.
+    }
+    try {
+      provider.removeListener("chainChanged", chainChanged);
+    } catch {
+      // Preserve the original registration error after attempting both removals.
+    }
     throw error;
   }
   return () => {
