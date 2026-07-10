@@ -65,14 +65,18 @@ export function useSession() {
     setState({ user, loading: false, error: null });
   };
 
+  const clearSession = useCallback(() => {
+    setAccessToken(null);
+    setState({ user: null, loading: false, error: null });
+  }, []);
+
   const logout = async () => {
     try {
       await authApi.logout();
     } catch {
       // Ignore errors on logout
     }
-    setAccessToken(null);
-    setState({ user: null, loading: false, error: null });
+    clearSession();
   };
 
   return {
@@ -82,6 +86,7 @@ export function useSession() {
     isAuthenticated: !!state.user,
     isAdmin: (state.user?.roles?.includes(UserRole.Admin) || state.user?.roles?.includes(UserRole.Owner)) ?? false,
     setTokens,
+    clearSession,
     logout,
     refetch: fetchUser,
   };

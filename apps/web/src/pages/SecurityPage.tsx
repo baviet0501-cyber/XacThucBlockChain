@@ -34,6 +34,10 @@ function isKnownTestnetChain(chainId: number | null) {
   return chainId !== null && KNOWN_TESTNET_CHAIN_IDS.has(chainId);
 }
 
+function isWalletBoundZkFactor(factor: FactorInfo) {
+  return factor.walletBound && (factor.type === "zk_passwordless" || factor.type === "zk_totp");
+}
+
 export function SecurityPage() {
   const POLL_INTERVAL_MS = 4000;
   const navigate = useNavigate();
@@ -42,8 +46,6 @@ export function SecurityPage() {
   const [loading, setLoading] = useState(true);
   const [revoking, setRevoking] = useState<string | null>(null);
   const [blockchainStatus, setBlockchainStatus] = useState<BlockchainStatusResponse | null>(null);
-  const [zkauthTreeMissing, setZkauthTreeMissing] = useState(false);
-  const zkpassRealProofs = import.meta.env.VITE_ZKPASS_REAL_PROOFS === "true";
 
   const fetchFactors = async () => {
     try {
@@ -80,26 +82,6 @@ export function SecurityPage() {
       void fetchFactors();
     }, POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [factors]);
-
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      const hasActiveZkAuth = factors.some(
-        (factor) => factor.type === "zk_totp" && factor.status === "active"
-      );
-      if (!hasActiveZkAuth) {
-        if (active) setZkauthTreeMissing(false);
-        return;
-      }
-      const { hasStoredZkAuthTree } = await import("../zkp/zkauth");
-      if (active) {
-        setZkauthTreeMissing(!hasStoredZkAuthTree());
-      }
-    })();
-    return () => {
-      active = false;
-    };
   }, [factors]);
 
   const handleRevoke = async (id: string) => {
@@ -199,23 +181,13 @@ export function SecurityPage() {
 
   const activeCount = factors.filter((f) => f.status === "active").length;
   const failedFactors = factors.filter((f) => f.status === "chain_failed");
+  const hasWalletBoundFactors = factors.some(isWalletBoundZkFactor);
   const chainBadgeKey: LocaleKey = blockchainStatus?.connected && isKnownTestnetChain(blockchainStatus.chainId)
     ? "demo.badge.testnet"
     : blockchainStatus?.anchorMode === "evm"
       ? "demo.badge.evm"
       : "demo.badge.blockchain";
-  const getEnrollRoute = (type: string) => {
-    switch (type) {
-      case "totp":
-        return "/enroll/totp";
-      case "zk_passwordless":
-        return "/enroll/zkpass";
-      case "zk_totp":
-        return "/enroll/zkauth";
-      default:
-        return "/enroll/totp";
-    }
-  };
+  const getEnrollRoute = () => "/enroll/wallet-mfa";
 
   return (
     <div className="space-y-8 animate-fade-in">
@@ -255,12 +227,8 @@ export function SecurityPage() {
             </div>
           </CardHeader>
           <div className="mb-3 flex flex-wrap gap-2">
-            <Badge variant={zkpassRealProofs ? "success" : "warning"} size="sm">
-              {zkpassRealProofs
-                ? t("demo.badge.zkpassRealProof")
-                : t("demo.badge.zkpassSimulatedProof")}
-            </Badge>
-            {zkpassRealProofs && <Badge variant="neutral" size="sm">{t("demo.badge.zkpassStubDisabled")}</Badge>}
+            <Badge variant="success" size="sm">{t("demo.badge.zkpassRealProof")}</Badge>
+            <Badge variant="neutral" size="sm">{t("demo.badge.zkpassStubDisabled")}</Badge>
           </div>
           <div className="grid gap-3 sm:grid-cols-3">
             <StatusStat
@@ -312,33 +280,12 @@ export function SecurityPage() {
                 <Button
                   size="sm"
                   variant="secondary"
-                  onClick={() => navigate(getEnrollRoute(factor.type))}
+                  onClick={() => navigate(getEnrollRoute())}
                 >
                   {t("security.retryEnroll")}
                 </Button>
               </div>
             ))}
-          </div>
-        </Card>
-      )}
-
-      {zkauthTreeMissing && (
-        <Card>
-          <CardHeader>
-            <div>
-              <CardTitle>{t("security.zkauthRecoveryTitle")}</CardTitle>
-              <CardDescription>
-                {t("security.zkauthRecoveryDesc")}
-              </CardDescription>
-            </div>
-            <Badge variant="warning" dot size="sm">
-              {t("security.statusPending")}
-            </Badge>
-          </CardHeader>
-          <div className="flex flex-col gap-3 rounded-xl border border-accent-yellow-200 bg-accent-yellow-50/60 p-4 dark:border-accent-yellow-500/20 dark:bg-accent-yellow-500/10 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-sm text-text-muted">
-              {t("security.zkauthRecoveryHint")}
-            </p>
           </div>
         </Card>
       )}
@@ -352,11 +299,20 @@ export function SecurityPage() {
               {t("security.activeCount", { n: activeCount })}
             </CardDescription>
           </div>
-          <Button size="sm" onClick={() => navigate("/enroll/totp")}>
+          <Button size="sm" onClick={() => navigate("/enroll/wallet-mfa")}>
             <Plus className="h-3.5 w-3.5" />
             {t("security.addFactor")}
           </Button>
         </CardHeader>
+
+        {hasWalletBoundFactors && (
+          <div className="mb-4 flex flex-col gap-3 rounded-xl border border-primary-200 bg-primary-50/60 p-4 dark:border-primary-500/20 dark:bg-primary-500/5 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-text-muted">{t("security.walletMfaAtomicGuidance")}</p>
+            <Button size="sm" variant="secondary" onClick={() => navigate("/recover-wallet")}>
+              {t("security.recoverRebind")}
+            </Button>
+          </div>
+        )}
 
         {loading ? (
           <div className="space-y-4">
@@ -381,6 +337,7 @@ export function SecurityPage() {
             {factors.map((f) => (
               <div
                 key={f.id}
+                data-factor-id={f.id}
                 className="flex items-start justify-between rounded-xl border border-border-default bg-surface-card-hover p-4 transition-all duration-150 hover:border-border-strong hover:bg-surface-card-active"
               >
                 <div className="flex items-start gap-4">
@@ -423,7 +380,7 @@ export function SecurityPage() {
                   </div>
                 </div>
 
-                {f.status === "active" && (
+                {f.status === "active" && !isWalletBoundZkFactor(f) && (
                   <Button
                     variant="danger"
                     size="sm"

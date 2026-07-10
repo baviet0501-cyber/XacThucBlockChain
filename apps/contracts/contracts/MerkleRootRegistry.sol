@@ -7,8 +7,19 @@ pragma solidity ^0.8.28;
 contract MerkleRootRegistry {
     // ─── Events ──────────────────────────────────────
     event RootSet(bytes32 indexed root, address indexed user, uint256 timestamp, uint256 chainId);
-    event RootRevoked(bytes32 indexed root, address indexed user, uint256 timestamp);
-    event ProofVerified(bytes32 indexed root, bytes32 indexed leaf, bool result, uint256 timestamp);
+    event RootRevoked(
+        bytes32 indexed root,
+        address indexed registeredUser,
+        address indexed revokedBy,
+        uint256 timestamp
+    );
+    event ProofVerified(
+        address indexed registeredUser,
+        bytes32 indexed root,
+        bytes32 indexed leaf,
+        bool result,
+        uint256 timestamp
+    );
 
     // ─── State ───────────────────────────────────────
     address public owner;
@@ -22,8 +33,13 @@ contract MerkleRootRegistry {
         uint256 usedCount;
     }
 
-    mapping(bytes32 => RootEntry) public roots;
-    bytes32[] public rootList;
+    struct RootKey {
+        address user;
+        bytes32 root;
+    }
+
+    mapping(address => mapping(bytes32 => RootEntry)) public roots;
+    RootKey[] public rootList;
 
     // ─── Modifiers ───────────────────────────────────
     modifier onlyOwner() {
@@ -40,34 +56,36 @@ contract MerkleRootRegistry {
 
     /// @notice Register a new Merkle root
     /// @param root The Merkle tree root hash
-    function setRoot(bytes32 root) external onlyOwner {
+    function setRoot(bytes32 root) external {
         require(root != bytes32(0), "MerkleRootRegistry: invalid root");
-        require(!roots[root].active, "MerkleRootRegistry: root already set");
+        RootEntry storage entry = roots[msg.sender][root];
+        require(!entry.active, "MerkleRootRegistry: root already set");
 
-        roots[root] = RootEntry({
-            root: root,
-            user: msg.sender,
-            active: true,
-            timestamp: block.timestamp,
-            chainId: block.chainid,
-            usedCount: 0
-        });
+        if (entry.user == address(0)) {
+            entry.root = root;
+            entry.user = msg.sender;
+            entry.chainId = block.chainid;
+            rootList.push(RootKey({ user: msg.sender, root: root }));
+        }
 
-        rootList.push(root);
+        entry.active = true;
+        entry.timestamp = block.timestamp;
         emit RootSet(root, msg.sender, block.timestamp, block.chainid);
     }
 
     /// @notice Verify a Merkle proof against a registered root
+    /// @param user The wallet that registered the root
     /// @param proof The Merkle proof (concatenated sibling hashes)
     /// @param root The registered Merkle root
     /// @param leaf The leaf hash to verify
     /// @return isValid Whether the proof is valid
     function verify(
+        address user,
         bytes32[] calldata proof,
         bytes32 root,
         bytes32 leaf
     ) external view returns (bool isValid) {
-        RootEntry memory entry = roots[root];
+        RootEntry memory entry = roots[user][root];
         require(entry.active, "MerkleRootRegistry: root not found");
 
         bytes32 computedHash = leaf;
@@ -84,43 +102,46 @@ contract MerkleRootRegistry {
 
     /// @notice Verify a Merkle proof with update (increments used count)
     function verifyAndConsume(
+        address user,
         bytes32[] calldata proof,
         bytes32 root,
         bytes32 leaf
     ) external returns (bool isValid) {
-        require(roots[root].user == msg.sender || msg.sender == owner,
-            "MerkleRootRegistry: not authorized");
+        require(msg.sender == user || msg.sender == owner, "MerkleRootRegistry: not authorized");
 
-        isValid = this.verify(proof, root, leaf);
+        isValid = this.verify(user, proof, root, leaf);
         if (isValid) {
-            roots[root].usedCount++;
+            roots[user][root].usedCount++;
         }
 
-        emit ProofVerified(root, leaf, isValid, block.timestamp);
+        emit ProofVerified(user, root, leaf, isValid, block.timestamp);
         return isValid;
     }
 
-    /// @notice Revoke a Merkle root
-    function revokeRoot(bytes32 root) external {
-        require(
-            roots[root].user == msg.sender || msg.sender == owner,
-            "MerkleRootRegistry: not authorized"
-        );
-        require(roots[root].active, "MerkleRootRegistry: not active");
+    /// @notice Revoke a wallet-scoped Merkle root
+    function revokeRoot(address user, bytes32 root) external {
+        require(msg.sender == user || msg.sender == owner, "MerkleRootRegistry: not authorized");
+        RootEntry storage entry = roots[user][root];
+        require(entry.active, "MerkleRootRegistry: not active");
 
-        roots[root].active = false;
-        emit RootRevoked(root, msg.sender, block.timestamp);
+        entry.active = false;
+        emit RootRevoked(root, entry.user, msg.sender, block.timestamp);
     }
 
-    /// @notice Get root details
-    function getRoot(bytes32 root) external view returns (
+    /// @notice Get wallet-scoped root details
+    function getRoot(address registeredUser, bytes32 root) external view returns (
         address user,
         bool active,
         uint256 timestamp,
         uint256 chainId,
         uint256 usedCount
     ) {
-        RootEntry memory r = roots[root];
+        RootEntry memory r = roots[registeredUser][root];
         return (r.user, r.active, r.timestamp, r.chainId, r.usedCount);
+    }
+
+    /// @notice Get total number of wallet-scoped root entries
+    function getRootCount() external view returns (uint256) {
+        return rootList.length;
     }
 }

@@ -34,6 +34,7 @@ const titleMap: Record<string, LocaleKey> = {
   "/register": "common.createAccount",
   "/enroll": "nav.enroll",
   "/enroll/totp": "nav.enrollTotp",
+  "/enroll/wallet-mfa": "nav.walletMfa",
   "/enroll/zkpass": "nav.enrollZkpass",
   "/enroll/zkauth": "nav.enrollZkauth",
   "/security": "nav.security",

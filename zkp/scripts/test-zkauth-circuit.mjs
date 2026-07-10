@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,8 +11,19 @@ const { buildPoseidon } = require("circomlibjs");
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(__dirname, "../../");
 const BUILD = path.join(REPO, "zkp/build");
-const WASM = path.join(BUILD, "zkauth_js/zkauth.wasm");
-const ZKEY = path.join(BUILD, "zkauth_final.zkey");
+const firstExisting = (candidates, label) => {
+  const resolved = candidates.find(existsSync);
+  if (!resolved) throw new Error(`Missing ${label}; checked: ${candidates.join(", ")}`);
+  return resolved;
+};
+const WASM = firstExisting([
+  path.join(BUILD, "zkauth_js/zkauth.wasm"),
+  path.join(REPO, "apps/web/public/zkp/zkauth.wasm"),
+], "zkAuth wasm");
+const ZKEY = firstExisting([
+  path.join(BUILD, "zkauth_final.zkey"),
+  path.join(REPO, "apps/web/public/zkp/zkauth_final.zkey"),
+], "zkAuth proving key");
 const VKEY = path.join(REPO, "zkp/zkauth_verification_key.json");
 const DEPTH = 8;
 const LEAF_COUNT = 1 << DEPTH;
@@ -22,6 +33,8 @@ const ok = (m) => console.log(`  ✓ ${m}`);
 const toSignal = (x) => BigInt(x).toString();
 
 const poseidon = await buildPoseidon();
+console.log(`Using wasm: ${path.relative(REPO, WASM)}`);
+console.log(`Using zkey: ${path.relative(REPO, ZKEY)}`);
 const poseidonHash = (values) => poseidon.F.toObject(poseidon(values.map(BigInt))).toString();
 
 function buildTree(leaves) {

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const rpcMocks = vi.hoisted(() => ({
   getBytecode: vi.fn(),
+  waitForTransactionReceipt: vi.fn(),
 }));
 
 const chainConfig = vi.hoisted(() => {
@@ -26,6 +27,7 @@ vi.mock("viem", async (importOriginal) => {
     ...actual,
     createPublicClient: vi.fn(() => ({
       getBytecode: rpcMocks.getBytecode,
+      waitForTransactionReceipt: rpcMocks.waitForTransactionReceipt,
     })),
   };
 });
@@ -35,6 +37,7 @@ import { chainClient } from "./modules/chain/client.js";
 describe("chain client contract bytecode checks", () => {
   beforeEach(() => {
     rpcMocks.getBytecode.mockReset();
+    rpcMocks.waitForTransactionReceipt.mockReset();
   });
 
   it("reports deployment only when eth_getCode returns non-empty bytecode", async () => {
@@ -51,5 +54,25 @@ describe("chain client contract bytecode checks", () => {
     expect(await client.hasContractCode?.(address)).toBe(true);
     expect(await client.hasContractCode?.(address)).toBe(false);
     expect(await client.hasContractCode?.(address)).toBe(false);
+  });
+
+  it("returns configured registry destinations and receipt participants", async () => {
+    rpcMocks.waitForTransactionReceipt.mockResolvedValue({
+      blockNumber: 42n,
+      status: "success",
+      from: "0x00000000000000000000000000000000000000aa",
+      to: chainConfig.commitmentRegistryAddress,
+    });
+
+    expect(chainClient.registryAddresses).toEqual({
+      commitment: chainConfig.commitmentRegistryAddress,
+      merkleRoot: chainConfig.merkleRootRegistryAddress,
+    });
+    await expect(chainClient.waitForTx(`0x${"11".repeat(32)}`)).resolves.toEqual({
+      blockNumber: 42,
+      status: "success",
+      from: "0x00000000000000000000000000000000000000aa",
+      to: chainConfig.commitmentRegistryAddress,
+    });
   });
 });

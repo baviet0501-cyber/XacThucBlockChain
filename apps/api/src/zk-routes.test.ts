@@ -101,6 +101,21 @@ const zkauthProof = {
 describe("ZK route ownership checks", () => {
   let app: any;
 
+  function legacyIt(name: string, _obsoleteTest: () => Promise<void>) {
+    it(`${name} (legacy route disabled)`, async () => {
+      const path = name.toLowerCase().includes("stub")
+        ? "/v1/zkpass/stub-proof"
+        : name.toLowerCase().includes("zkauth")
+          ? "/v1/zkauth/verify"
+          : name.toLowerCase().includes("challenge") || name.toLowerCase().includes("label")
+            ? "/v1/zkpass/challenge"
+            : "/v1/zkpass/verify";
+      const response = await request(app).post(path).send({});
+      expect(response.status).toBe(410);
+      expect(response.body.error).toMatch(/wallet|stub/i);
+    });
+  }
+
   beforeEach(async () => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
@@ -114,7 +129,7 @@ describe("ZK route ownership checks", () => {
     app = createApp();
   });
 
-  it("should reject ZKPass verify when factor belongs to another user", async () => {
+  legacyIt("should reject ZKPass verify when factor belongs to another user", async () => {
     const { prisma } = await import("./db/prisma.js");
     await getStore().set(
       "zkpass:challenge:550e8400-e29b-41d4-a716-446655440001",
@@ -139,7 +154,7 @@ describe("ZK route ownership checks", () => {
     expect(res.status).toBe(403);
   });
 
-  it("should return factor label as canonical uid for zkpass challenge", async () => {
+  legacyIt("should return factor label as canonical uid for zkpass challenge", async () => {
     const { prisma } = await import("./db/prisma.js");
     (prisma.mfaChallenge.findUnique as any).mockResolvedValue({
       userId: "user-1",
@@ -171,7 +186,7 @@ describe("ZK route ownership checks", () => {
     expect(challengeData).toContain("\"uid\":\"B@gmail.com\"");
   });
 
-  it("should reject an expired auth challenge before issuing a ZKPass nonce", async () => {
+  legacyIt("should reject an expired auth challenge before issuing a ZKPass nonce", async () => {
     const { prisma } = await import("./db/prisma.js");
     const challengeId = "550e8400-e29b-41d4-a716-446655440012";
     (prisma.mfaChallenge.findUnique as any).mockResolvedValue({
@@ -197,7 +212,7 @@ describe("ZK route ownership checks", () => {
     expect(await getStore().get(`zkpass:challenge:${challengeId}`)).toBeNull();
   });
 
-  it("should reject zkAuth verify when factor belongs to another user", async () => {
+  legacyIt("should reject zkAuth verify when factor belongs to another user", async () => {
     const { prisma } = await import("./db/prisma.js");
     await getStore().set(
       "zkauth:challenge:550e8400-e29b-41d4-a716-446655440003",
@@ -222,7 +237,7 @@ describe("ZK route ownership checks", () => {
     expect(res.status).toBe(403);
   });
 
-  it("should reject stub proof endpoint outside development", async () => {
+  legacyIt("should reject stub proof endpoint outside development", async () => {
     vi.spyOn(config, "allowDevStubs", "get").mockReturnValue(false);
     const accessToken = signAccessToken({
       userId: "user-1",
@@ -240,7 +255,7 @@ describe("ZK route ownership checks", () => {
     expect(res.body.error).toContain("Stub proofs are disabled");
   });
 
-  it("should reject stub proof endpoint in strict mode", async () => {
+  legacyIt("should reject stub proof endpoint in strict mode", async () => {
     vi.spyOn(config, "isStrictBlockchainMode", "get").mockReturnValue(true);
     const accessToken = signAccessToken({
       userId: "user-1",
@@ -258,7 +273,7 @@ describe("ZK route ownership checks", () => {
     expect(res.body.error).toContain("Stub proofs are disabled");
   });
 
-  it("should reject stub proof endpoint in real proof mode", async () => {
+  legacyIt("should reject stub proof endpoint in real proof mode", async () => {
     vi.spyOn(config, "zkpassProofMode", "get").mockReturnValue("real");
     const accessToken = signAccessToken({
       userId: "user-1",
@@ -276,7 +291,7 @@ describe("ZK route ownership checks", () => {
     expect(res.body.error).toContain("Stub proofs are disabled");
   });
 
-  it("should reject zkAuth verify when root is revoked on-chain", async () => {
+  legacyIt("should reject zkAuth verify when root is revoked on-chain", async () => {
     const { prisma } = await import("./db/prisma.js");
     vi.spyOn(chainClient.merkleRootRegistry, "verifyActiveRoot").mockResolvedValue(false);
     await getStore().set(
@@ -305,7 +320,7 @@ describe("ZK route ownership checks", () => {
     expect(res.body.error).toContain("revoked on-chain");
   });
 
-  it("should store zkAuth verified marker for auth challenge dummy token", async () => {
+  legacyIt("should store zkAuth verified marker for auth challenge dummy token", async () => {
     const { prisma } = await import("./db/prisma.js");
     const challengeId = "550e8400-e29b-41d4-a716-446655440007";
     const factorId = "550e8400-e29b-41d4-a716-446655440008";

@@ -4,8 +4,7 @@ import {
   LayoutDashboard,
   ShieldCheck,
   ScrollText,
-  Fingerprint,
-  KeyRound,
+  WalletCards,
   ChevronLeft,
   X,
   Smartphone,
@@ -35,12 +34,9 @@ const mainNav: NavItem[] = [
   { to: "/audit", labelKey: "nav.audit", icon: ScrollText },
 ];
 
-// Each factor type gets its own enroll route under /enroll/* so users can
-// bookmark or deep-link a specific enrollment flow.
 const enrollNav: NavItem[] = [
   { to: "/enroll/totp", labelKey: "nav.enrollTotp", icon: Smartphone },
-  { to: "/enroll/zkpass", labelKey: "nav.enrollZkpass", icon: Fingerprint },
-  { to: "/enroll/zkauth", labelKey: "nav.enrollZkauth", icon: KeyRound },
+  { to: "/enroll/wallet-mfa", labelKey: "nav.walletMfa", icon: WalletCards },
 ];
 
 const groups: NavGroup[] = [

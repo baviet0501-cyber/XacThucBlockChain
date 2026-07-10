@@ -4,14 +4,9 @@ import { prisma } from "../db/prisma.js";
 import {
   hashPassword,
   verifyPassword,
-  createTotpSecret,
-  encryptSecret,
   decryptSecret,
-  generateTotpQrUrl,
   verifyTotpToken,
   generateTotpToken,
-  createRecoveryCodes,
-  createRecoveryCodeHash,
   signAccessToken,
   signRefreshToken,
   verifyRefreshToken,
@@ -19,6 +14,11 @@ import {
   sha256Hex,
   randomId,
 } from "../security.js";
+import {
+  mintWalletEnrollmentToken,
+  verifyWalletEnrollmentToken,
+  walletEnrollmentStoreKey,
+} from "../wallet-tokens.js";
 import { getStore } from "../store.js";
 import { config } from "../config.js";
 import { authGuard } from "../middleware/auth.js";
@@ -26,6 +26,7 @@ import { wrap } from "../middleware/async.js";
 import { chainClient } from "./chain/client.js";
 import { createAuthEvent } from "./audit-anchor.js";
 import { normalizeZkAuthPublicSignals } from "../zkp/zkauth-proof.js";
+import { clearRefreshCookie, setRefreshCookie } from "../refresh-cookie.js";
 import {
   AppError,
   ErrorCodes,
@@ -35,7 +36,6 @@ import {
   type RegisterResponse,
   type AuthTokens,
   CHALLENGE_TTL_MINUTES,
-  SESSION_TTL_DAYS,
   MAX_MFA_ATTEMPTS,
   FactorType,
   FactorStatus,
@@ -95,36 +95,7 @@ const logoutSchema = z.object({
   allDevices: z.boolean().optional(),
 });
 
-const refreshCookieName = "refreshToken";
 const ZKPASS_REAL_CIRCUIT_VERSION = "v1.0.0";
-
-function refreshCookieValue(token: string) {
-  const maxAge = SESSION_TTL_DAYS * 24 * 60 * 60;
-  return [
-    `${refreshCookieName}=${encodeURIComponent(token)}`,
-    "HttpOnly",
-    "Path=/",
-    "SameSite=Lax",
-    `Max-Age=${maxAge}`,
-    config.isDev ? "" : "Secure",
-  ]
-    .filter(Boolean)
-    .join("; ");
-}
-
-function clearRefreshCookieValue() {
-  return [
-    `${refreshCookieName}=`,
-    "HttpOnly",
-    "Path=/",
-    "SameSite=Lax",
-    "Max-Age=0",
-    "Expires=Thu, 01 Jan 1970 00:00:00 GMT",
-    config.isDev ? "" : "Secure",
-  ]
-    .filter(Boolean)
-    .join("; ");
-}
 
 function readRefreshToken(req: { body?: unknown; headers: { cookie?: string | string[] | undefined } }) {
   const bodyToken = (req.body as { refreshToken?: string } | undefined)?.refreshToken;
@@ -136,17 +107,20 @@ function readRefreshToken(req: { body?: unknown; headers: { cookie?: string | st
   if (!cookieHeader) return undefined;
 
   const match = cookieHeader.match(
-    new RegExp(`(?:^|; )${refreshCookieName}=([^;]+)`)
+    new RegExp("(?:^|; )refreshToken=([^;]+)")
   );
   return match ? decodeURIComponent(match[1]) : undefined;
 }
 
-function setRefreshCookie(res: { setHeader: (name: string, value: string) => void }, token: string) {
-  res.setHeader("Set-Cookie", refreshCookieValue(token));
-}
-
-function clearRefreshCookie(res: { setHeader: (name: string, value: string) => void }) {
-  res.setHeader("Set-Cookie", clearRefreshCookieValue());
+async function createWalletEnrollmentToken(userId: string): Promise<string> {
+  const token = mintWalletEnrollmentToken({ userId });
+  const payload = verifyWalletEnrollmentToken(token);
+  await getStore().set(
+    walletEnrollmentStoreKey(payload.jti),
+    JSON.stringify({ userId }),
+    10 * 60 * 1000
+  );
+  return token;
 }
 
 // ─── Helpers ────────────────────────────────────────
@@ -171,6 +145,7 @@ function toFactorInfo(factor: any): FactorInfo {
     type: factor.type,
     status: factor.status,
     label: factor.label,
+    walletBound: Boolean(factor.walletBindingId),
     confirmedAt: factor.confirmedAt?.toISOString() ?? null,
     createdAt: factor.createdAt.toISOString(),
   };
@@ -238,8 +213,8 @@ async function createTokens(
         userId,
         tokenHash: sha256Hex(refreshToken),
 
-      factorsUsed: 1,
-      factorsRequired: 1,
+      factorsUsed: 2,
+      factorsRequired: 2,
       ipHash,
       userAgentHash: uaHash,
       expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
@@ -269,34 +244,12 @@ export function registerAuthRoutes(router: Router): Router {
 
       // Create user
       const passwordHash = await hashPassword(password);
-      const totpSecret = createTotpSecret();
-      const encrypted = encryptSecret(totpSecret, config.appEncryptionKey);
-      const recoveryCodes = createRecoveryCodes();
-
       const user = await prisma.user.create({
         data: {
           email,
           displayName,
           credentials: {
             create: { type: "password", passwordHash },
-          },
-          factors: {
-            create: {
-              type: FactorType.Totp,
-              status: FactorStatus.Pending,
-              label: config.issuerName,
-              secretCiphertext: encrypted.ciphertext,
-              secretIv: encrypted.iv,
-              secretTag: encrypted.tag,
-              keySalt: encrypted.salt,
-            },
-          },
-          recoveryCodes: {
-            create: await Promise.all(
-              recoveryCodes.map(async (code) => ({
-                codeHash: await createRecoveryCodeHash(code),
-              }))
-            ),
           },
         },
         include: { factors: true },
@@ -313,36 +266,14 @@ export function registerAuthRoutes(router: Router): Router {
         ua
       );
 
-      // Generate QR code
-      const qrUrl = generateTotpQrUrl(totpSecret, email);
-      const qrModule = await import("qrcode");
-      const qrCode = await qrModule.default.toDataURL(qrUrl);
-
-      const factor = user.factors[0];
-
-      // Issue tokens immediately so the freshly registered user can call
-      // authenticated routes (e.g. /factors/totp/confirm) without logging in
-      // again. Registration already verified password strength & email.
-      const tokens = await createTokens(
-        user.id,
-        user.email,
-        user.roles,
-        ip,
-        ua
-      );
+      const setupToken = await createWalletEnrollmentToken(user.id);
 
       const response: RegisterResponse = {
         user: toPublicUser(user),
-        accessToken: tokens.accessToken,
-        totpEnrollment: {
-          factorId: factor.id,
-          secret: totpSecret,
-          qrCode,
-          recoveryCodes,
-        },
+        status: "requires_wallet_enrollment",
+        setupToken,
       };
 
-      setRefreshCookie(res, tokens.refreshToken);
       res.status(201).json(response);
     })
   );
@@ -398,17 +329,28 @@ export function registerAuthRoutes(router: Router): Router {
         throw new AppError("AUTH_001", 401, "Invalid email or password");
       }
 
-      const activeFactors = user.factors;
+      const binding = await prisma.walletBinding.findUnique({
+        where: { userId: user.id },
+        include: { factors: { where: { status: FactorStatus.Active } } },
+      });
       const ipHash = sha256Hex(ip);
       const uaHash = sha256Hex(ua);
 
-      if (activeFactors.length > 0) {
+      if (binding?.status === "active") {
+        const walletFactors = binding.factors.filter(
+          (factor: any) =>
+            factor.walletBindingId === binding.id &&
+            (factor.type === FactorType.ZkPasswordless || factor.type === FactorType.ZkTotp)
+        );
+        if (walletFactors.length !== 2) {
+          throw new AppError("AUTH_005", 409, "Wallet MFA enrollment is incomplete");
+        }
         // Create MFA challenge
         const challenge = await prisma.mfaChallenge.create({
           data: {
             userId: user.id,
             requestId,
-            factorType: activeFactors[0].type,
+            factorType: FactorType.ZkPasswordless,
             ipHash,
             userAgentHash: uaHash,
             expiresAt: new Date(
@@ -430,49 +372,46 @@ export function registerAuthRoutes(router: Router): Router {
         const response: LoginResponse = {
           status: "requires_mfa",
           challengeId: challenge.id,
-          factors: activeFactors.map(toFactorInfo),
+          factors: walletFactors.map(toFactorInfo),
           expiresAt: challenge.expiresAt.toISOString(),
         };
 
         res.json(response);
       } else {
         // No MFA — direct login
-        const tokens = await createTokens(
-          user.id,
-          user.email,
-          user.roles,
-          ip,
-          ua
-        );
-
-        await prisma.user.update({
-          where: { id: user.id },
-          data: { lastLoginAt: new Date() },
+        if (binding) {
+          throw new AppError("AUTH_004", 409, "Wallet recovery is required before this account can enroll again");
+        }
+        const factorHistory = await prisma.factor.findMany({
+          where: {
+            userId: user.id,
+            type: { in: [FactorType.ZkPasswordless, FactorType.ZkTotp] },
+          },
+          select: { id: true },
+          take: 1,
         });
-
-        await createAuthEvent(
-          user.id,
-          "auth.login.success",
-          AuthEventOutcome.Success,
-          undefined,
-          requestId,
-          ip,
-          ua
-        );
-
+        if (factorHistory.length > 0) {
+          throw new AppError("AUTH_004", 409, "Wallet recovery is required for accounts with factor history");
+        }
+        const setupToken = await createWalletEnrollmentToken(user.id);
         const response: LoginResponse = {
-          status: "authenticated",
-          accessToken: tokens.accessToken,
-          user: toPublicUser(user),
+          status: "requires_wallet_enrollment",
+          setupToken,
         };
 
-        setRefreshCookie(res, tokens.refreshToken);
         res.json(response);
       }
     })
   );
 
   // ── Verify Challenge ──────────────────────────────
+  router.post(
+    "/auth/challenge/verify",
+    wrap(async () => {
+      throw new AppError("AUTH_005", 410, "Legacy single-factor verification is disabled; use ordered wallet MFA");
+    })
+  );
+
   router.post(
     "/auth/challenge/verify",
     wrap(async (req, res) => {
@@ -567,6 +506,16 @@ export function registerAuthRoutes(router: Router): Router {
         }
         if (factor.status !== "active") {
           throw new AppError("FACTOR_002", 400, "Factor is not active");
+        }
+        if (
+          factor.walletBindingId &&
+          (factor.type === FactorType.ZkPasswordless || factor.type === FactorType.ZkTotp)
+        ) {
+          throw new AppError(
+            "AUTH_004",
+            409,
+            "Wallet-bound ZK factors require the ordered wallet MFA flow"
+          );
         }
 
         await assertFactorAvailableOnChain(factor);
@@ -762,6 +711,21 @@ export function registerAuthRoutes(router: Router): Router {
           throw new AppError("AUTH_001", 401, "Invalid or expired refresh token");
         }
 
+        const sourceSession = await prisma.session.findFirst({
+          where: {
+            tokenHash: sha256Hex(refreshToken),
+            userId: payload.userId,
+            revokedAt: null,
+            expiresAt: { gt: new Date() },
+            factorsUsed: 2,
+            factorsRequired: 2,
+          },
+        });
+        const binding = await prisma.walletBinding.findUnique({ where: { userId: payload.userId } });
+        if (!sourceSession || binding?.status !== "active") {
+          throw new AppError("AUTH_001", 401, "Wallet MFA session required");
+        }
+
         const revoked = await prisma.session.updateMany({
           where: {
             tokenHash: sha256Hex(refreshToken),
@@ -818,6 +782,17 @@ export function registerAuthRoutes(router: Router): Router {
             } catch {
               // Token invalid, ignore
             }
+          } else if (req.user) {
+            // Cookie-less API clients can still revoke the session authenticated
+            // by their access token, invalidating its corresponding refresh token.
+            await prisma.session.updateMany({
+              where: {
+                id: req.user.sessionId,
+                userId: req.user.userId,
+                revokedAt: null,
+              },
+              data: { revokedAt: new Date() },
+            });
           }
         }
 

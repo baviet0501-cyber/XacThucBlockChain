@@ -1,197 +1,97 @@
-# Test results — baseline 2026-07-05, updated 2026-07-10
+# Test evidence — wallet-bound MFA update
 
-Last updated: 2026-07-10 (Asia/Saigon)
+Updated and verified: **2026-07-10**, clean commit **`b597ade`**. This file replaces the pre-wallet evidence narrative while retaining its status explicitly as historical.
 
-Workspace: `E:\DOANTN`
+## Evidence policy
 
-## Summary
+- Automated tests prove code behavior under test doubles/local tooling; they do not prove a real MetaMask extension, faucet-funded wallet, zkSync receipt or explorer state.
+- No transaction hash, contract address, gas value or screenshot is recorded unless produced after deployment of the wallet-scoped ABI.
+- Existing deployment records and historical tx hashes predate the wallet-scoped contract ABI. They are **legacy/pre-wallet only** and must not be reused as evidence for this release.
+- The automated matrix below was run from clean HEAD `b597ade`; manual wallet/testnet evidence remains a separate requirement.
 
-| Command | Exit code | Result | Evidence summary |
-| --- | ---: | --- | --- |
-| `npm run lint` | 0 | PASS | Shared build plus API/Web TypeScript checks passed. |
-| `npm run test` | 0 | PASS | Vitest API suite: 15 files, 123 tests passed. |
-| `npm run test:browser` | 0 | PASS | Playwright Chromium Poseidon/Vite regression: 1 test passed. |
-| `npm run test:contracts` | 0 | PASS | Hardhat suite: 15 tests passed. |
-| `npm run zk:test:zkauth` | 0 | PASS | Groth16 round trip passed; tampered root and nonce were rejected. |
-| `npm run build` | 0 | PASS | Shared, API and Web production builds passed. |
-| `npm run release:preflight` | 0 | PASS | API/Web real-proof modes matched and the verification key was present. |
+## Current automated verification
 
-## Automated verification details
-
-### API and TypeScript
-
-- Date: 2026-07-10.
-- Vitest: 15 files passed, 123 tests passed.
-- Added regression coverage that real chain operations remain disabled when
-  `BLOCKCHAIN_MODE=simulated`, even if RPC, key and contract addresses exist.
-- Added concurrent-request regressions: one MFA challenge can issue only one
-  session, and the final allowed attempt is reserved atomically.
-- Added factor reconciliation regressions: enrollment/revoke first compare
-  current contract state, and a receipt timeout is accepted only when the
-  expected on-chain state is already observable.
-- Expired challenges are transitioned with a conditional write, and the
-  ZKPass nonce endpoint rejects expiry before the browser spends time proving.
-- The development stub-proof endpoint has explicit regression coverage showing
-  HTTP 403 in real-proof mode.
-- Blockchain health now probes live chain ID/block number, while contract
-  deployment status checks bytecode with `eth_getCode` instead of inferring
-  connectivity/deployment from configuration alone.
-- Runtime simulated regression returned `blockchain: "simulated"`; after the
-  rotated-wallet deployment, strict runtime returned `status: "ok"` and
-  `blockchain: "connected"`.
-- Workspace lint passed for `packages/shared`, `apps/api` and `apps/web`.
-
-### Browser regression
-
-- Playwright Chromium: 1/1 passed.
-- The test imports `apps/web/src/zkp/zkauth.ts` through Vite and checks a known
-  Poseidon Merkle-root vector. This reproduces the browser boundary that
-  previously failed with `global is not defined`.
-- The Playwright server starts Vite directly, so the test does not copy or
-  modify ZKP artifacts.
-
-### Contracts and circuits
-
-- Hardhat: 15 passing.
-  - `AuthAuditTrail`: 8.
-  - `CommitmentRegistry`: 4.
-  - `MerkleRootRegistry`: 3.
-- zkAuth circuit:
-  - positive Groth16 prove/verify passed;
-  - tampered root rejected;
-  - tampered nonce rejected;
-  - four public signals bind nullifier, root, timestep and nonce.
-
-### Production build
-
-- Vite transformed 2,093 modules and completed the Web build in 4.68 seconds.
-- Largest chunk: `zkauth-CEbje3X8.js`, 1,911.08 kB
-  (888.49 kB gzip).
-- The earlier `assert`/`events` browser-externalization warnings were removed
-  by routing zkAuth to the browser-safe Poseidon entry.
-- Remaining build warning: a chunk is larger than 500 kB.
-
-## Manual browser evidence - 2026-07-10
-
-### zkAuth real-proof flow
-
-| Check | Result | Evidence |
+| Command | Status | Evidence |
 | --- | --- | --- |
-| QR usable in Google Authenticator | PASS | User scanned the generated QR and supplied a current code. |
-| Merkle generation/browser stability | PASS | The 256-leaf tree completed in the observed sampling window; Edge did not crash. |
-| Local tree encryption | PASS | `localStorage` contains a versioned PBKDF2-SHA256/AES-GCM envelope (`salt`, `iv`, `ciphertext`) and no legacy plaintext root. |
-| Wrong local passphrase | PASS | Decrypt returned `null`; UI rejected the attempt before proof verification. |
-| Wrong TOTP | PASS (local proof boundary) | Browser returned `null` in 305.2 ms and `apiDelta=0`; no Groth16 proof or verify request was produced. |
-| Correct TOTP/login | PASS | DB challenge was consumed and audit recorded `factor.zk_totp.verify.success`. |
-| Replay binding | PASS (automated + source review) | Circuit and API bind root, timestep, nonce and challenge marker; tampered nonce test failed verification. |
-| Secret/tree leakage | PASS | Enrollment/login request schemas contain root/proof/challenge data only; browser negative check emitted no API request. |
+| `npm run lint` | PASS | Workspace TypeScript/lint verification completed successfully. |
+| `npm run test` | PASS | API: **21 test files, 179/179 tests passed**. |
+| `npm run test:browser` | PASS | Browser: **38/38 tests passed**. |
+| `npm run test:contracts` | PASS | Contracts: **22/22 tests passed**. |
+| `npm run zk:test:zkauth` | PASS | Real Groth16 prove/verify passed; tampered Merkle root and tampered nonce were both rejected. |
+| `npm run build` | PASS | Shared package, API and production web build completed successfully. |
+| `npm run release:preflight` | PASS | Real-proof artifacts and release configuration preflight completed successfully. |
 
-Successful-login browser timings from Resource Timing:
+These counts supersede earlier snapshots such as 108, 109, 123, 147 and the earlier 31-browser-test result.
 
-- challenge request: 10.1 ms;
-- proof window (challenge response to verify request): 497.5 ms;
-- zkAuth verify API: 390.6 ms;
-- final challenge verify/session issue: 670.2 ms;
-- technical end-to-end: 1,563.9 ms;
-- WASM load: 5.9 ms; zkey load: 5.2 ms.
+## Automated security coverage expected
 
-DB challenge timing including human input was approximately 11.2 seconds.
+- SIWE: valid/invalid signature, wallet, domain, URI, chain 300, expiry, purpose and nonce replay.
+- Wallet proof token: short TTL, one-time use and binding to user, address, purpose and request context.
+- Bundle: version/scheme/size/schema validation; API stores/returns ciphertext only after valid wallet proof.
+- Enrollment: ZKPass and zkAuth public values bind their separate nonces; factor/binding remain pending until both wallet-owned chain registrations reconcile.
+- Ordered login: zkAuth cannot run before ZKPass; wrong secret/TOTP/tree/wallet/timestep and reused proof fail.
+- Timestep rollover: enrollment allows the actual leaf inside the 256-step tree; login refreshes server timestep after ZKPass.
+- Recovery: code one-time; recovery/setup tokens cannot access application APIs; rebind revoke/retry is idempotent.
+- Browser: account/network change and component unmount abort in-flight work; no passphrase/PBKDF2/stub switch/zkAuth localStorage key.
+- Contracts: wallet self-register/revoke, other wallet cannot revoke, owner emergency revoke, correct wallet in events and no raw email.
+- Reconciliation: a timeout with successful on-chain state activates once; failed/missing state remains retryable without duplicate factor/registration.
 
-### ZKPass real-proof login
+## Manual MetaMask and browser matrix
 
-| Check | Result | Evidence |
+All rows require a fresh run with MetaMask desktop and the wallet-scoped deployment.
+
+| Scenario | Status | Evidence required |
 | --- | --- | --- |
-| Real mode/stub disabled | PASS | Web and API use real mode; release preflight passed and proof payload was non-stub. |
-| Correct passphrase/login | PASS | User confirmed successful login; DB challenge was verified/consumed and audit recorded `factor.zk_passwordless.verify.success`. |
-| Passphrase excluded from Network | PASS | Captured request keys were `challengeId,uid` and `challengeId,factorId,proofData,token`; sensitive-field flags were false. |
-| Wrong passphrase on a fresh challenge | PASS | A fresh browser-generated real proof reached verification and was rejected with HTTP 401 in 947 ms; the page remained on the login flow. |
-| Fresh enrollment in this session | PENDING | The existing account already has an active real ZKPass factor; no revoke was performed. |
+| Connect/switch MetaMask to chain 300 | PENDING MANUAL | Screenshot of network/account, sanitized console/network trace. |
+| SIWE bind and direct wallet login | PENDING MANUAL | One-time nonce behavior; no reusable signature in logs. |
+| Email/password-started ordered login | PENDING MANUAL | Both ZKPass then zkAuth required before application session. |
+| QR scan in Google Authenticator | PENDING MANUAL | QR/Authenticator screenshot with TOTP secret redacted. |
+| Browser creates random ZK secret and commitment | PENDING MANUAL | Sanitized timing; Network contains no plaintext secret. |
+| MetaMask encrypts/decrypts bundle | PENDING MANUAL | Reject decrypt/wrong account; no plaintext/localStorage leak. |
+| Correct ZKPass proof | PENDING MANUAL | Proof success screenshot and proving duration. |
+| Wrong ZK secret | PENDING MANUAL | Rejected without session. |
+| Correct zkAuth TOTP/proof | PENDING MANUAL | Proof success screenshot and proving duration. |
+| Wrong/expired TOTP and wrong tree | PENDING MANUAL | Rejected without session. |
+| Account/network change mid-flow | PENDING MANUAL | Flow aborted and proof/tx not accepted. |
+| Recovery code + new-wallet rebind | PENDING MANUAL | Recovery token cannot enter app; code cannot be reused. |
+| Lost-wallet/emergency recovery limitation | PENDING MANUAL | Document operator/service-wallet dependency and user experience. |
 
-Sanitized Network evidence for the negative run:
+Network inspection must confirm that requests do not contain ZK secret, TOTP generator secret, six-digit TOTP code, plaintext tree, proof witness, wallet private key or recovery code after it is consumed. Ciphertext, public proof inputs, Groth16 proof and transaction hash are expected.
 
-- `/v1/zkpass/challenge`: request keys `uid,challengeId`, HTTP 200;
-- `/v1/auth/challenge/verify`: request keys
-  `challengeId,factorId,token,proofData`, HTTP 401;
-- neither request contained a password/passphrase, private key, TOTP secret or
-  zkAuth tree field/value.
+## Strict zkSync Era Sepolia matrix
 
-The successful ZKPass challenge was created at
-`2026-07-10T04:38:15.518Z` and consumed at
-`2026-07-10T04:38:28.476Z` (about 13.0 seconds including user interaction).
+Required network: zkSync Era Sepolia, `chainId=300`, `BLOCKCHAIN_MODE=strict`.
 
-## Safety fix discovered during manual testing
+| Item | Status | Value/evidence |
+| --- | --- | --- |
+| New `CommitmentRegistry` address | PENDING MANUAL | Do not use tracked pre-wallet address. |
+| New `MerkleRootRegistry` address | PENDING MANUAL | Do not use tracked pre-wallet address. |
+| `AuthAuditTrail` address | PENDING MANUAL | Record deployment/version explicitly. |
+| ZKPass register tx/hash/gas/explorer | PENDING MANUAL | Owner must equal the user MetaMask address. |
+| zkAuth root set tx/hash/gas/explorer | PENDING MANUAL | Owner must equal the user MetaMask address. |
+| Commitment/root revoke tx/hash/gas | PENDING MANUAL | Other wallet revoke must fail. |
+| Audit anchor tx/hash/gas/explorer | PENDING MANUAL | Event contains hashes only, no raw email. |
+| Timeout-after-mining reconciliation | PENDING MANUAL | Retry activates same factors without duplicate registration. |
+| Failed/missing receipt retry | PENDING MANUAL | Remains pending/retryable; DB matches chain. |
+| `/blockchain/status` | PENDING MANUAL | `connected=true`, `chainId=300`, fresh RPC block number. |
 
-Before the fix, complete chain credentials made `chainClient.enabled=true` even
-when `BLOCKCHAIN_MODE=simulated`, so factor enrollment/revoke could submit a
-real testnet transaction. The client, health route and blockchain status route
-now require explicit strict mode for real chain access. Regression tests pass.
+## Historical evidence (legacy/pre-wallet; not release evidence)
 
-No factor revoke or re-enrollment transaction was sent during the simulated
-manual flow.
+The 2026-07-05/earlier manual run exercised separate passphrase-based ZKPass, locally encrypted zkAuth tree and an older registry ABI. Its QR, passphrase negative case, old contract addresses, tx hashes and gas values remain useful as project history only. They do **not** demonstrate:
 
-The clean wrong-passphrase event was stored with `anchorStatus=simulated`,
-`txHash=null` and `chainId=null`. The exposed test wallet was subsequently
-rotated before the funded strict-mode deployment below.
+- random wallet-encrypted ZK secret;
+- unified two-proof ordering;
+- SIWE and scoped recovery;
+- wallet-scoped chain ownership;
+- the new receipt reconciliation behavior.
 
-## Strict zkSync Sepolia evidence — chain ID 300
+Therefore those values were intentionally removed from the active evidence tables rather than relabeled as current results.
 
-Deployment wallet: `0xaab70715D40403eb43842CCB813b805EFAc69496`.
-No private key is recorded in this document.
+## Performance and security limitations to measure
 
-### Contract deployment
-
-| Contract | Address | Deploy tx | Gas used | Result |
-| --- | --- | --- | ---: | --- |
-| AuthAuditTrail | [`0x4350…2dFe`](https://sepolia.explorer.zksync.io/address/0x4350902ebA12DE31463914C9b86702DE52612dFe) | [`0xa37c…5b43`](https://sepolia.explorer.zksync.io/tx/0xa37c7d0505183db3e42a2270191dd14c449e6cc82c722890172e3e43523f5b43) | 135,146 | success, block 7,842,664 |
-| CommitmentRegistry | [`0x0853…626c`](https://sepolia.explorer.zksync.io/address/0x08530699f798Fdb3B7f9edaaE6c8A5AfDFa2626c) | [`0x09ef…9741`](https://sepolia.explorer.zksync.io/tx/0x09ef72dd6e153fa05a6ad562a839212f00c426754cec78e733cd7a141bc39741) | 118,068 | success, block 7,842,667 |
-| MerkleRootRegistry | [`0x5e6c…A056`](https://sepolia.explorer.zksync.io/address/0x5e6c0633325a7159759B8D73b62Ac920eEF6A056) | [`0x6cef…d82a`](https://sepolia.explorer.zksync.io/tx/0x6cef3d7a40f451bc82efcad357d1579ce21904153278def433d931809959d82a) | 118,036 | success, block 7,842,668 |
-
-RPC bytecode checks returned non-empty code for all three addresses.
-`GET /v1/blockchain/status` returned `connected=true`, `chainId=300`, a live
-block number, `anchorMode=evm`, and `deployed=true` for every contract.
-
-Explorer source-code verification was attempted best-effort but skipped by the
-local zkSync compiler plugin with `No chunk id map found`. This does not change
-the successful receipts or bytecode evidence; explorer source verification is
-still pending.
-
-### Register, revoke and audit transactions
-
-| Action | Tx | Gas used | Fee (test ETH) | Postcondition |
-| --- | --- | ---: | ---: | --- |
-| Audit event anchor | [`0xe00e…6b8d`](https://sepolia.explorer.zksync.io/tx/0xe00eac947381232b744de442918519666b57996b0b7502f6f1556a2d10786b8d) | 149,678 | 0.00000374195 | DB `anchored`; contract `verifyEvent=true` |
-| Commitment register | [`0xd16e…67ab`](https://sepolia.explorer.zksync.io/tx/0xd16e41dcb1b7b9d18f0e26d3cdca486535bc63005a42c84b46416baa608567ab) | 160,129 | 0.000004003225 | commitment active |
-| Commitment revoke | [`0xc8ff…870c`](https://sepolia.explorer.zksync.io/tx/0xc8ff87d0e903c6020f36d214f9f2db845c523d68518552590c96c0e069fe870c) | 86,227 | 0.000002155675 | commitment inactive; DB factor revoked |
-| zkAuth root set | [`0x0131…ebdf`](https://sepolia.explorer.zksync.io/tx/0x0131e3412366dc97feb8048e3fd8ea581b1f1e352d447ac81682688524cbebdf) | 143,117 | 0.000003577925 | root active on chain 300 |
-| zkAuth root revoke | [`0x882a…8086`](https://sepolia.explorer.zksync.io/tx/0x882a7097ad13a3dc7d60e88a86a73975799892847d5aa1285bff7188cb1f8086) | 86,227 | 0.000002155675 | root inactive; DB factor revoked |
-
-### Live reconciliation evidence
-
-- Simulated “receipt timeout but mined” commitment register:
-  [`0x7554…e598`](https://sepolia.explorer.zksync.io/tx/0x75544bb0444ba4dba2ff42d9b5241314309587652922c20be667e54e76fae598),
-  gas 152,214. DB was deliberately left `chain_failed`; API retry observed the
-  active commitment, changed DB to `active`, returned HTTP 201, and wallet nonce
-  did not increase.
-- Simulated mined revoke with stale DB:
-  [`0x565c…27e7`](https://sepolia.explorer.zksync.io/tx/0x565cd96e5849dbe9e019adc515347a7e5d0c04fbdff1040fcc3b5667cc2427e7),
-  gas 86,233. API retry observed the inactive commitment, changed DB to
-  `revoked`, returned HTTP 200, and sent no duplicate transaction.
-- Audit reconciliation retried one already-mined `failed` event and one new
-  `queued` event. Summary: `retried=2`, `anchored=2`, `failed=0`; wallet nonce
-  increased by exactly one. The new anchor is
-  [`0x07cb…18a5`](https://sepolia.explorer.zksync.io/tx/0x07cbb70c8897dbbff21d1cb8cf0e2061d14c5d5162f1ef15cd1d853fb28d18a5),
-  gas 133,829, block 7,842,699.
-
-Remaining presentation evidence: capture explorer/browser screenshots without
-secrets, recovery codes or passphrases.
-
-## Known limitations
-
-- zkAuth production chunk remains large at approximately 1.91 MB.
-- Browser proving cost depends on CPU, cache state and artifact download time.
-- The public deterministic ZKPass commitment permits offline passphrase
-  guessing; production enrollment needs a high-entropy secret, a per-factor
-  random salt and a memory-hard KDF, followed by re-enrollment of old factors.
-- `npm install` reports existing dependency vulnerabilities; no automatic
-  `npm audit fix` was applied because it could introduce unrelated breaking
-  upgrades.
+- The credential bundle encryption RPC is MetaMask-specific and deprecated/legacy.
+- The 256-step zkAuth tree covers about 128 minutes; re-enrollment is required after expiry.
+- Once wallet/browser compromise exposes the decrypted tree, a six-digit TOTP search is feasible; the two proofs are not fully independent under client compromise.
+- The production web build at `b597ade` emitted `index-CF-5KOmR.js` at **559.42 kB** (**165.96 kB gzip**) and `zkauth-BVFo3-V6.js` at **1,909.08 kB** (**887.84 kB gzip**). Vite warned that chunks exceeded the 500 kB threshold.
+- Groth16 WASM/zkey downloads and proving can consume substantial bandwidth, CPU and RAM. The chunk sizes above are automated build evidence; per-proof wall time and peak-memory observations still require the real demo machine.
+- Gas estimates from old ABI are invalid for the new registry. Record fresh `gasUsed` from receipts.

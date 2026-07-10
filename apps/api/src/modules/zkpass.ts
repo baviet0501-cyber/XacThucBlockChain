@@ -41,6 +41,16 @@ const verifyProofSchema = z.object({
 });
 
 export function registerZKPassRoutes(router: Router): Router {
+  router.post("/zkpass/challenge", wrap(async () => {
+    throw new AppError("AUTH_005", 410, "Legacy ZKPass authentication is disabled; use ordered wallet MFA");
+  }));
+  router.post("/zkpass/verify", wrap(async () => {
+    throw new AppError("AUTH_005", 410, "Legacy ZKPass authentication is disabled; use ordered wallet MFA");
+  }));
+  router.post("/zkpass/stub-proof", wrap(async () => {
+    throw new AppError("AUTH_005", 410, "ZKPass stub proofs are disabled; use real ordered wallet MFA proofs");
+  }));
+
   // ── Create ZKPass Challenge ──────────────────────
   router.post(
     "/zkpass/challenge",
