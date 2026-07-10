@@ -206,14 +206,15 @@ Các bước tiếp theo nếu muốn đẩy sâu hơn:
 
 ## 8. Chốt trạng thái hiện tại
 
-Trạng thái hiện tại của project:
+Trạng thái được tái xác minh trên zkSync Sepolia ngày 2026-07-10:
 
 - đủ cho đồ án
 - đủ cho demo
-- đủ cho release rehearsal testnet
+- đủ cho rehearsal testnet trên nhánh hiện tại
 - đủ để gọi là ứng dụng MFA có tích hợp blockchain thật
 
 Nhưng:
 
+- receipt, bytecode, register/revoke, audit anchoring và reconciliation đã được kiểm tra trên chain ID 300; explorer source verification còn pending
 - chưa phải hệ xác thực full on-chain
 - chưa phải trustless auth hoàn toàn
