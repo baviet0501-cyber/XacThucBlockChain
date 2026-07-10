@@ -51,7 +51,7 @@ describe("AuthAuditTrail", function () {
   });
 
   it("should reject duplicate event hash", async function () {
-    const { contract } = await deployFixture();
+    const { contract, owner } = await deployFixture();
     const eventHash = ethers.keccak256(ethers.toUtf8Bytes("test-event"));
 
     await contract.anchorEvent(eventHash);
@@ -118,25 +118,24 @@ describe("CommitmentRegistry", function () {
   }
 
   it("should register and verify commitment", async function () {
-    const { contract } = await deployFixture();
+    const { contract, owner } = await deployFixture();
     const commitment = ethers.keccak256(ethers.toUtf8Bytes("UID:salt"));
 
     const uidHash = ethers.sha256(ethers.toUtf8Bytes("uidHash123"));
     await contract.register(commitment, uidHash);
-    const active = await contract.verify(commitment);
+    const active = await contract.verify(owner.address, commitment);
     expect(active).to.be.true;
   });
 
   it("should revoke commitment", async function () {
-    const { contract } = await deployFixture();
+    const { contract, owner } = await deployFixture();
     const commitment = ethers.keccak256(ethers.toUtf8Bytes("UID:salt"));
 
     const uidHash = ethers.sha256(ethers.toUtf8Bytes("uidHash123"));
     await contract.register(commitment, uidHash);
-    // Revocation check: registrations[commitment].user == msg.sender || owner.
-    // register() stores user = msg.sender = owner, so owner can revoke.
-    await contract.revoke(commitment);
-    const active = await contract.verify(commitment);
+    // register() stores the entry under msg.sender, and the owner can revoke it.
+    await contract.revoke(owner.address, commitment);
+    const active = await contract.verify(owner.address, commitment);
     expect(active).to.be.false;
   });
 
@@ -145,7 +144,7 @@ describe("CommitmentRegistry", function () {
     const commitment = ethers.keccak256(ethers.toUtf8Bytes("UID:salt"));
     const uidHash = ethers.sha256(ethers.toUtf8Bytes("uidHash123"));
     await contract.connect(user1).register(commitment, uidHash);
-    expect((await contract.getRegistration(commitment)).user).to.equal(user1.address);
+    expect((await contract.getRegistration(user1.address, commitment)).user).to.equal(user1.address);
   });
 });
 
@@ -163,7 +162,7 @@ describe("MerkleRootRegistry", function () {
     const root = ethers.keccak256(ethers.toUtf8Bytes("merkle-root"));
 
     await contract.setRoot(root);
-    const info = await contract.getRoot(root);
+    const info = await contract.getRoot(owner.address, root);
     expect(info.user).to.equal(owner.address);
     expect(info.active).to.be.true;
   });
@@ -172,6 +171,6 @@ describe("MerkleRootRegistry", function () {
     const { contract, user1 } = await deployFixture();
     const root = ethers.keccak256(ethers.toUtf8Bytes("merkle-root"));
     await contract.connect(user1).setRoot(root);
-    expect((await contract.getRoot(root)).user).to.equal(user1.address);
+    expect((await contract.getRoot(user1.address, root)).user).to.equal(user1.address);
   });
 });

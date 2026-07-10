@@ -43,14 +43,20 @@ const COMMITMENT_REGISTRY_ABI = [
   {
     type: "function",
     name: "revoke",
-    inputs: [{ name: "commitment", type: "bytes32" }],
+    inputs: [
+      { name: "user", type: "address" },
+      { name: "commitment", type: "bytes32" },
+    ],
     outputs: [],
     stateMutability: "nonpayable",
   },
   {
     type: "function",
     name: "verify",
-    inputs: [{ name: "commitment", type: "bytes32" }],
+    inputs: [
+      { name: "user", type: "address" },
+      { name: "commitment", type: "bytes32" },
+    ],
     outputs: [{ name: "active", type: "bool" }],
     stateMutability: "view",
   },
@@ -60,7 +66,10 @@ const MERKLE_ROOT_REGISTRY_ABI = [
   {
     type: "function",
     name: "getRoot",
-    inputs: [{ name: "root", type: "bytes32" }],
+    inputs: [
+      { name: "user", type: "address" },
+      { name: "root", type: "bytes32" },
+    ],
     outputs: [
       { name: "user", type: "address" },
       { name: "active", type: "bool" },
@@ -80,7 +89,10 @@ const MERKLE_ROOT_REGISTRY_ABI = [
   {
     type: "function",
     name: "revokeRoot",
-    inputs: [{ name: "root", type: "bytes32" }],
+    inputs: [
+      { name: "user", type: "address" },
+      { name: "root", type: "bytes32" },
+    ],
     outputs: [],
     stateMutability: "nonpayable",
   },
@@ -88,6 +100,7 @@ const MERKLE_ROOT_REGISTRY_ABI = [
     type: "function",
     name: "verify",
     inputs: [
+      { name: "user", type: "address" },
       { name: "proof", type: "bytes32[]" },
       { name: "root", type: "bytes32" },
       { name: "leaf", type: "bytes32" },
@@ -294,7 +307,7 @@ export const chainClient = {
         address: address as `0x${string}`,
         abi: COMMITMENT_REGISTRY_ABI,
         functionName: "revoke",
-        args: [padBytes32(commitment)],
+        args: [getAccount().address, padBytes32(commitment)],
         account: getAccount(),
         chain: configuredChain,
       });
@@ -309,7 +322,7 @@ export const chainClient = {
           address: address as `0x${string}`,
           abi: COMMITMENT_REGISTRY_ABI,
           functionName: "verify",
-          args: [padBytes32(commitment)],
+          args: [getAccount().address, padBytes32(commitment)],
         });
         return Boolean(active);
       } catch {
@@ -342,7 +355,7 @@ export const chainClient = {
         address: address as `0x${string}`,
         abi: MERKLE_ROOT_REGISTRY_ABI,
         functionName: "revokeRoot",
-        args: [padBytes32(root)],
+        args: [getAccount().address, padBytes32(root)],
         account: getAccount(),
         chain: configuredChain,
       });
@@ -356,7 +369,7 @@ export const chainClient = {
           address: address as `0x${string}`,
           abi: MERKLE_ROOT_REGISTRY_ABI,
           functionName: "getRoot",
-          args: [padBytes32(root)],
+          args: [getAccount().address, padBytes32(root)],
         });
         return Boolean(result[1]);
       } catch {
