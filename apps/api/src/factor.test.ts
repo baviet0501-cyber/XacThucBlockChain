@@ -143,6 +143,42 @@ describe("Factor API", () => {
       expect(JSON.stringify(capturedWhere.status)).toContain("pending_revoke");
       expect(JSON.stringify(capturedWhere.status)).toContain("chain_failed");
     });
+
+    it("serializes only a wallet-bound boolean without leaking the internal binding id", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      (prisma.factor.findMany as any).mockResolvedValue([
+        {
+          id: "bound-zkp",
+          type: "zk_passwordless",
+          status: "active",
+          label: "wallet",
+          walletBindingId: "internal-binding-id",
+          confirmedAt: null,
+          createdAt: new Date("2026-07-10T00:00:00.000Z"),
+        },
+        {
+          id: "legacy-zkp",
+          type: "zk_passwordless",
+          status: "active",
+          label: "legacy",
+          walletBindingId: null,
+          confirmedAt: null,
+          createdAt: new Date("2026-07-10T00:00:00.000Z"),
+        },
+      ]);
+
+      const response = await request(app)
+        .get("/v1/factors")
+        .set("Authorization", "Bearer mock-token");
+
+      expect(response.status).toBe(200);
+      expect(response.body.factors).toEqual([
+        expect.objectContaining({ id: "bound-zkp", walletBound: true }),
+        expect.objectContaining({ id: "legacy-zkp", walletBound: false }),
+      ]);
+      expect(JSON.stringify(response.body)).not.toContain("walletBindingId");
+      expect(JSON.stringify(response.body)).not.toContain("internal-binding-id");
+    });
   });
 
   describeLegacyDisabled("POST /v1/factors/totp/enroll", () => {

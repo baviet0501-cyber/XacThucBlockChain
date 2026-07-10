@@ -167,24 +167,63 @@ test("security page replaces wallet-bound single-factor revoke with atomic recov
       contentType: "application/json",
       body: JSON.stringify({
         factors: [
-          { id: "zkp", type: "zk_passwordless", status: "active", label: "wallet", confirmedAt: null, createdAt: "2026-07-10T00:00:00.000Z" },
-          { id: "zka", type: "zk_totp", status: "active", label: "zkAuth-300", confirmedAt: null, createdAt: "2026-07-10T00:00:00.000Z" },
-          { id: "totp", type: "totp", status: "active", label: "legacy", confirmedAt: null, createdAt: "2026-07-10T00:00:00.000Z" },
+          { id: "zkp", type: "zk_passwordless", status: "active", label: "Bound ZKPass", walletBound: true, confirmedAt: null, createdAt: "2026-07-10T00:00:00.000Z" },
+          { id: "zka", type: "zk_totp", status: "active", label: "Bound zkAuth", walletBound: true, confirmedAt: null, createdAt: "2026-07-10T00:00:00.000Z" },
+          { id: "legacy-zkp", type: "zk_passwordless", status: "active", label: "Legacy ZKPass", walletBound: false, confirmedAt: null, createdAt: "2026-07-10T00:00:00.000Z" },
+          { id: "totp", type: "totp", status: "active", label: "Legacy TOTP", walletBound: false, confirmedAt: null, createdAt: "2026-07-10T00:00:00.000Z" },
         ],
         mfaRequired: true,
       }),
     });
+  });
+  await page.route("**/v1/factors/legacy-zkp", (route) => {
+    apiCalls.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "revoked" }) });
   });
   await page.route("**/v1/blockchain/status", (route) => route.fulfill({ status: 500, body: "{}" }));
   await page.goto("/");
   await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).mountSecurity());
 
   await expect(page.getByRole("button", { name: /recover.*rebind/i })).toBeVisible();
-  await expect(page.getByRole("button", { name: /revoke/i })).toHaveCount(1);
+  await expect(page.locator('[data-factor-id="zkp"]').getByRole("button", { name: /revoke/i })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /revoke/i })).toHaveCount(2);
+  await page.locator('[data-factor-id="legacy-zkp"]').getByRole("button", { name: /revoke/i }).click();
+  await expect.poll(() => apiCalls).toContain("/v1/factors/legacy-zkp");
   await page.getByRole("button", { name: /recover.*rebind/i }).click();
   await expect(page.getByTestId("location")).toHaveText("/recover-wallet");
   expect(apiCalls).not.toContain("/v1/factors/zkp/revoke");
   expect(apiCalls).not.toContain("/v1/factors/zka/revoke");
+});
+
+test("security page keeps migration revoke for legacy unbound ZK without recovery routing", async ({ page }) => {
+  const apiCalls: string[] = [];
+  await page.route("**/v1/factors", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({
+      factors: [{
+        id: "legacy-zka",
+        type: "zk_totp",
+        status: "active",
+        label: "Legacy zkAuth",
+        walletBound: false,
+        confirmedAt: null,
+        createdAt: "2026-07-10T00:00:00.000Z",
+      }],
+      mfaRequired: true,
+    }),
+  }));
+  await page.route("**/v1/factors/legacy-zka", (route) => {
+    apiCalls.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "revoked" }) });
+  });
+  await page.route("**/v1/blockchain/status", (route) => route.fulfill({ status: 500, body: "{}" }));
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).mountSecurity());
+
+  await expect(page.getByRole("button", { name: /recover.*rebind/i })).toHaveCount(0);
+  await page.locator('[data-factor-id="legacy-zka"]').getByRole("button", { name: /revoke/i }).click();
+  await expect.poll(() => apiCalls).toContain("/v1/factors/legacy-zka");
 });
 
 test("account change during enrollment prevents prepare and completion", async ({ page }) => {

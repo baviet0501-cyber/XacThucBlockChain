@@ -34,6 +34,10 @@ function isKnownTestnetChain(chainId: number | null) {
   return chainId !== null && KNOWN_TESTNET_CHAIN_IDS.has(chainId);
 }
 
+function isWalletBoundZkFactor(factor: FactorInfo) {
+  return factor.walletBound && (factor.type === "zk_passwordless" || factor.type === "zk_totp");
+}
+
 export function SecurityPage() {
   const POLL_INTERVAL_MS = 4000;
   const navigate = useNavigate();
@@ -177,9 +181,7 @@ export function SecurityPage() {
 
   const activeCount = factors.filter((f) => f.status === "active").length;
   const failedFactors = factors.filter((f) => f.status === "chain_failed");
-  const hasWalletBoundFactors = factors.some(
-    (factor) => factor.type === "zk_passwordless" || factor.type === "zk_totp"
-  );
+  const hasWalletBoundFactors = factors.some(isWalletBoundZkFactor);
   const chainBadgeKey: LocaleKey = blockchainStatus?.connected && isKnownTestnetChain(blockchainStatus.chainId)
     ? "demo.badge.testnet"
     : blockchainStatus?.anchorMode === "evm"
@@ -335,6 +337,7 @@ export function SecurityPage() {
             {factors.map((f) => (
               <div
                 key={f.id}
+                data-factor-id={f.id}
                 className="flex items-start justify-between rounded-xl border border-border-default bg-surface-card-hover p-4 transition-all duration-150 hover:border-border-strong hover:bg-surface-card-active"
               >
                 <div className="flex items-start gap-4">
@@ -377,7 +380,7 @@ export function SecurityPage() {
                   </div>
                 </div>
 
-                {f.status === "active" && f.type !== "zk_passwordless" && f.type !== "zk_totp" && (
+                {f.status === "active" && !isWalletBoundZkFactor(f) && (
                   <Button
                     variant="danger"
                     size="sm"

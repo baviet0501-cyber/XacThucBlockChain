@@ -164,6 +164,7 @@ export function registerFactorRoutes(router: Router): Router {
           type: f.type,
           status: f.status,
           label: f.label,
+          walletBound: Boolean(f.walletBindingId),
           confirmedAt: f.confirmedAt?.toISOString() ?? null,
           createdAt: f.createdAt.toISOString(),
         })),

@@ -182,6 +182,7 @@ function toFactorInfo(factor: any): FactorInfo {
     type: factor.type,
     status: factor.status,
     label: factor.label,
+    walletBound: Boolean(factor.walletBindingId),
     confirmedAt: factor.confirmedAt?.toISOString() ?? null,
     createdAt: factor.createdAt.toISOString(),
   };

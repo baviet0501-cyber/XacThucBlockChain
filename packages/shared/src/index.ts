@@ -99,6 +99,8 @@ export interface FactorInfo {
   type: FactorType;
   status: FactorStatus;
   label: string | null;
+  /** Public classification only; the internal wallet binding identifier is never serialized. */
+  walletBound: boolean;
   confirmedAt: string | null;
   createdAt: string;
 }
