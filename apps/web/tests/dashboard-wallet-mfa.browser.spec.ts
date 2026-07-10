@@ -22,10 +22,23 @@ const activePair: FactorInfo[] = [
   },
 ];
 
+interface FactorResponseController {
+  current: unknown[] | "error";
+}
+
+interface AuthenticatedApiController {
+  factors: FactorResponseController;
+  walletEnrollmentCalls: string[];
+}
+
 async function installAuthenticatedApi(
   page: Page,
-  factors: unknown[] | "error",
-) {
+  initialFactors: unknown[] | "error",
+): Promise<AuthenticatedApiController> {
+  const controller: AuthenticatedApiController = {
+    factors: { current: initialFactors },
+    walletEnrollmentCalls: [],
+  };
   await page.route("**/v1/auth/refresh", (route) => route.fulfill({
     status: 200,
     contentType: "application/json",
@@ -49,22 +62,35 @@ async function installAuthenticatedApi(
     }),
   }));
   await page.route("**/v1/factors", (route) => route.fulfill({
-    status: factors === "error" ? 503 : 200,
+    status: controller.factors.current === "error" ? 503 : 200,
     contentType: "application/json",
-    body: JSON.stringify(factors === "error"
+    body: JSON.stringify(controller.factors.current === "error"
       ? { error: "factor status unavailable" }
-      : { factors, mfaRequired: factors.length > 0 }),
+      : {
+          factors: controller.factors.current,
+          mfaRequired: controller.factors.current.length > 0,
+        }),
   }));
+  for (const pattern of [
+    "**/v1/wallet/challenges**",
+    "**/v1/factors/wallet-mfa/enroll/**",
+  ]) {
+    await page.route(pattern, (route) => {
+      controller.walletEnrollmentCalls.push(new URL(route.request().url()).pathname);
+      return route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+    });
+  }
   await page.route("**/v1/audit/events**", (route) => route.fulfill({
     status: 200,
     contentType: "application/json",
-    body: JSON.stringify({ events: [], pagination: { page: 1, limit: 5, total: 0, pages: 0 } }),
+    body: JSON.stringify({ events: [], pagination: { page: 1, limit: 5, total: 0, totalPages: 0 } }),
   }));
   await page.route("**/v1/health", (route) => route.fulfill({
     status: 200,
     contentType: "application/json",
     body: JSON.stringify({ status: "ok" }),
   }));
+  return controller;
 }
 
 async function mountApp(
@@ -72,12 +98,9 @@ async function mountApp(
   path: string,
   factors: unknown[] | "error",
 ) {
-  await installAuthenticatedApi(page, factors);
+  const controller = await installAuthenticatedApi(page, factors);
   await page.goto(path);
-  await page.evaluate(async () => {
-    const { mountApplication } = await import("/tests/wallet-mfa-harness.tsx");
-    mountApplication();
-  });
+  return controller;
 }
 
 test("derives one atomic wallet MFA presentation state", async ({ page }) => {
@@ -151,8 +174,9 @@ test("derives one atomic wallet MFA presentation state", async ({ page }) => {
 });
 
 test("wallet MFA resolver sends active, absent, and attention states to one destination", async ({ page }) => {
-  await mountApp(page, "/wallet-mfa", activePair);
+  const controller = await mountApp(page, "/wallet-mfa", activePair);
   await expect(page).toHaveURL(/\/\?focus=wallet-mfa$/);
+  expect(controller.walletEnrollmentCalls).toEqual([]);
 
   await mountApp(page, "/wallet-mfa", []);
   await expect(page).toHaveURL(/\/enroll\/wallet-mfa$/);
@@ -182,11 +206,65 @@ test("attention enrollment goes to security instead of reopening the wizard", as
 });
 
 test("factor API failure stays on the wallet MFA resolver and offers retry", async ({ page }) => {
-  await mountApp(page, "/wallet-mfa", "error");
+  const controller = await mountApp(page, "/wallet-mfa", "error");
 
   await expect(page).toHaveURL(/\/wallet-mfa$/);
   await expect(page.getByRole("alert")).toContainText(
     /unable to load wallet mfa status|không thể tải trạng thái mfa ví/i,
   );
-  await expect(page.getByRole("button", { name: /retry|thử lại/i })).toBeVisible();
+  controller.factors.current = activePair;
+  await page.getByRole("button", { name: /retry|thử lại/i }).click();
+  await expect(page).toHaveURL(/\/\?focus=wallet-mfa$/);
+});
+
+test("older delayed factor reload cannot overwrite a newer result", async ({ page }) => {
+  let factorRequests = 0;
+  let releaseOlder!: () => void;
+  let markOlderHandled!: () => void;
+  const olderGate = new Promise<void>((resolve) => { releaseOlder = resolve; });
+  const olderHandled = new Promise<void>((resolve) => { markOlderHandled = resolve; });
+
+  await page.route("**/v1/auth/refresh", (route) => route.fulfill({
+    status: 401,
+    contentType: "application/json",
+    body: JSON.stringify({ error: "unauthenticated" }),
+  }));
+  await page.route("**/v1/factors", async (route) => {
+    factorRequests += 1;
+    if (factorRequests === 1) {
+      await olderGate;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ factors: [], mfaRequired: false }),
+      });
+      markOlderHandled();
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ factors: activePair, mfaRequired: true }),
+    });
+  });
+  await page.goto("/login");
+  await page.evaluate(async () => {
+    const modulePath = "/tests/wallet-mfa-factor-state-probe.tsx";
+    const probeModule: typeof import("./wallet-mfa-factor-state-probe") = await import(modulePath);
+    const { mountWalletMfaFactorStateProbe } = probeModule;
+    mountWalletMfaFactorStateProbe();
+  });
+
+  const probe = page.getByTestId("wallet-mfa-factor-state");
+  await expect.poll(() => factorRequests).toBe(2);
+  await expect(probe).toHaveText("active");
+  await expect(probe).toHaveAttribute("data-factor-ids", "wallet-passwordless,wallet-totp");
+
+  releaseOlder();
+  await olderHandled;
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+  await expect(probe).toHaveText("active");
+  await expect(probe).toHaveAttribute("data-factor-ids", "wallet-passwordless,wallet-totp");
 });
