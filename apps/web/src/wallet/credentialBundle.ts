@@ -30,7 +30,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function hasExactKeys(value: Record<string, unknown>, keys: string[]): boolean {
   const actual = Object.keys(value).sort();
-  return actual.length === keys.length && actual.every((key, index) => key === [...keys].sort()[index]);
+  const expected = [...keys].sort();
+  return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
 }
 
 function isFieldDecimal(value: unknown, allowZero: boolean): value is string {
@@ -41,6 +42,37 @@ function isFieldDecimal(value: unknown, allowZero: boolean): value is string {
 
 function invalidBundle(): never {
   throw new Error("Invalid version-1 credential bundle");
+}
+
+function isFieldArray(value: unknown, length: number): value is string[] {
+  return Array.isArray(value) &&
+    value.length === length &&
+    value.every((entry) => isFieldDecimal(entry, true));
+}
+
+function validateZkAuthTree(treeJson: string, expectedRoot: string, expectedBaseStep: number): void {
+  const tree = JSON.parse(treeJson) as unknown;
+  if (
+    !isRecord(tree) ||
+    !hasExactKeys(tree, ["root", "leaves", "layers", "depth", "baseStep"]) ||
+    tree.depth !== 8 ||
+    tree.baseStep !== expectedBaseStep ||
+    tree.root !== expectedRoot ||
+    !isFieldDecimal(tree.root, true) ||
+    !isFieldArray(tree.leaves, 256) ||
+    !Array.isArray(tree.layers) ||
+    tree.layers.length !== 9
+  ) {
+    return invalidBundle();
+  }
+
+  for (let index = 0; index < tree.layers.length; index++) {
+    if (!isFieldArray(tree.layers[index], 256 >> index)) return invalidBundle();
+  }
+  const firstLayer = tree.layers[0] as string[];
+  if (!tree.leaves.every((leaf, index) => leaf === firstLayer[index])) return invalidBundle();
+  const finalLayer = tree.layers[8] as string[];
+  if (finalLayer[0] !== tree.root) return invalidBundle();
 }
 
 export function validateCredentialBundle(value: unknown): CredentialBundleV1 {
@@ -68,8 +100,7 @@ export function validateCredentialBundle(value: unknown): CredentialBundleV1 {
     return invalidBundle();
   }
   try {
-    const tree = JSON.parse(zkAuth.treeJson) as unknown;
-    if (!isRecord(tree) || tree.root !== zkAuth.root) return invalidBundle();
+    validateZkAuthTree(zkAuth.treeJson, zkAuth.root, zkAuth.baseStep);
   } catch {
     return invalidBundle();
   }

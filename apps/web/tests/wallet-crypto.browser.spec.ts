@@ -3,6 +3,7 @@ import nacl from "tweetnacl";
 
 const BN254_FIELD = BigInt("21888242871839275222246405745257275088548364400416034343698204186575808495617");
 const ADDRESS = "0x1234567890abcdef1234567890abcdef12345678";
+const BASE_STEP = 123456;
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/v1/**", (route) => route.fulfill({
@@ -12,14 +13,21 @@ test.beforeEach(async ({ page }) => {
   }));
 });
 
+const leaves = Array.from({ length: 256 }, (_, index) => String(index + 1));
+const layers: string[][] = [leaves];
+for (let length = 128; length >= 1; length /= 2) {
+  layers.push(Array.from({ length }, () => length === 1 ? "99" : "1"));
+}
+const tree = { root: "99", leaves, layers, depth: 8, baseStep: BASE_STEP };
+
 const bundle = {
   version: 1 as const,
   walletAddress: ADDRESS,
   zkPassSecret: "42",
   zkAuth: {
-    treeJson: JSON.stringify({ root: "99", leaves: ["1"], layers: [["1"]], depth: 0 }),
+    treeJson: JSON.stringify(tree),
     root: "99",
-    baseStep: 123456,
+    baseStep: BASE_STEP,
   },
 };
 
@@ -239,6 +247,48 @@ test("rejects malformed decryption results and bundles containing a TOTP generat
   expect(errors.secret).toMatch(/credential bundle/i);
 });
 
+test("strictly validates the embedded depth-8 zkAuth tree schema", async ({ page }) => {
+  await page.goto("/");
+
+  const errors = await page.evaluate(async ({ bundle, fieldModulus }) => {
+    const modulePath = "/src/wallet/credentialBundle.ts";
+    const { parseCredentialBundle } = await import(modulePath);
+    const tree = JSON.parse(bundle.zkAuth.treeJson) as Record<string, unknown>;
+    const capture = (changedTree: Record<string, unknown>, baseStep = bundle.zkAuth.baseStep) => {
+      try {
+        parseCredentialBundle(JSON.stringify({
+          ...bundle,
+          zkAuth: { ...bundle.zkAuth, baseStep, treeJson: JSON.stringify(changedTree) },
+        }));
+        return "resolved";
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    };
+    const { depth: _depth, ...withoutDepth } = tree;
+    const shortLeaves = (tree.leaves as string[]).slice(0, 255);
+    const shortLayers = (tree.layers as string[][]).slice(0, 8);
+    const invalidFieldLayers = (tree.layers as string[][]).map((layer) => [...layer]);
+    invalidFieldLayers[0][0] = fieldModulus;
+    const wrongFinalRootLayers = (tree.layers as string[][]).map((layer) => [...layer]);
+    wrongFinalRootLayers[8][0] = "100";
+
+    return {
+      embeddedSecret: capture({ ...tree, totpSecret: "NEVER-STORE" }),
+      missingDepth: capture(withoutDepth),
+      shortLeaves: capture({ ...tree, leaves: shortLeaves }),
+      shortLayers: capture({ ...tree, layers: shortLayers }),
+      invalidField: capture({ ...tree, layers: invalidFieldLayers }),
+      finalRootMismatch: capture({ ...tree, layers: wrongFinalRootLayers }),
+      baseStepMismatch: capture(tree, bundle.zkAuth.baseStep + 1),
+    };
+  }, { bundle, fieldModulus: BN254_FIELD.toString() });
+
+  for (const result of Object.values(errors)) {
+    expect(result).toMatch(/credential bundle/i);
+  }
+});
+
 test("generates nonzero unbiased-domain BN254 field secrets", async ({ page }) => {
   await page.goto("/");
 
@@ -254,4 +304,27 @@ test("generates nonzero unbiased-domain BN254 field secrets", async ({ page }) =
     expect(BigInt(secret)).toBeGreaterThan(0n);
     expect(BigInt(secret)).toBeLessThan(BN254_FIELD);
   }
+});
+
+test("retries deterministic zero and out-of-field random candidates", async ({ page }) => {
+  await page.goto("/");
+
+  const result = await page.evaluate(async () => {
+    const modulePath = "/src/wallet/zkSecret.ts";
+    const { BN254_FIELD_MODULUS, generateZkSecret } = await import(modulePath);
+    const candidates = [0n, BN254_FIELD_MODULUS, 7n];
+    let calls = 0;
+    const randomSource = (bytes: Uint8Array) => {
+      let candidate = candidates[calls++];
+      for (let index = bytes.length - 1; index >= 0; index--) {
+        bytes[index] = Number(candidate & 0xffn);
+        candidate >>= 8n;
+      }
+      return bytes;
+    };
+
+    return { secret: generateZkSecret(randomSource), calls };
+  });
+
+  expect(result).toEqual({ secret: "7", calls: 3 });
 });
