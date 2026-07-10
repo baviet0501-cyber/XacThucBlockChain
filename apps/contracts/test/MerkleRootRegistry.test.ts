@@ -49,4 +49,46 @@ describe("MerkleRootRegistry", function () {
     await contract.connect(owner).revokeRoot(emergencyRoot);
     expect((await contract.getRoot(emergencyRoot)).active).to.equal(false);
   });
+
+  it("preserves the historical owner and list entry when a root is reactivated", async function () {
+    const { contract, user, other } = await deployFixture();
+    const root = ethers.keccak256(ethers.toUtf8Bytes("reactivated-root"));
+
+    await contract.connect(user).setRoot(root);
+    await contract.connect(user).revokeRoot(root);
+
+    await expectRevert(
+      contract.connect(other).setRoot(root),
+      "MerkleRootRegistry: not registered user",
+    );
+
+    await contract.connect(user).setRoot(root);
+    const info = await contract.getRoot(root);
+    expect(info.user).to.equal(user.address);
+    expect(info.active).to.equal(true);
+    expect(await contract.rootList(0)).to.equal(root);
+    await expectRevert(contract.rootList(1), "Transaction reverted without a reason");
+  });
+
+  it("reports both the registered user and revoker for normal and emergency revocation", async function () {
+    const { contract, owner, user } = await deployFixture();
+    const normalRoot = ethers.keccak256(ethers.toUtf8Bytes("normal-revoke"));
+    const emergencyRoot = ethers.keccak256(ethers.toUtf8Bytes("emergency-revoke"));
+
+    await contract.connect(user).setRoot(normalRoot);
+    const normalReceipt = await (await contract.connect(user).revokeRoot(normalRoot)).wait();
+    const normalEvent = normalReceipt!.logs
+      .map((log) => contract.interface.parseLog(log))
+      .find((event) => event?.name === "RootRevoked");
+    expect(normalEvent?.args.registeredUser).to.equal(user.address);
+    expect(normalEvent?.args.revokedBy).to.equal(user.address);
+
+    await contract.connect(user).setRoot(emergencyRoot);
+    const emergencyReceipt = await (await contract.connect(owner).revokeRoot(emergencyRoot)).wait();
+    const emergencyEvent = emergencyReceipt!.logs
+      .map((log) => contract.interface.parseLog(log))
+      .find((event) => event?.name === "RootRevoked");
+    expect(emergencyEvent?.args.registeredUser).to.equal(user.address);
+    expect(emergencyEvent?.args.revokedBy).to.equal(owner.address);
+  });
 });

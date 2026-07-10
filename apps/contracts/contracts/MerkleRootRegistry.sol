@@ -7,7 +7,12 @@ pragma solidity ^0.8.28;
 contract MerkleRootRegistry {
     // ─── Events ──────────────────────────────────────
     event RootSet(bytes32 indexed root, address indexed user, uint256 timestamp, uint256 chainId);
-    event RootRevoked(bytes32 indexed root, address indexed user, uint256 timestamp);
+    event RootRevoked(
+        bytes32 indexed root,
+        address indexed registeredUser,
+        address indexed revokedBy,
+        uint256 timestamp
+    );
     event ProofVerified(bytes32 indexed root, bytes32 indexed leaf, bool result, uint256 timestamp);
 
     // ─── State ───────────────────────────────────────
@@ -42,18 +47,20 @@ contract MerkleRootRegistry {
     /// @param root The Merkle tree root hash
     function setRoot(bytes32 root) external {
         require(root != bytes32(0), "MerkleRootRegistry: invalid root");
-        require(!roots[root].active, "MerkleRootRegistry: root already set");
+        RootEntry storage entry = roots[root];
+        require(!entry.active, "MerkleRootRegistry: root already set");
 
-        roots[root] = RootEntry({
-            root: root,
-            user: msg.sender,
-            active: true,
-            timestamp: block.timestamp,
-            chainId: block.chainid,
-            usedCount: 0
-        });
+        if (entry.user == address(0)) {
+            entry.root = root;
+            entry.user = msg.sender;
+            entry.chainId = block.chainid;
+            rootList.push(root);
+        } else {
+            require(entry.user == msg.sender, "MerkleRootRegistry: not registered user");
+        }
 
-        rootList.push(root);
+        entry.active = true;
+        entry.timestamp = block.timestamp;
         emit RootSet(root, msg.sender, block.timestamp, block.chainid);
     }
 
@@ -108,8 +115,9 @@ contract MerkleRootRegistry {
         );
         require(roots[root].active, "MerkleRootRegistry: not active");
 
-        roots[root].active = false;
-        emit RootRevoked(root, msg.sender, block.timestamp);
+        RootEntry storage entry = roots[root];
+        entry.active = false;
+        emit RootRevoked(root, entry.user, msg.sender, block.timestamp);
     }
 
     /// @notice Get root details

@@ -207,6 +207,14 @@ function padBytes32(value: string): `0x${string}` {
 
 export { padBytes32 };
 
+function normalizeUidHash(value: string): `0x${string}` {
+  const match = /^(?:0x)?([0-9a-fA-F]{64})$/.exec(value.trim());
+  if (!match) throw new Error("uidHash must be a 32-byte hex value");
+  return `0x${match[1].toLowerCase()}` as `0x${string}`;
+}
+
+export { normalizeUidHash };
+
 // ─── Public API ─────────────────────────────────────
 
 export const chainClient = {
@@ -271,7 +279,7 @@ export const chainClient = {
         address: address as `0x${string}`,
         abi: COMMITMENT_REGISTRY_ABI,
         functionName: "register",
-        args: [padBytes32(args.commitment), padBytes32(args.uidHash)],
+        args: [padBytes32(args.commitment), normalizeUidHash(args.uidHash)],
         account: getAccount(),
         chain: configuredChain,
       });

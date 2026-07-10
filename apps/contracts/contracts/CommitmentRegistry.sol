@@ -7,7 +7,12 @@ pragma solidity ^0.8.28;
 contract CommitmentRegistry {
     // ─── Events ──────────────────────────────────────
     event CommitmentRegistered(bytes32 indexed commitment, address indexed user, bytes32 uidHash, uint256 timestamp);
-    event CommitmentRevoked(bytes32 indexed commitment, address indexed user, uint256 timestamp);
+    event CommitmentRevoked(
+        bytes32 indexed commitment,
+        address indexed registeredUser,
+        address indexed revokedBy,
+        uint256 timestamp
+    );
     event VerifierUpdated(address indexed newVerifier);
 
     // ─── State ───────────────────────────────────────
@@ -48,17 +53,20 @@ contract CommitmentRegistry {
     /// @param uidHash Hash of the user identifier for lookup
     function register(bytes32 commitment, bytes32 uidHash) external {
         require(commitment != bytes32(0), "CommitmentRegistry: invalid commitment");
-        require(!registrations[commitment].active, "CommitmentRegistry: already registered");
+        Registration storage registration = registrations[commitment];
+        require(!registration.active, "CommitmentRegistry: already registered");
 
-        registrations[commitment] = Registration({
-            commitment: commitment,
-            uidHash: uidHash,
-            user: msg.sender,
-            active: true,
-            timestamp: block.timestamp
-        });
+        if (registration.user == address(0)) {
+            registration.commitment = commitment;
+            registration.uidHash = uidHash;
+            registration.user = msg.sender;
+            commitmentList.push(commitment);
+        } else {
+            require(registration.user == msg.sender, "CommitmentRegistry: not registered user");
+        }
 
-        commitmentList.push(commitment);
+        registration.active = true;
+        registration.timestamp = block.timestamp;
         emit CommitmentRegistered(commitment, msg.sender, uidHash, block.timestamp);
     }
 
@@ -78,8 +86,9 @@ contract CommitmentRegistry {
         );
         require(registrations[commitment].active, "CommitmentRegistry: not active");
 
-        registrations[commitment].active = false;
-        emit CommitmentRevoked(commitment, msg.sender, block.timestamp);
+        Registration storage registration = registrations[commitment];
+        registration.active = false;
+        emit CommitmentRevoked(commitment, registration.user, msg.sender, block.timestamp);
     }
 
     /// @notice Get registration details for a commitment
