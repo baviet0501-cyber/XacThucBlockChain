@@ -580,3 +580,61 @@ test("dashboard localizes non-wallet factor status and marks failures as danger"
   await expect(status).toHaveClass(/text-accent-red/);
   await expect(page.getByText("chain_failed", { exact: true })).toHaveCount(0);
 });
+
+test("dashboard ignores an older audit failure after a newer audit success", async ({ page }) => {
+  let auditRequests = 0;
+  let releaseOlder!: () => void;
+  let markOlderHandled!: () => void;
+  const olderGate = new Promise<void>((resolve) => { releaseOlder = resolve; });
+  const olderHandled = new Promise<void>((resolve) => { markOlderHandled = resolve; });
+  await installAuthenticatedApi(page, activePair);
+  await page.unroute("**/v1/audit/events**");
+  await page.route("**/v1/audit/events**", async (route) => {
+    auditRequests += 1;
+    if (auditRequests === 1) {
+      await olderGate;
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "stale audit failure" }),
+      });
+      markOlderHandled();
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        events: [{
+          id: "latest-audit",
+          eventType: "LATEST_AUDIT_SUCCESS",
+          actor: { id: "user-1", email: "user@example.test" },
+          outcome: "success",
+          reason: null,
+          anchorStatus: "anchored",
+          txHash: null,
+          proofHash: null,
+          merkleRoot: null,
+          createdAt: new Date().toISOString(),
+        }],
+        pagination: { page: 1, limit: 5, total: 1, totalPages: 1 },
+      }),
+    });
+  });
+
+  await page.goto("/");
+  await expect.poll(() => auditRequests).toBe(2);
+  await expect(page.getByText("LATEST_AUDIT_SUCCESS", { exact: true })).toBeVisible();
+
+  releaseOlder();
+  await olderHandled;
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+
+  await expect(page.getByText("LATEST_AUDIT_SUCCESS", { exact: true })).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  for (const label of [/Recent success|Th\u00e0nh c\u00f4ng g\u1ea7n \u0111\u00e2y/i, /Recent events|S\u1ef1 ki\u1ec7n g\u1ea7n \u0111\u00e2y/i]) {
+    await expect(page.getByText(label).first().locator("..").getByText("1", { exact: true })).toBeVisible();
+  }
+});

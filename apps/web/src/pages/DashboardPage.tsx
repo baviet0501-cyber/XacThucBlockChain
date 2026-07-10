@@ -99,24 +99,35 @@ export function DashboardPage({
   const [auditError, setAuditError] = useState(false);
   const [walletMfaFocused, setWalletMfaFocused] = useState(false);
   const walletMfaRef = useRef<HTMLDivElement>(null);
+  const auditRequestIdRef = useRef(0);
   const boundFactors = useMemo(() => walletMfaFactors(factors), [factors]);
   const otherFactors = useMemo(() => nonWalletMfaFactors(factors), [factors]);
 
   const loadAudit = useCallback(async () => {
+    const requestId = ++auditRequestIdRef.current;
     setAuditLoading(true);
     setAuditError(false);
     try {
       const eventData = await auditApi.events({ page: 1, limit: 5 });
-      setRecentEvents(eventData.events);
+      if (requestId === auditRequestIdRef.current) {
+        setRecentEvents(eventData.events);
+      }
     } catch {
-      setAuditError(true);
+      if (requestId === auditRequestIdRef.current) {
+        setAuditError(true);
+      }
     } finally {
-      setAuditLoading(false);
+      if (requestId === auditRequestIdRef.current) {
+        setAuditLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void loadAudit();
+    return () => {
+      auditRequestIdRef.current += 1;
+    };
   }, [loadAudit]);
 
   useEffect(() => {
