@@ -1,27 +1,27 @@
 # Test evidence — wallet-bound MFA update
 
-Updated: 2026-07-10. This file replaces the pre-wallet evidence narrative while retaining its status explicitly as historical.
+Updated and verified: **2026-07-10**, clean commit **`b597ade`**. This file replaces the pre-wallet evidence narrative while retaining its status explicitly as historical.
 
 ## Evidence policy
 
 - Automated tests prove code behavior under test doubles/local tooling; they do not prove a real MetaMask extension, faucet-funded wallet, zkSync receipt or explorer state.
 - No transaction hash, contract address, gas value or screenshot is recorded unless produced after deployment of the wallet-scoped ABI.
 - Existing deployment records and historical tx hashes predate the wallet-scoped contract ABI. They are **legacy/pre-wallet only** and must not be reused as evidence for this release.
-- Final suite counts below remain provisional until the parent task runs every root command from the final commit.
+- The automated matrix below was run from clean HEAD `b597ade`; manual wallet/testnet evidence remains a separate requirement.
 
 ## Current automated verification
 
 | Command | Status | Evidence |
 | --- | --- | --- |
-| `npm run lint` | PENDING FINAL RERUN | Must run after all code/docs commits. |
-| `npm run test` | PENDING FINAL RERUN | API suite changed after the previous 123/147-test snapshots; record fresh file/test totals only. |
-| `npm run test:browser` | PROVISIONAL PASS | Web implementation subtask reported 31/31 browser tests; parent must reproduce from final HEAD. |
-| `npm run test:contracts` | PROVISIONAL PASS | Wallet-scoped registry development reported 22 passing contract tests; parent must reproduce from final HEAD. |
-| `npm run zk:test:zkauth` | PENDING FINAL RERUN | Must prove/verify the current circuit artifacts. |
-| `npm run build` | PENDING FINAL RERUN | Must include shared/API/web from final HEAD. |
-| `npm run release:preflight` | PENDING FINAL RERUN | Must validate real-proof assets and strict configuration expectations. |
+| `npm run lint` | PASS | Workspace TypeScript/lint verification completed successfully. |
+| `npm run test` | PASS | API: **21 test files, 179/179 tests passed**. |
+| `npm run test:browser` | PASS | Browser: **38/38 tests passed**. |
+| `npm run test:contracts` | PASS | Contracts: **22/22 tests passed**. |
+| `npm run zk:test:zkauth` | PASS | Real Groth16 prove/verify passed; tampered Merkle root and tampered nonce were both rejected. |
+| `npm run build` | PASS | Shared package, API and production web build completed successfully. |
+| `npm run release:preflight` | PASS | Real-proof artifacts and release configuration preflight completed successfully. |
 
-When the final verification completes, replace every provisional row with the exact command, timestamp, test count and exit status. Do not merely increment the old “108/109/123” values.
+These counts supersede earlier snapshots such as 108, 109, 123, 147 and the earlier 31-browser-test result.
 
 ## Automated security coverage expected
 
@@ -92,5 +92,6 @@ Therefore those values were intentionally removed from the active evidence table
 - The credential bundle encryption RPC is MetaMask-specific and deprecated/legacy.
 - The 256-step zkAuth tree covers about 128 minutes; re-enrollment is required after expiry.
 - Once wallet/browser compromise exposes the decrypted tree, a six-digit TOTP search is feasible; the two proofs are not fully independent under client compromise.
-- Groth16 WASM/zkey downloads and proving can consume substantial bandwidth, CPU and RAM. Record artifact sizes, production chunk size, per-proof wall time and peak-memory observations on the actual demo machine.
+- The production web build at `b597ade` emitted `index-CF-5KOmR.js` at **559.42 kB** (**165.96 kB gzip**) and `zkauth-BVFo3-V6.js` at **1,909.08 kB** (**887.84 kB gzip**). Vite warned that chunks exceeded the 500 kB threshold.
+- Groth16 WASM/zkey downloads and proving can consume substantial bandwidth, CPU and RAM. The chunk sizes above are automated build evidence; per-proof wall time and peak-memory observations still require the real demo machine.
 - Gas estimates from old ABI are invalid for the new registry. Record fresh `gasUsed` from receipts.
