@@ -27,7 +27,8 @@ import { useI18n } from "../hooks/useI18n";
 import type { LocaleKey } from "../i18n/en";
 import { cn } from "../lib/cn";
 import type { BlockchainStatusResponse } from "@blockchain-mfa/shared";
-import { deriveWalletMfaState } from "../wallet/factorState";
+import { isWalletMfaFactor } from "../wallet/factorState";
+import { useWalletMfaFactorState } from "../hooks/useWalletMfaFactorState";
 
 const KNOWN_TESTNET_CHAIN_IDS = new Set([300, 11155111, 11155420, 17000, 80002, 421614, 84532]);
 
@@ -35,33 +36,19 @@ function isKnownTestnetChain(chainId: number | null) {
   return chainId !== null && KNOWN_TESTNET_CHAIN_IDS.has(chainId);
 }
 
-function isWalletBoundZkFactor(factor: FactorInfo) {
-  return factor.walletBound && (factor.type === "zk_passwordless" || factor.type === "zk_totp");
-}
-
 export function SecurityPage() {
   const POLL_INTERVAL_MS = 4000;
   const navigate = useNavigate();
   const { t } = useI18n();
-  const [factors, setFactors] = useState<FactorInfo[]>([]);
-  const [loading, setLoading] = useState(true);
   const [revoking, setRevoking] = useState<string | null>(null);
   const [blockchainStatus, setBlockchainStatus] = useState<BlockchainStatusResponse | null>(null);
-
-  const fetchFactors = async () => {
-    try {
-      const data = await factorApi.list();
-      setFactors(data.factors);
-    } catch {
-      toast(t("security.loadFailed"), "error");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchFactors();
-  }, []);
+  const {
+    factors,
+    state: walletState,
+    loading,
+    error: factorLoadError,
+    reload: reloadFactors,
+  } = useWalletMfaFactorState();
 
   useEffect(() => {
     blockchainApi
@@ -80,17 +67,17 @@ export function SecurityPage() {
     );
     if (!hasPendingBlockchainFactor) return;
     const timer = window.setInterval(() => {
-      void fetchFactors();
+      void reloadFactors();
     }, POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [factors]);
+  }, [factors, reloadFactors]);
 
   const handleRevoke = async (id: string) => {
     setRevoking(id);
     try {
       await factorApi.revoke(id);
       toast(t("security.factorRevoked"), "success");
-      fetchFactors();
+      void reloadFactors();
     } catch (err: any) {
       toast(err.error || t("security.revokeFailed"), "error");
     } finally {
@@ -182,8 +169,7 @@ export function SecurityPage() {
 
   const activeCount = factors.filter((f) => f.status === "active").length;
   const failedFactors = factors.filter((f) => f.status === "chain_failed");
-  const hasWalletBoundFactors = factors.some(isWalletBoundZkFactor);
-  const walletState = deriveWalletMfaState(factors);
+  const hasWalletBoundFactors = factors.some(isWalletMfaFactor);
   const chainBadgeKey: LocaleKey = blockchainStatus?.connected && isKnownTestnetChain(blockchainStatus.chainId)
     ? "demo.badge.testnet"
     : blockchainStatus?.anchorMode === "evm"
@@ -277,13 +263,15 @@ export function SecurityPage() {
                     {t("security.statusHint.chain_failed")}
                   </p>
                 </div>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => navigate("/recover-wallet")}
-                >
-                  {t("security.recoverRebind")}
-                </Button>
+                {!isWalletMfaFactor(factor) && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => navigate("/wallet-mfa")}
+                  >
+                    {t("security.retryEnroll")}
+                  </Button>
+                )}
               </div>
             ))}
           </div>
@@ -299,7 +287,7 @@ export function SecurityPage() {
               {t("security.activeCount", { n: activeCount })}
             </CardDescription>
           </div>
-          {walletState === "absent" && (
+          {!loading && !factorLoadError && failedFactors.length === 0 && walletState === "absent" && (
             <Button size="sm" onClick={() => navigate("/wallet-mfa")}>
               <Plus className="h-3.5 w-3.5" />
               {t("security.addFactor")}
@@ -316,7 +304,14 @@ export function SecurityPage() {
           </div>
         )}
 
-        {loading ? (
+        {factorLoadError ? (
+          <div role="alert" className="rounded-xl border border-danger-200 bg-danger-50/60 p-4 dark:border-danger-500/20 dark:bg-danger-500/5">
+            <p className="text-sm text-danger-700 dark:text-danger-300">{t("security.loadFailed")}</p>
+            <Button className="mt-3" size="sm" variant="secondary" onClick={() => void reloadFactors()}>
+              {t("walletMfa.statusRetry")}
+            </Button>
+          </div>
+        ) : loading ? (
           <div className="space-y-4">
             {[1, 2, 3].map((i) => (
               <Skeleton key={i} className="h-20 w-full rounded-xl" />
@@ -382,7 +377,7 @@ export function SecurityPage() {
                   </div>
                 </div>
 
-                {f.status === "active" && !isWalletBoundZkFactor(f) && (
+                {f.status === "active" && !isWalletMfaFactor(f) && (
                   <Button
                     variant="danger"
                     size="sm"

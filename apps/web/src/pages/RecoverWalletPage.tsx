@@ -49,7 +49,7 @@ export function RecoverWalletPage({
   onRecoveryAuthorized,
 }: {
   services?: RecoverWalletServices;
-  onRecoveryAuthorized?: () => void;
+  onRecoveryAuthorized?: () => void | Promise<void>;
 } = {}) {
   const navigate = useNavigate();
   const [email, setEmail] = useState("");
@@ -81,7 +81,7 @@ export function RecoverWalletPage({
     try {
       const result = await services.recoveryStart(payload);
       if (result.scope !== "wallet:rebind") throw new Error("Invalid recovery scope");
-      onRecoveryAuthorized?.();
+      await onRecoveryAuthorized?.();
       setRecoveryToken(result.recoveryToken);
     } catch (cause) {
       setError((cause as { error?: string })?.error || (cause instanceof Error ? cause.message : "Recovery failed"));
