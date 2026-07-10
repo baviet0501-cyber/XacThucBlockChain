@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { PublicUser, UserRole } from "@blockchain-mfa/shared";
-import { authApi, getAccessToken, setAccessToken } from "../api";
+import { authApi, setAccessToken } from "../api";
 
 interface AuthState {
   user: PublicUser | null;
@@ -8,39 +8,28 @@ interface AuthState {
   error: string | null;
 }
 
-const SESSION_STORAGE_KEY = "auth:session";
+let refreshPromise: Promise<string | null> | null = null;
 
-interface SessionSnapshot {
-  accessToken: string;
-  user: PublicUser;
-}
-
-function readSessionSnapshot(): SessionSnapshot | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as SessionSnapshot;
-    if (!parsed?.accessToken || !parsed?.user) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
-function writeSessionSnapshot(snapshot: SessionSnapshot | null) {
-  if (typeof window === "undefined") return;
-  if (!snapshot) {
-    window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
-    return;
-  }
-  window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(snapshot));
+function refreshAccessToken() {
+  refreshPromise ??= authApi
+    .refresh()
+    .then(({ accessToken }) => {
+      setAccessToken(accessToken);
+      return accessToken;
+    })
+    .catch(() => {
+      setAccessToken(null);
+      return null;
+    })
+    .finally(() => {
+      refreshPromise = null;
+    });
+  return refreshPromise;
 }
 
 export function useSession() {
-  const [initialSnapshot] = useState<SessionSnapshot | null>(() => readSessionSnapshot());
   const [state, setState] = useState<AuthState>({
-    user: initialSnapshot?.user ?? null,
+    user: null,
     loading: true,
     error: null,
   });
@@ -48,45 +37,31 @@ export function useSession() {
   const fetchUser = useCallback(async () => {
     try {
       const data = await authApi.me();
-      writeSessionSnapshot(
-        getAccessToken() ? { accessToken: getAccessToken()!, user: data.user } : null
-      );
       setState({ user: data.user, loading: false, error: null });
     } catch {
       setAccessToken(null);
-      writeSessionSnapshot(null);
       setState({ user: null, loading: false, error: null });
     }
   }, []);
 
   useEffect(() => {
     let active = true;
-    if (initialSnapshot?.accessToken) {
-      setAccessToken(initialSnapshot.accessToken);
-      void fetchUser();
-      return () => {
-        active = false;
-      };
-    }
-    authApi
-      .refresh()
-      .then(({ accessToken }) => {
+    refreshAccessToken()
+      .then((accessToken) => {
         if (!active) return;
-        setAccessToken(accessToken);
+        if (!accessToken) {
+          setState({ user: null, loading: false, error: null });
+          return;
+        }
         return fetchUser();
-      })
-      .catch(() => {
-        writeSessionSnapshot(null);
-        if (active) setState({ user: null, loading: false, error: null });
       });
     return () => {
       active = false;
     };
-  }, [fetchUser, initialSnapshot]);
+  }, [fetchUser]);
 
   const setTokens = (accessToken: string, user: PublicUser) => {
     setAccessToken(accessToken);
-    writeSessionSnapshot({ accessToken, user });
     setState({ user, loading: false, error: null });
   };
 
@@ -97,7 +72,6 @@ export function useSession() {
       // Ignore errors on logout
     }
     setAccessToken(null);
-    writeSessionSnapshot(null);
     setState({ user: null, loading: false, error: null });
   };
 

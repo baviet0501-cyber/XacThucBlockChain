@@ -25,6 +25,7 @@ import { authGuard } from "../middleware/auth.js";
 import { wrap } from "../middleware/async.js";
 import { chainClient } from "./chain/client.js";
 import { createAuthEvent } from "./audit-anchor.js";
+import { normalizeZkAuthPublicSignals } from "../zkp/zkauth-proof.js";
 import {
   AppError,
   ErrorCodes,
@@ -45,25 +46,26 @@ import {
 // ─── Zod Schemas ────────────────────────────────────
 
 const registerSchema = z.object({
-  email: z.string().email("Invalid email format"),
+  email: z.string().trim().toLowerCase().email("Invalid email format").max(254),
   password: z
     .string()
     .min(8, "Password must be at least 8 characters")
+    .max(128, "Password must be at most 128 characters")
     .regex(/[A-Z]/, "Password must contain an uppercase letter")
     .regex(/[a-z]/, "Password must contain a lowercase letter")
     .regex(/[0-9]/, "Password must contain a number"),
-  displayName: z.string().min(2, "Display name must be at least 2 characters"),
+  displayName: z.string().trim().min(2, "Display name must be at least 2 characters").max(100),
 });
 
 const loginSchema = z.object({
-  email: z.string().email(),
-  password: z.string(),
+  email: z.string().trim().toLowerCase().email().max(254),
+  password: z.string().min(1).max(128),
 });
 
 const verifyChallengeSchema = z.object({
   challengeId: z.string().uuid(),
   factorId: z.string().uuid(),
-  token: z.string(),
+  token: z.string().max(128),
   proofData: z
     .object({
       pi_a: z.tuple([z.string(), z.string()]),
@@ -82,12 +84,14 @@ const verifyChallengeSchema = z.object({
     .optional(),
 });
 
+const refreshTokenField = z.string().trim().min(1).max(4096).optional();
+
 const refreshSchema = z.object({
-  refreshToken: z.string().optional(),
+  refreshToken: refreshTokenField,
 });
 
 const logoutSchema = z.object({
-  refreshToken: z.string().optional(),
+  refreshToken: refreshTokenField,
   allDevices: z.boolean().optional(),
 });
 
@@ -229,9 +233,11 @@ async function createTokens(
 
   // Store session
   await prisma.session.create({
-    data: {
-      userId,
-      tokenHash: sha256Hex(refreshToken),
+      data: {
+        id: sessionId,
+        userId,
+        tokenHash: sha256Hex(refreshToken),
+
       factorsUsed: 1,
       factorsRequired: 1,
       ipHash,
@@ -491,8 +497,11 @@ export function registerAuthRoutes(router: Router): Router {
       }
 
       if (new Date() > challenge.expiresAt) {
-        await prisma.mfaChallenge.update({
-          where: { id: challengeId },
+        await prisma.mfaChallenge.updateMany({
+          where: {
+            id: challengeId,
+            status: ChallengeStatus.Pending,
+          },
           data: { status: ChallengeStatus.Expired },
         });
         throw new AppError("AUTH_007", 410, "Challenge expired");
@@ -506,18 +515,47 @@ export function registerAuthRoutes(router: Router): Router {
       }
 
       if (challenge.attempts >= MAX_MFA_ATTEMPTS) {
-        await prisma.mfaChallenge.update({
-          where: { id: challengeId },
-          data: { status: ChallengeStatus.Failed },
-        });
         throw new AppError("AUTH_008", 429, "Too many MFA attempts");
-        }
+      }
 
-        // Increment attempts
-        await prisma.mfaChallenge.update({
-          where: { id: challengeId },
+        // Reserve one attempt atomically. The conditional update is evaluated
+        // against the current row, so concurrent requests cannot all pass a
+        // stale attempts check and exceed the configured limit.
+        const attemptStartedAt = new Date();
+        const reservedAttempt = await prisma.mfaChallenge.updateMany({
+          where: {
+            id: challengeId,
+            status: ChallengeStatus.Pending,
+            expiresAt: { gt: attemptStartedAt },
+            attempts: { lt: MAX_MFA_ATTEMPTS },
+          },
           data: { attempts: { increment: 1 } },
         });
+        if (reservedAttempt.count !== 1) {
+          const latestChallenge = await prisma.mfaChallenge.findUnique({
+            where: { id: challengeId },
+          });
+          if (!latestChallenge) {
+            throw new AppError("AUTH_004", 404, "Challenge not found");
+          }
+          if (latestChallenge.status !== ChallengeStatus.Pending) {
+            throw new AppError("AUTH_004", 400, "Challenge already consumed");
+          }
+          if (new Date() > latestChallenge.expiresAt) {
+            await prisma.mfaChallenge.updateMany({
+              where: {
+                id: challengeId,
+                status: ChallengeStatus.Pending,
+              },
+              data: { status: ChallengeStatus.Expired },
+            });
+            throw new AppError("AUTH_007", 410, "Challenge expired");
+          }
+          if (latestChallenge.attempts >= MAX_MFA_ATTEMPTS) {
+            throw new AppError("AUTH_008", 429, "Too many MFA attempts");
+          }
+          throw new AppError("AUTH_004", 400, "Challenge unavailable");
+        }
 
         // Find factor
         const factor = await prisma.factor.findUnique({
@@ -573,7 +611,8 @@ export function registerAuthRoutes(router: Router): Router {
                   verified = await verifyZKPassProof(proofData, uid, nonce, factor.commitment);
                 }
                 // No challenge data → verified stays false (was previously bypassed).
-              } catch {
+              } catch (err) {
+                if (err instanceof AppError) throw err;
                 verified = false;
               }
             }
@@ -581,25 +620,53 @@ export function registerAuthRoutes(router: Router): Router {
           }
 
           case FactorType.ZkTotp: {
-            // zkAuth = TOTP (RFC 6238) + Merkle proof that the code is a member of
-            // the tree registered at enroll time.
-            if (!factor.secretCiphertext) break;
-            const zkSecret = decryptSecret(
-              { ciphertext: factor.secretCiphertext, iv: factor.secretIv!, tag: factor.secretTag!, salt: factor.keySalt ?? undefined },
-              config.appEncryptionKey
-            );
-            // 1) The token must be a valid current TOTP for this factor's secret.
-            if (!verifyTotpToken(token, zkSecret)) {
-              verified = false;
-              break;
-            }
-            // 2) The Merkle proof must anchor that code to the registered root.
-            if (merkleProof && factor.merkleRoot) {
+            const store = getStore();
+            const markerKey = `zkauth:verified:${challengeId}:${factorId}`;
+            const markerData = await store.get(markerKey);
+
+            if (token === "zkauth" && markerData && factor.merkleRoot) {
               try {
-                const { verifyZkAuthProof } = await import("../zkp/zkauth.js");
-                const timestep = Math.floor(Date.now() / 30000);
-                verified = verifyZkAuthProof(merkleProof, factor.merkleRoot, token, timestep);
+                const marker = JSON.parse(markerData) as { timestep?: unknown; merkleRoot?: unknown; nonce?: unknown };
+                const proofStep = Number(marker.timestep);
+                if (
+                  marker.merkleRoot === factor.merkleRoot &&
+                  typeof marker.nonce === "string" &&
+                  Number.isInteger(proofStep)
+                ) {
+                  verified = true;
+                  await store.del(markerKey);
+                  await prisma.factor.update({
+                    where: { id: factorId },
+                    data: { lastUsedStep: proofStep },
+                  });
+                }
               } catch {
+                verified = false;
+              }
+            }
+
+            if (!verified && proofData && factor.merkleRoot) {
+              try {
+                const challengeData = await store.get(`zkauth:challenge:${challengeId}`);
+                if (challengeData) {
+                  const { nonce, timestep: challengeStep, merkleRoot } = JSON.parse(challengeData);
+                  const signals = normalizeZkAuthPublicSignals(proofData.pub_signals);
+                  const proofStep = Number(signals?.timestep);
+                  const stepOk = Number.isInteger(proofStep) && [challengeStep - 1, challengeStep, challengeStep + 1].includes(proofStep);
+                  if (signals?.nonce === nonce && stepOk && merkleRoot === factor.merkleRoot) {
+                    const { verifyZkAuthGroth16Proof } = await import("../zkp/zkauth-proof.js");
+                    verified = await verifyZkAuthGroth16Proof(proofData, factor.merkleRoot, proofStep, nonce);
+                    if (verified) {
+                      await store.del(`zkauth:challenge:${challengeId}`);
+                      await prisma.factor.update({
+                        where: { id: factorId },
+                        data: { lastUsedStep: proofStep },
+                      });
+                    }
+                  }
+                }
+              } catch (err) {
+                if (err instanceof AppError) throw err;
                 verified = false;
               }
             }
@@ -623,14 +690,24 @@ export function registerAuthRoutes(router: Router): Router {
           throw new AppError("AUTH_006", 401, "Invalid MFA token");
         }
 
-        // Mark challenge as verified
-        await prisma.mfaChallenge.update({
-          where: { id: challengeId },
+        // Atomically consume the challenge. Multiple proof requests can finish
+        // concurrently, but only the request that wins this pending -> verified
+        // compare-and-set is allowed to create a session.
+        const consumedAt = new Date();
+        const consumed = await prisma.mfaChallenge.updateMany({
+          where: {
+            id: challengeId,
+            status: ChallengeStatus.Pending,
+            expiresAt: { gt: consumedAt },
+          },
           data: {
             status: ChallengeStatus.Verified,
-            consumedAt: new Date(),
+            consumedAt,
           },
         });
+        if (consumed.count !== 1) {
+          throw new AppError("AUTH_004", 400, "Challenge already consumed");
+        }
 
         // Create tokens
         const tokens = await createTokens(

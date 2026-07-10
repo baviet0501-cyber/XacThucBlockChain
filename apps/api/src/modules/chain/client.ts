@@ -14,10 +14,10 @@ import { createWalletClient, createPublicClient, http, formatEther, parseEther, 
 import { privateKeyToAccount } from "viem/accounts";
 import { config } from "../../config.js";
 
-// ─── zkSync Era Sepolia chain definition ────────────
-const zkSyncSepolia = defineChain({
-  id: 300,
-  name: "zkSync Era Sepolia",
+// ─── Configured chain definition ────────────────────
+const configuredChain = defineChain({
+  id: config.chainId,
+  name: "Configured EVM Chain",
   nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
   rpcUrls: {
     default: {
@@ -125,8 +125,24 @@ let _walletClient: ReturnType<typeof createWalletClient> | null = null;
 let _publicClient: ReturnType<typeof createPublicClient> | null = null;
 let _account: ReturnType<typeof privateKeyToAccount> | null = null;
 
-function isConfigured(): boolean {
+function hasBaseChainConfig(): boolean {
   return !!(config.rpcUrl && config.privateKey);
+}
+
+function isConfigured(): boolean {
+  return config.isStrictBlockchainMode && config.hasChainConfig;
+}
+
+function getCommitmentRegistryAddress() {
+  return isConfigured() ? config.commitmentRegistryAddress : undefined;
+}
+
+function getMerkleRootRegistryAddress() {
+  return isConfigured() ? config.merkleRootRegistryAddress : undefined;
+}
+
+function getAuditContractAddress() {
+  return isConfigured() ? config.auditContractAddress : undefined;
 }
 
 export function createChainAccount(privateKey: string) {
@@ -136,6 +152,7 @@ export function createChainAccount(privateKey: string) {
 }
 
 function getAccount() {
+  if (!hasBaseChainConfig()) throw new Error("RPC_URL and PRIVATE_KEY are required");
   if (!_account) {
     _account = createChainAccount(config.privateKey!);
   }
@@ -143,10 +160,11 @@ function getAccount() {
 }
 
 function getWalletClient() {
+  if (!hasBaseChainConfig()) throw new Error("RPC_URL and PRIVATE_KEY are required");
   if (!_walletClient) {
     _walletClient = createWalletClient({
       account: getAccount(),
-      chain: zkSyncSepolia,
+      chain: configuredChain,
       transport: http(config.rpcUrl),
     });
   }
@@ -154,9 +172,10 @@ function getWalletClient() {
 }
 
 function getPublicClient() {
+  if (!hasBaseChainConfig()) throw new Error("RPC_URL and PRIVATE_KEY are required");
   if (!_publicClient) {
     _publicClient = createPublicClient({
-      chain: zkSyncSepolia,
+      chain: configuredChain,
       transport: http(config.rpcUrl),
     });
   }
@@ -165,18 +184,25 @@ function getPublicClient() {
 
 // ─── Helpers ────────────────────────────────────────
 
-/** Pad a hex string to bytes32. Accepts both 0x-prefixed and raw hex. */
-function padBytes32(hex: string): `0x${string}` {
-  let h = hex.toLowerCase();
-  if (!h.startsWith("0x")) h = "0x" + h;
-  // Strip prefix, pad to 64 hex chars, re-add prefix.
-  const raw = h.slice(2);
-  if (raw.length > 64) {
-    // Truncate from the LEFT (keep low-order bytes) — only happens if the
-    // hash was already >32 bytes which shouldn't occur for our use cases.
-    return ("0x" + raw.slice(raw.length - 64)) as `0x${string}`;
+function padBytes32(value: string): `0x${string}` {
+  const rawValue = value.trim();
+  if (!rawValue) throw new Error("bytes32 value is empty");
+
+  let hex: string;
+  if (/^0x[0-9a-fA-F]+$/i.test(rawValue)) {
+    hex = rawValue.slice(2);
+  } else if (/^[0-9]+$/.test(rawValue)) {
+    const asBigInt = BigInt(rawValue);
+    if (asBigInt > (1n << 256n) - 1n) throw new Error("bytes32 value out of range");
+    hex = asBigInt.toString(16);
+  } else if (/^[0-9a-fA-F]+$/.test(rawValue)) {
+    hex = rawValue;
+  } else {
+    throw new Error("invalid bytes32 value");
   }
-  return ("0x" + raw.padStart(64, "0")) as `0x${string}`;
+
+  if (hex.length > 64) throw new Error("bytes32 value too large");
+  return `0x${hex.toLowerCase().padStart(64, "0")}` as `0x${string}`;
 }
 
 export { padBytes32 };
@@ -184,7 +210,7 @@ export { padBytes32 };
 // ─── Public API ─────────────────────────────────────
 
 export const chainClient = {
-  /** True when RPC + private key are configured (real on-chain mode). */
+  /** True only when strict mode explicitly enables real on-chain operations. */
   get enabled() {
     return isConfigured();
   },
@@ -192,6 +218,37 @@ export const chainClient = {
   /** Deployer account address (read-only). */
   get address() {
     return isConfigured() ? getAccount().address : null;
+  },
+
+  async getChainId(): Promise<number | null> {
+    if (!isConfigured()) return null;
+    try {
+      return await getPublicClient().getChainId();
+    } catch {
+      return null;
+    }
+  },
+
+  async getBlockNumber(): Promise<number | null> {
+    if (!isConfigured()) return null;
+    try {
+      return Number(await getPublicClient().getBlockNumber());
+    } catch {
+      return null;
+    }
+  },
+
+  /** True only when the configured address has deployed bytecode on the live chain. */
+  async hasContractCode(address: string): Promise<boolean> {
+    if (!isConfigured()) return false;
+    try {
+      const bytecode = await getPublicClient().getBytecode({
+        address: address as `0x${string}`,
+      });
+      return Boolean(bytecode && bytecode !== "0x");
+    } catch {
+      return false;
+    }
   },
 
   /** Get deployer's native ETH balance in wei (string), or null if disabled. */
@@ -208,37 +265,40 @@ export const chainClient = {
   commitmentRegistry: {
     /** Register a ZKPass commitment on-chain. Returns tx hash or null. */
     async register(args: { commitment: string; uidHash: string }): Promise<`0x${string}` | null> {
-      if (!isConfigured() || !config.commitmentRegistryAddress) return null;
+      const address = getCommitmentRegistryAddress();
+      if (!address) return null;
       const hash = await getWalletClient().writeContract({
-        address: config.commitmentRegistryAddress as `0x${string}`,
+        address: address as `0x${string}`,
         abi: COMMITMENT_REGISTRY_ABI,
         functionName: "register",
         args: [padBytes32(args.commitment), args.uidHash],
         account: getAccount(),
-        chain: zkSyncSepolia,
+        chain: configuredChain,
       });
       return hash;
     },
 
     /** Revoke a ZKPass commitment on-chain. Returns tx hash or null. */
     async revoke(commitment: string): Promise<`0x${string}` | null> {
-      if (!isConfigured() || !config.commitmentRegistryAddress) return null;
+      const address = getCommitmentRegistryAddress();
+      if (!address) return null;
       return getWalletClient().writeContract({
-        address: config.commitmentRegistryAddress as `0x${string}`,
+        address: address as `0x${string}`,
         abi: COMMITMENT_REGISTRY_ABI,
         functionName: "revoke",
         args: [padBytes32(commitment)],
         account: getAccount(),
-        chain: zkSyncSepolia,
+        chain: configuredChain,
       });
     },
 
     /** Read-only: is the commitment still active on-chain? */
     async verify(commitment: string): Promise<boolean | null> {
-      if (!isConfigured() || !config.commitmentRegistryAddress) return null;
+      const address = getCommitmentRegistryAddress();
+      if (!address) return null;
       try {
         const active = await getPublicClient().readContract({
-          address: config.commitmentRegistryAddress as `0x${string}`,
+          address: address as `0x${string}`,
           abi: COMMITMENT_REGISTRY_ABI,
           functionName: "verify",
           args: [padBytes32(commitment)],
@@ -254,35 +314,38 @@ export const chainClient = {
   merkleRootRegistry: {
     /** Anchor a zkAuth Merkle root on-chain. Returns tx hash or null. */
     async setRoot(args: { root: string }): Promise<`0x${string}` | null> {
-      if (!isConfigured() || !config.merkleRootRegistryAddress) return null;
+      const address = getMerkleRootRegistryAddress();
+      if (!address) return null;
       return getWalletClient().writeContract({
-        address: config.merkleRootRegistryAddress as `0x${string}`,
+        address: address as `0x${string}`,
         abi: MERKLE_ROOT_REGISTRY_ABI,
         functionName: "setRoot",
         args: [padBytes32(args.root)],
         account: getAccount(),
-        chain: zkSyncSepolia,
+        chain: configuredChain,
       });
     },
 
     /** Revoke a Merkle root. Returns tx hash or null. */
     async revokeRoot(root: string): Promise<`0x${string}` | null> {
-      if (!isConfigured() || !config.merkleRootRegistryAddress) return null;
+      const address = getMerkleRootRegistryAddress();
+      if (!address) return null;
       return getWalletClient().writeContract({
-        address: config.merkleRootRegistryAddress as `0x${string}`,
+        address: address as `0x${string}`,
         abi: MERKLE_ROOT_REGISTRY_ABI,
         functionName: "revokeRoot",
         args: [padBytes32(root)],
         account: getAccount(),
-        chain: zkSyncSepolia,
+        chain: configuredChain,
       });
     },
 
     async verifyActiveRoot(root: string): Promise<boolean | null> {
-      if (!isConfigured() || !config.merkleRootRegistryAddress) return null;
+      const address = getMerkleRootRegistryAddress();
+      if (!address) return null;
       try {
         const result = await getPublicClient().readContract({
-          address: config.merkleRootRegistryAddress as `0x${string}`,
+          address: address as `0x${string}`,
           abi: MERKLE_ROOT_REGISTRY_ABI,
           functionName: "getRoot",
           args: [padBytes32(root)],
@@ -298,22 +361,24 @@ export const chainClient = {
   auditTrail: {
     /** Anchor an audit event hash on-chain. Returns tx hash or null. */
     async anchorEvent(eventHash: string): Promise<`0x${string}` | null> {
-      if (!isConfigured() || !config.auditContractAddress) return null;
+      const address = getAuditContractAddress();
+      if (!address) return null;
       return getWalletClient().writeContract({
-        address: config.auditContractAddress as `0x${string}`,
+        address: address as `0x${string}`,
         abi: AUDIT_TRAIL_ABI,
         functionName: "anchorEvent",
         args: [padBytes32(eventHash)],
         account: getAccount(),
-        chain: zkSyncSepolia,
+        chain: configuredChain,
       });
     },
 
     async verifyEvent(eventHash: string): Promise<boolean | null> {
-      if (!isConfigured() || !config.auditContractAddress) return null;
+      const address = getAuditContractAddress();
+      if (!address) return null;
       try {
         const result = await getPublicClient().readContract({
-          address: config.auditContractAddress as `0x${string}`,
+          address: address as `0x${string}`,
           abi: AUDIT_TRAIL_ABI,
           functionName: "verifyEvent",
           args: [padBytes32(eventHash)],

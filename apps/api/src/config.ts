@@ -38,6 +38,13 @@ const zkpassProofMode = optionalEnum(
   ["stub", "real"] as const,
   "stub"
 );
+const nodeEnv = optional("NODE_ENV", "development");
+const jwtSecret = required("JWT_SECRET");
+const refreshJwtSecret = optional("REFRESH_JWT_SECRET", jwtSecret);
+
+if (nodeEnv === "production" && refreshJwtSecret === jwtSecret) {
+  throw new Error("REFRESH_JWT_SECRET must differ from JWT_SECRET in production");
+}
 
 const hasChainConfig = Boolean(
   process.env.RPC_URL &&
@@ -63,8 +70,8 @@ export const config = {
 
   redisUrl: process.env.REDIS_URL,
 
-  jwtSecret: required("JWT_SECRET"),
-  refreshJwtSecret: optional("REFRESH_JWT_SECRET", process.env.JWT_SECRET || required("JWT_SECRET")),
+  jwtSecret,
+  refreshJwtSecret,
   jwtExpiresIn: optional("JWT_EXPIRES_IN", "15m"),
   refreshExpiresIn: optional("REFRESH_EXPIRES_IN", "30d"),
 
@@ -79,7 +86,7 @@ export const config = {
   zkpassProofMode,
   hasChainConfig,
 
-  nodeEnv: optional("NODE_ENV", "development"),
+  nodeEnv,
   get isDev() {
     return this.nodeEnv === "development";
   },

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("./db/prisma.js", () => ({
   prisma: {
+    session: { findFirst: vi.fn() },
     authEvent: {
       findMany: vi.fn(),
       findUnique: vi.fn(),
@@ -32,8 +33,17 @@ import { createApp } from "./app.js";
 describe("Audit API", () => {
   let app: any;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
+    const { prisma } = await import("./db/prisma.js");
+    (prisma.session.findFirst as any).mockImplementation((args: any) =>
+      Promise.resolve({
+        id: args.where.id,
+        userId: args.where.userId,
+        revokedAt: null,
+        expiresAt: new Date(Date.now() + 60_000),
+      })
+    );
     app = createApp();
   });
 
