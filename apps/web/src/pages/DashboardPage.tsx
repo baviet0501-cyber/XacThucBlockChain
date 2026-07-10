@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   ShieldCheck,
@@ -24,7 +24,11 @@ import type { LocaleKey } from "../i18n/en";
 import { cn } from "../lib/cn";
 import { useWalletMfaFactorState } from "../hooks/useWalletMfaFactorState";
 import { nonWalletMfaFactors, walletMfaFactors } from "../wallet/factorState";
-import { WalletMfaStatusCard } from "../components/wallet/WalletMfaStatusCard";
+import {
+  factorStatusKey,
+  factorStatusVariant,
+  WalletMfaStatusCard,
+} from "../components/wallet/WalletMfaStatusCard";
 
 interface DashboardProps {
   userEmail?: string;
@@ -92,27 +96,35 @@ export function DashboardPage({
   } = useWalletMfaFactorState();
   const [recentEvents, setRecentEvents] = useState<AuditEventResponse[]>([]);
   const [auditLoading, setAuditLoading] = useState(true);
+  const [auditError, setAuditError] = useState(false);
   const [walletMfaFocused, setWalletMfaFocused] = useState(false);
   const walletMfaRef = useRef<HTMLDivElement>(null);
   const boundFactors = useMemo(() => walletMfaFactors(factors), [factors]);
   const otherFactors = useMemo(() => nonWalletMfaFactors(factors), [factors]);
 
-  useEffect(() => {
-    async function fetchAudit() {
-      try {
-        const eventData = await auditApi.events({ page: 1, limit: 5 });
-        setRecentEvents(eventData.events);
-      } catch {
-        // ignore
-      } finally {
-        setAuditLoading(false);
-      }
+  const loadAudit = useCallback(async () => {
+    setAuditLoading(true);
+    setAuditError(false);
+    try {
+      const eventData = await auditApi.events({ page: 1, limit: 5 });
+      setRecentEvents(eventData.events);
+    } catch {
+      setAuditError(true);
+    } finally {
+      setAuditLoading(false);
     }
-    void fetchAudit();
   }, []);
 
   useEffect(() => {
-    if (factorLoading || factorError || walletMfaState === "absent" || !focusWalletMfa) return;
+    void loadAudit();
+  }, [loadAudit]);
+
+  useEffect(() => {
+    if (!focusWalletMfa) {
+      setWalletMfaFocused(false);
+      return;
+    }
+    if (factorLoading || factorError || walletMfaState === "absent") return;
 
     walletMfaRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
     walletMfaRef.current?.focus({ preventScroll: true });
@@ -125,6 +137,8 @@ export function DashboardPage({
   const successCount = recentEvents.filter(
     (e) => e.outcome === "success",
   ).length;
+  const factorUnavailable = factorLoading || factorError;
+  const auditUnavailable = auditLoading || auditError;
 
   return (
     <div className="space-y-8 animate-fade-in">
@@ -174,28 +188,28 @@ export function DashboardPage({
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
           label={t("dashboard.stat.activeFactors")}
-          value={factorLoading ? "—" : activeFactors.length}
+          value={factorUnavailable ? "—" : activeFactors.length}
           icon={ShieldCheck}
           tone="primary"
           loading={factorLoading}
         />
         <StatCard
           label={t("dashboard.stat.totalFactors")}
-          value={factorLoading ? "—" : factors.length}
+          value={factorUnavailable ? "—" : factors.length}
           icon={Fingerprint}
           tone="purple"
           loading={factorLoading}
         />
         <StatCard
           label={t("dashboard.stat.recentSuccess")}
-          value={auditLoading ? "—" : successCount}
+          value={auditUnavailable ? "—" : successCount}
           icon={CheckCircle2}
           tone="green"
           loading={auditLoading}
         />
         <StatCard
           label={t("dashboard.stat.recentEvents")}
-          value={auditLoading ? "—" : recentEvents.length}
+          value={auditUnavailable ? "—" : recentEvents.length}
           icon={Activity}
           tone="yellow"
           loading={auditLoading}
@@ -274,16 +288,10 @@ export function DashboardPage({
                     </div>
                   </div>
                   <Badge
-                    variant={
-                      f.status === "active"
-                        ? "success"
-                        : f.status === "pending"
-                          ? "warning"
-                          : "danger"
-                    }
+                    variant={factorStatusVariant(f.status)}
                     dot
                   >
-                    {f.status}
+                    {t(factorStatusKey(f.status))}
                   </Badge>
                 </div>
               ))}
@@ -308,6 +316,13 @@ export function DashboardPage({
               {[1, 2, 3].map((i) => (
                 <Skeleton key={i} className="h-12 w-full rounded-lg" />
               ))}
+            </div>
+          ) : auditError ? (
+            <div role="alert" className="rounded-lg border border-accent-red-200 bg-accent-red-50 p-4 text-sm text-accent-red-700 dark:border-accent-red-500/30 dark:bg-accent-red-500/10 dark:text-accent-red-300">
+              <p>{t("dashboard.auditLoadFailed")}</p>
+              <Button className="mt-3" size="sm" variant="secondary" onClick={() => void loadAudit()}>
+                {t("walletMfa.statusRetry")}
+              </Button>
             </div>
           ) : recentEvents.length === 0 ? (
             <EmptyState

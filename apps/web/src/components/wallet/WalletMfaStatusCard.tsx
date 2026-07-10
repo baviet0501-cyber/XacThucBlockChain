@@ -17,6 +17,24 @@ const statusKeys: Record<FactorStatus, LocaleKey> = {
   [FactorStatus.Revoked]: "security.statusRevoked",
 };
 
+export function factorStatusKey(status: FactorStatus): LocaleKey {
+  return statusKeys[status];
+}
+
+export function factorStatusVariant(status: FactorStatus): "success" | "warning" | "danger" {
+  switch (status) {
+    case FactorStatus.Active:
+      return "success";
+    case FactorStatus.Pending:
+    case FactorStatus.PendingChainConfirm:
+    case FactorStatus.PendingRevoke:
+      return "warning";
+    case FactorStatus.ChainFailed:
+    case FactorStatus.Revoked:
+      return "danger";
+  }
+}
+
 interface WalletMfaStatusCardProps {
   factors: FactorInfo[];
   state: Exclude<WalletMfaPresentationState, "absent">;
@@ -48,7 +66,7 @@ export const WalletMfaStatusCard = forwardRef<HTMLDivElement, WalletMfaStatusCar
         data-state={state}
         data-focused={String(focused)}
         className={cn(
-          "rounded-lg border border-border-default bg-surface-card-hover p-4 outline-none transition-shadow",
+          "rounded-lg border border-border-default bg-surface-card-hover p-4 outline-none transition-shadow focus:ring-1 focus:ring-primary-500 focus:ring-offset-2 focus:ring-offset-surface-card",
           focused && "ring-2 ring-primary-500 ring-offset-2 ring-offset-surface-card",
         )}
       >
@@ -81,10 +99,10 @@ export const WalletMfaStatusCard = forwardRef<HTMLDivElement, WalletMfaStatusCar
                 <span className="text-sm font-medium text-text">{row.label}</span>
                 <Badge
                   size="sm"
-                  variant={status === FactorStatus.Active ? "success" : status ? "warning" : "neutral"}
+                  variant={status ? factorStatusVariant(status) : "neutral"}
                   dot
                 >
-                  {status ? t(statusKeys[status]) : t("walletMfa.statusMissing")}
+                  {status ? t(factorStatusKey(status)) : t("walletMfa.statusMissing")}
                 </Badge>
               </div>
             );

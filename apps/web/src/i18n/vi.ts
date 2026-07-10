@@ -140,6 +140,7 @@ export const vi: Dict = {
   "dashboard.viewAll": "Xem tất cả",
   "dashboard.noEvents": "Chưa có sự kiện",
   "dashboard.noEventsDesc": "Các sự kiện xác thực sẽ hiển thị tại đây.",
+  "dashboard.auditLoadFailed": "Không thể tải hoạt động gần đây.",
   "dashboard.justNow": "vừa xong",
   "dashboard.minutesAgo": "{n} phút trước",
   "dashboard.hoursAgo": "{n} giờ trước",

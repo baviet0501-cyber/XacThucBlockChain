@@ -28,6 +28,8 @@ interface FactorResponseController {
 
 interface AuthenticatedApiController {
   factors: FactorResponseController;
+  audit: FactorResponseController;
+  auditRequestCount: number;
   factorRequestCount: number;
   factorRevocations: string[];
   walletEnrollmentCalls: string[];
@@ -36,9 +38,12 @@ interface AuthenticatedApiController {
 async function installAuthenticatedApi(
   page: Page,
   initialFactors: unknown[] | "error",
+  initialAudit: unknown[] | "error" = [],
 ): Promise<AuthenticatedApiController> {
   const controller: AuthenticatedApiController = {
     factors: { current: initialFactors },
+    audit: { current: initialAudit },
+    auditRequestCount: 0,
     factorRequestCount: 0,
     factorRevocations: [],
     walletEnrollmentCalls: [],
@@ -97,11 +102,19 @@ async function installAuthenticatedApi(
       return route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
     });
   }
-  await page.route("**/v1/audit/events**", (route) => route.fulfill({
-    status: 200,
-    contentType: "application/json",
-    body: JSON.stringify({ events: [], pagination: { page: 1, limit: 5, total: 0, totalPages: 0 } }),
-  }));
+  await page.route("**/v1/audit/events**", (route) => {
+    controller.auditRequestCount += 1;
+    return route.fulfill({
+      status: controller.audit.current === "error" ? 503 : 200,
+      contentType: "application/json",
+      body: JSON.stringify(controller.audit.current === "error"
+        ? { error: "audit unavailable" }
+        : {
+            events: controller.audit.current,
+            pagination: { page: 1, limit: 5, total: controller.audit.current.length, totalPages: 1 },
+          }),
+    });
+  });
   await page.route("**/v1/health", (route) => route.fulfill({
     status: 200,
     contentType: "application/json",
@@ -119,8 +132,9 @@ async function mountApp(
   page: Page,
   path: string,
   factors: unknown[] | "error",
+  audit: unknown[] | "error" = [],
 ) {
-  const controller = await installAuthenticatedApi(page, factors);
+  const controller = await installAuthenticatedApi(page, factors, audit);
   await page.goto(path);
   return controller;
 }
@@ -449,12 +463,27 @@ test("dashboard shows and transiently focuses one verified wallet MFA status car
   await expect(card).toHaveCount(1);
   await expect(card).toHaveAttribute("data-state", "active");
   await expect(card).toHaveAttribute("data-focused", "true");
+  await expect(card).toBeFocused();
   await expect(card).toContainText(/Verified|\u0110\u00e3 x\u00e1c th\u1ef1c/i);
   await expect(card).toContainText("ZKPass");
   await expect(card).toContainText(/zkAuth|Google Authenticator/i);
   await expect(page.getByText("zk_passwordless", { exact: true })).toHaveCount(0);
   await expect(page.getByText("zk_totp", { exact: true })).toHaveCount(0);
   await expect(card).toHaveAttribute("data-focused", "false", { timeout: 3500 });
+});
+
+test("dashboard clears transient wallet MFA focus when the focus query is removed", async ({ page }) => {
+  await mountApp(page, "/?focus=wallet-mfa", activePair);
+
+  const card = page.getByTestId("wallet-mfa-status-card");
+  await expect(card).toHaveAttribute("data-focused", "true");
+  await page.evaluate(() => {
+    history.pushState({}, "", "/");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+
+  await expect(page).toHaveURL(/\/$/);
+  await expect(card).toHaveAttribute("data-focused", "false");
 });
 
 test("dashboard presents a partial wallet MFA pair as needing attention", async ({ page }) => {
@@ -467,16 +496,30 @@ test("dashboard presents a partial wallet MFA pair as needing attention", async 
 });
 
 test("dashboard Add resolves wallet MFA state to the correct destination", async ({ page }) => {
-  const cases: Array<[FactorInfo[], RegExp]> = [
-    [activePair, /\/?focus=wallet-mfa$/],
-    [[], /\/enroll\/wallet-mfa$/],
-    [[activePair[0]], /\/security$/],
+  const cases: Array<[FactorInfo[], { pathname: string; search: string }]> = [
+    [activePair, { pathname: "/", search: "?focus=wallet-mfa" }],
+    [[], { pathname: "/enroll/wallet-mfa", search: "" }],
+    [[activePair[0]], { pathname: "/security", search: "" }],
   ];
   for (const [factors, destination] of cases) {
     await mountApp(page, "/", factors);
     await page.getByRole("button", { name: /Add|Th\u00eam/i, exact: true }).click();
-    await expect(page).toHaveURL(destination);
+    await expect.poll(() => page.evaluate(() => ({
+      pathname: location.pathname,
+      search: location.search,
+    }))).toEqual(destination);
   }
+
+  await mountApp(page, "/", activePair);
+  await page.getByRole("button", { name: /Enroll MFA|\u0110\u0103ng k\u00fd MFA/i }).click();
+  await expect.poll(() => page.evaluate(() => ({
+    pathname: location.pathname,
+    search: location.search,
+  }))).toEqual({ pathname: "/", search: "?focus=wallet-mfa" });
+
+  await mountApp(page, "/", activePair);
+  await page.getByRole("button", { name: /Manage security|Qu\u1ea3n l\u00fd b\u1ea3o m\u1eadt/i }).click();
+  await expect.poll(() => page.evaluate(() => location.pathname)).toBe("/security");
 });
 
 test("dashboard factor error takes precedence and retry restores the status card", async ({ page }) => {
@@ -488,10 +531,52 @@ test("dashboard factor error takes precedence and retry restores the status card
   );
   await expect(page.getByRole("button", { name: /Enroll factor|\u0110\u0103ng k\u00fd y\u1ebfu t\u1ed1/i })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /Retry|Th\u1eed l\u1ea1i/i })).toBeVisible();
+  for (const label of [/Active factors|Y\u1ebfu t\u1ed1 \u0111ang ho\u1ea1t \u0111\u1ed9ng/i, /Total factors|T\u1ed5ng s\u1ed1 y\u1ebfu t\u1ed1/i]) {
+    await expect(page.getByText(label).locator("..").getByText("—", { exact: true })).toBeVisible();
+  }
 
   controller.factors.current = activePair;
   await page.getByRole("button", { name: /Retry|Th\u1eed l\u1ea1i/i }).click();
 
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page.getByTestId("wallet-mfa-status-card")).toHaveAttribute("data-state", "active");
+});
+
+test("dashboard audit error shows unavailable stats and retries only audit loading", async ({ page }) => {
+  const controller = await mountApp(page, "/", activePair, "error");
+
+  for (const label of [/Recent success|Th\u00e0nh c\u00f4ng g\u1ea7n \u0111\u00e2y/i, /Recent events|S\u1ef1 ki\u1ec7n g\u1ea7n \u0111\u00e2y/i]) {
+    await expect(page.getByText(label).first().locator("..").getByText("—", { exact: true })).toBeVisible();
+  }
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText(/Unable to load recent activity|Kh\u00f4ng th\u1ec3 t\u1ea3i ho\u1ea1t \u0111\u1ed9ng g\u1ea7n \u0111\u00e2y/i);
+  await expect(page.getByText(/No events yet|Ch\u01b0a c\u00f3 s\u1ef1 ki\u1ec7n/i)).toHaveCount(0);
+
+  const factorRequests = controller.factorRequestCount;
+  const auditRequests = controller.auditRequestCount;
+  controller.audit.current = [];
+  await alert.getByRole("button", { name: /Retry|Th\u1eed l\u1ea1i/i }).click();
+
+  await expect.poll(() => controller.auditRequestCount).toBeGreaterThan(auditRequests);
+  expect(controller.factorRequestCount).toBe(factorRequests);
+  await expect(alert).toHaveCount(0);
+  await expect(page.getByText(/No events yet|Ch\u01b0a c\u00f3 s\u1ef1 ki\u1ec7n/i)).toBeVisible();
+});
+
+test("dashboard localizes non-wallet factor status and marks failures as danger", async ({ page }) => {
+  const failedTotp: FactorInfo = {
+    ...activePair[0],
+    id: "ordinary-totp",
+    type: FactorType.Totp,
+    status: FactorStatus.ChainFailed,
+    walletBound: false,
+    label: "Authenticator",
+    confirmedAt: null,
+  };
+  await mountApp(page, "/", [failedTotp]);
+
+  const status = page.getByText(/Chain sync failed|\u0110\u1ed3ng b\u1ed9 blockchain th\u1ea5t b\u1ea1i/i);
+  await expect(status).toBeVisible();
+  await expect(status).toHaveClass(/text-accent-red/);
+  await expect(page.getByText("chain_failed", { exact: true })).toHaveCount(0);
 });

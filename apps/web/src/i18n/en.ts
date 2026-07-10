@@ -139,6 +139,7 @@ export const en = {
   "dashboard.viewAll": "View all",
   "dashboard.noEvents": "No events yet",
   "dashboard.noEventsDesc": "Authentication events will appear here.",
+  "dashboard.auditLoadFailed": "Unable to load recent activity.",
   "dashboard.justNow": "just now",
   "dashboard.minutesAgo": "{n}m ago",
   "dashboard.hoursAgo": "{n}h ago",
