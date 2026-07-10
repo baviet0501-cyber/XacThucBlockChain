@@ -346,14 +346,20 @@ export type LoginResponse =
       status: "authenticated";
       accessToken: string;
       user: PublicUser;
+    }
+  | {
+      status: "requires_wallet_enrollment";
+      setupToken: string;
     };
 
 export interface RegisterResponse {
   user: PublicUser;
-  totpEnrollment?: TotpEnrollment;
-  // Tokens issued immediately so the freshly registered user can call
-  // authenticated routes (e.g. /factors/totp/confirm) without re-logging in.
+  status: "requires_wallet_enrollment";
+  setupToken: string;
+  /** @deprecated Wallet-MFA-only registration never emits an app session. */
   accessToken?: string;
+  /** @deprecated TOTP is generated client-side inside the wallet enrollment wizard. */
+  totpEnrollment?: TotpEnrollment;
 }
 
 export interface RefreshResponse {

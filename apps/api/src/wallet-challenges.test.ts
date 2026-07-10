@@ -29,9 +29,12 @@ import { getStore } from "./store.js";
 import { sha256Hex, signAccessToken } from "./security.js";
 import {
   mintRecoveryToken,
+  mintWalletEnrollmentToken,
+  verifyWalletEnrollmentToken,
   verifyRecoveryToken,
   verifyWalletProof,
   walletRecoveryStoreKey,
+  walletEnrollmentStoreKey,
 } from "./wallet-tokens.js";
 
 const account = privateKeyToAccount(
@@ -84,6 +87,24 @@ describe("wallet challenges", () => {
     (prisma.session.findFirst as any).mockResolvedValue(null);
     const response = await createChallenge(app, "bind");
     expect(response.status).toBe(401);
+  });
+
+  it("accepts a marker-backed enrollment token only for bind", async () => {
+    const enrollmentToken = mintWalletEnrollmentToken({ userId: "user-1" });
+    const enrollment = verifyWalletEnrollmentToken(enrollmentToken);
+    await getStore().set(walletEnrollmentStoreKey(enrollment.jti), "1", 60_000);
+
+    const bind = await request(app)
+      .post("/v1/wallet/challenges")
+      .set("User-Agent", userAgent)
+      .send({ address: account.address, purpose: "bind", recoveryToken: enrollmentToken });
+    expect(bind.status).toBe(201);
+
+    const rebind = await request(app)
+      .post("/v1/wallet/challenges")
+      .set("User-Agent", userAgent)
+      .send({ address: account.address, purpose: "rebind", recoveryToken: enrollmentToken });
+    expect(rebind.status).toBe(401);
   });
 
   it("resolves an active binding for login", async () => {

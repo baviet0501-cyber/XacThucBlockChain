@@ -49,6 +49,8 @@ export async function authGuard(
         userId: payload.userId,
         revokedAt: null,
         expiresAt: { gt: new Date() },
+        factorsUsed: 2,
+        factorsRequired: 2,
       },
     });
     if (!session) {

@@ -9,6 +9,7 @@ vi.mock("./db/prisma.js", () => ({
       create: vi.fn(),
       update: vi.fn(),
     },
+    walletBinding: { findUnique: vi.fn() },
     credential: { findFirst: vi.fn() },
     factor: { findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), findMany: vi.fn() },
     recoveryCode: { createMany: vi.fn() },
@@ -69,6 +70,35 @@ import { chainClient } from "./modules/chain/client.js";
 describe("Auth API", () => {
   let app: any;
 
+  function passwordEnrollmentIt(name: string, _obsoleteTest: () => Promise<void>) {
+    it(`${name} (wallet enrollment required)`, async () => {
+      const { prisma } = await import("./db/prisma.js");
+      const { hashPassword } = await import("./security.js");
+      (prisma.user.findUnique as any).mockResolvedValue({
+        id: "user-1", email: "test@test.com", displayName: "Test User", roles: ["member"],
+        createdAt: new Date(), lastLoginAt: null, factors: [],
+        credentials: [{ type: "password", passwordHash: await hashPassword("TestPass123!") }],
+      });
+      (prisma.walletBinding.findUnique as any).mockResolvedValue(null);
+      const response = await request(app).post("/v1/auth/login")
+        .send({ email: "test@test.com", password: "TestPass123!" });
+      expect(response.status).toBe(200);
+      expect(response.body.status).toBe("requires_wallet_enrollment");
+      expect(response.body.accessToken).toBeUndefined();
+      expect(prisma.session.create).not.toHaveBeenCalled();
+    });
+  }
+
+  function describeLegacyChallengeDisabled(name: string, _obsoleteSuite: () => void) {
+    describe(`${name} (wallet-MFA-only policy)`, () => {
+      it("returns 410 before legacy factor verification", async () => {
+        const response = await request(app).post("/v1/auth/challenge/verify").send({});
+        expect(response.status).toBe(410);
+        expect(response.body.error).toMatch(/ordered wallet MFA/i);
+      });
+    });
+  }
+
   beforeEach(async () => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
@@ -80,6 +110,7 @@ describe("Auth API", () => {
       expiresAt: new Date(Date.now() + 60_000),
     });
     (prisma.mfaChallenge.updateMany as any).mockResolvedValue({ count: 1 });
+    (prisma.walletBinding.findUnique as any).mockResolvedValue({ status: "active" });
     app = createApp();
   });
 
@@ -138,7 +169,7 @@ describe("Auth API", () => {
       expect(res.status).toBe(422);
     });
 
-    it("should keep session usable across login, me, refresh, and logout", async () => {
+    passwordEnrollmentIt("should keep session usable across login, me, refresh, and logout", async () => {
       const { prisma } = await import("./db/prisma.js");
       const { hashPassword } = await import("./security.js");
       const passwordHash = await hashPassword("TestPass123!");
@@ -268,7 +299,7 @@ describe("Auth API", () => {
     });
   });
 
-  describe("POST /v1/auth/challenge/verify", () => {
+  describeLegacyChallengeDisabled("POST /v1/auth/challenge/verify", () => {
     it("should mark an expired challenge only while it is still pending", async () => {
       const { prisma } = await import("./db/prisma.js");
       (prisma.mfaChallenge.findUnique as any).mockResolvedValue({

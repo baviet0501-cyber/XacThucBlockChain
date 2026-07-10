@@ -10,6 +10,12 @@ export interface RecoveryTokenPayload {
   jti: string;
 }
 
+export interface WalletEnrollmentTokenPayload {
+  scope: "wallet:enroll";
+  userId: string;
+  jti: string;
+}
+
 export interface WalletProofPayload {
   scope: "wallet:proof";
   purpose: WalletChallengePurpose;
@@ -30,6 +36,10 @@ export function walletRecoveryStoreKey(jti: string, phase: "rebind" | "setup"): 
   return `wallet:recovery:${phase}:${jti}`;
 }
 
+export function walletEnrollmentStoreKey(jti: string): string {
+  return `wallet:enrollment:${jti}`;
+}
+
 const tokenOptions = (expiresIn: string): SignOptions => ({
   algorithm: "HS256",
   expiresIn: expiresIn as SignOptions["expiresIn"],
@@ -41,6 +51,22 @@ export function mintRecoveryToken(input: { userId: string }): string {
     config.jwtSecret,
     tokenOptions("10m")
   );
+}
+
+export function mintWalletEnrollmentToken(input: { userId: string }): string {
+  return jwt.sign(
+    { scope: "wallet:enroll", userId: input.userId, jti: randomId() },
+    config.jwtSecret,
+    tokenOptions("10m")
+  );
+}
+
+export function verifyWalletEnrollmentToken(token: string): WalletEnrollmentTokenPayload {
+  const payload = jwt.verify(token, config.jwtSecret, { algorithms: ["HS256"] }) as Partial<WalletEnrollmentTokenPayload>;
+  if (payload.scope !== "wallet:enroll" || !payload.userId || !payload.jti) {
+    throw new Error("Invalid wallet enrollment token scope");
+  }
+  return payload as WalletEnrollmentTokenPayload;
 }
 
 export function verifyRecoveryToken(token: string): RecoveryTokenPayload {

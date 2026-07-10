@@ -86,6 +86,25 @@ import { verifyZkAuthGroth16Proof } from "./zkp/zkauth-proof.js";
 describe("Factor API", () => {
   let app: any;
 
+  function describeLegacyDisabled(name: string, _obsoleteSuite: () => void) {
+    const route = name.includes("totp/enroll") ? "/v1/factors/totp/enroll"
+      : name.includes("totp/confirm") ? "/v1/factors/totp/confirm"
+      : name.includes("zkpass") ? "/v1/factors/zkpass/enroll"
+      : name.includes("zkauth/tree") ? "/v1/factors/zkauth/tree"
+      : name.includes("zkauth/rotate") ? "/v1/factors/zkauth/rotate"
+      : name.includes("zkauth/confirm") ? "/v1/factors/zkauth/confirm"
+      : "/v1/factors/zkauth/enroll";
+    describe(`${name} (wallet-MFA-only policy)`, () => {
+      it("returns 410 without executing legacy enrollment or proof code", async () => {
+        const response = name.startsWith("GET")
+          ? await request(app).get(route)
+          : await request(app).post(route).send({});
+        expect(response.status).toBe(410);
+        expect(response.body.error).toMatch(/wallet/i);
+      });
+    });
+  }
+
   beforeEach(async () => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
@@ -126,7 +145,7 @@ describe("Factor API", () => {
     });
   });
 
-  describe("POST /v1/factors/totp/enroll", () => {
+  describeLegacyDisabled("POST /v1/factors/totp/enroll", () => {
     it("should return 401 without auth", async () => {
       const res = await request(app)
         .post("/v1/factors/totp/enroll")
@@ -187,7 +206,7 @@ describe("Factor API", () => {
     });
   });
 
-  describe("POST /v1/factors/totp/confirm", () => {
+  describeLegacyDisabled("POST /v1/factors/totp/confirm", () => {
     it("should return 401 without auth", async () => {
       const res = await request(app)
         .post("/v1/factors/totp/confirm")
@@ -204,7 +223,7 @@ describe("Factor API", () => {
     });
   });
 
-  describe("POST /v1/factors/zkpass/enroll", () => {
+  describeLegacyDisabled("POST /v1/factors/zkpass/enroll", () => {
     it("should return 401 without auth", async () => {
       const res = await request(app)
         .post("/v1/factors/zkpass/enroll")
@@ -470,7 +489,7 @@ describe("Factor API", () => {
     });
   });
 
-  describe("POST /v1/factors/zkauth/enroll", () => {
+  describeLegacyDisabled("POST /v1/factors/zkauth/enroll", () => {
     it("should return 401 without auth", async () => {
       const res = await request(app)
         .post("/v1/factors/zkauth/enroll")
@@ -708,7 +727,7 @@ describe("Factor API", () => {
     });
   });
 
-  describe("GET /v1/factors/zkauth/tree", () => {
+  describeLegacyDisabled("GET /v1/factors/zkauth/tree", () => {
     it("should return zkauth metadata only for authenticated user", async () => {
       const { prisma } = await import("./db/prisma.js");
       (prisma.factor.findFirst as any).mockResolvedValue({
@@ -734,7 +753,7 @@ describe("Factor API", () => {
     });
   });
 
-  describe("POST /v1/factors/zkauth/rotate", () => {
+  describeLegacyDisabled("POST /v1/factors/zkauth/rotate", () => {
     it("should return 400 and not upsert raw treeJson", async () => {
       const { prisma } = await import("./db/prisma.js");
 
@@ -755,7 +774,7 @@ describe("Factor API", () => {
     });
   });
 
-  describe("POST /v1/factors/zkauth/confirm", () => {
+  describeLegacyDisabled("POST /v1/factors/zkauth/confirm", () => {
     const validProof = {
       pi_a: ["1", "2"],
       pi_b: [["1", "2"], ["3", "4"]],

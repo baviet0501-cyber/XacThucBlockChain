@@ -13,6 +13,8 @@ import {
   walletProofStoreKey,
   walletRecoveryStoreKey,
   verifyRecoveryToken,
+  verifyWalletEnrollmentToken,
+  walletEnrollmentStoreKey,
   type WalletChallengePurpose,
 } from "../wallet-tokens.js";
 
@@ -105,6 +107,8 @@ async function accessSessionUser(req: Request): Promise<string> {
         userId: payload.userId,
         revokedAt: null,
         expiresAt: { gt: new Date() },
+        factorsUsed: 2,
+        factorsRequired: 2,
       },
     });
     if (!session) throw new Error("session unavailable");
@@ -124,9 +128,15 @@ async function resolveChallengeUser(
   if (purpose === "bind") {
     if (recoveryToken) {
       try {
-        const recovery = verifyRecoveryToken(recoveryToken);
-        if (!await getStore().get(walletRecoveryStoreKey(recovery.jti, "setup"))) throw new Error("setup expired");
-        return recovery.userId;
+        try {
+          const enrollment = verifyWalletEnrollmentToken(recoveryToken);
+          if (!await getStore().get(walletEnrollmentStoreKey(enrollment.jti))) throw new Error("enrollment expired");
+          return enrollment.userId;
+        } catch {
+          const recovery = verifyRecoveryToken(recoveryToken);
+          if (!await getStore().get(walletRecoveryStoreKey(recovery.jti, "setup"))) throw new Error("setup expired");
+          return recovery.userId;
+        }
       } catch {
         throw new AppError("AUTH_001", 401, "Invalid wallet setup token");
       }
