@@ -1,7 +1,7 @@
 # Dashboard Wallet MFA Status Design
 
 **Date:** 2026-07-10  
-**Status:** User-approved direction; awaiting written-spec review
+**Status:** Approved by user
 
 ## Problem
 
@@ -41,7 +41,7 @@ Selecting it navigates to the canonical resolver route `/wallet-mfa`.
 
 - Active pair: resolver redirects to `/?focus=wallet-mfa`; Dashboard scrolls to and visually focuses the Wallet MFA card.
 - No wallet-bound pair: application redirects to `/enroll/wallet-mfa`.
-- Pending, failed, or partial pair: application redirects to `/security`.
+- Pending, failed, or partial pair: application redirects to `/security`. Pending chain writes remain on the polling/reconciliation view; failed or partial pairs offer recovery/rebind and never loop back into enrollment.
 
 Legacy deep links (`/enroll/totp`, `/enroll/zkpass`, `/enroll/zkauth`, and `/zkpass`) retain safe canonical routing but must not reopen enrollment for an active wallet-bound pair.
 
@@ -87,7 +87,9 @@ The web client derives one presentation state from `FactorInfo[]`:
 
 - `active`: wallet-bound `zk_passwordless` and wallet-bound `zk_totp` both have status `active`.
 - `absent`: neither wallet-bound type exists.
-- `attention`: every other wallet-bound combination, including partial, pending, failed, revoked, or mixed status.
+- `attention`: every other wallet-bound combination returned by the factor API, including partial, pending, failed, or mixed status.
+
+The factor API excludes fully revoked records. A revoked-only historical pair therefore appears `absent`, which is the intended re-enrollment state after revocation/recovery is complete.
 
 Legacy unbound factors do not satisfy Wallet MFA active state and remain manageable through the existing migration/revoke behavior.
 
@@ -107,7 +109,7 @@ No factor state is persisted in localStorage. A refresh reloads the authoritativ
 
 ## Focus Behavior
 
-The Dashboard card has a stable DOM anchor such as `wallet-mfa-status`. When the query parameter is `focus=wallet-mfa`, Dashboard scrolls the card into view after factors finish loading and applies a short accessible highlight. The query parameter contains no sensitive state.
+The Dashboard card has a stable DOM anchor such as `wallet-mfa-status`. When the query parameter is `focus=wallet-mfa`, Dashboard scrolls the card into view, moves keyboard focus to it after factors finish loading, and applies a visible ring for about 2.5 seconds. The query parameter contains no sensitive state.
 
 If factor loading fails, Dashboard shows an inline retry/error state and does not assume the pair is absent. This prevents an API outage from exposing a new-enrollment action.
 
@@ -115,7 +117,8 @@ If factor loading fails, Dashboard shows an inline retry/error state and does no
 
 - Factor API failure in Dashboard or resolver: show error/retry; do not redirect to enrollment.
 - Active pair with one stale/missing factor: derive `attention`, never `active`.
-- Pending or chain-failed factor: route to Security for existing retry/recovery controls.
+- Pending factor: route to Security, which continues polling while backend reconciliation checks receipts.
+- Chain-failed or partial factor: route to Security and offer recovery/rebind; never send the user back to guarded enrollment.
 - Direct active enrollment URL: redirect without invoking MetaMask or creating a challenge.
 - Setup-token enrollment: preserve current timeout, account/network abort, and one-time-token behavior.
 
