@@ -28,6 +28,12 @@ import type { LocaleKey } from "../i18n/en";
 import { cn } from "../lib/cn";
 import type { BlockchainStatusResponse } from "@blockchain-mfa/shared";
 
+const KNOWN_TESTNET_CHAIN_IDS = new Set([300, 11155111, 11155420, 17000, 80002, 421614, 84532]);
+
+function isKnownTestnetChain(chainId: number | null) {
+  return chainId !== null && KNOWN_TESTNET_CHAIN_IDS.has(chainId);
+}
+
 export function SecurityPage() {
   const POLL_INTERVAL_MS = 4000;
   const navigate = useNavigate();
@@ -37,9 +43,7 @@ export function SecurityPage() {
   const [revoking, setRevoking] = useState<string | null>(null);
   const [blockchainStatus, setBlockchainStatus] = useState<BlockchainStatusResponse | null>(null);
   const [zkauthTreeMissing, setZkauthTreeMissing] = useState(false);
-  const [zkauthTreeStale, setZkauthTreeStale] = useState(false);
-  const [restoringZkAuthTree, setRestoringZkAuthTree] = useState(false);
-  const [rotatingZkAuthTree, setRotatingZkAuthTree] = useState(false);
+  const zkpassRealProofs = import.meta.env.VITE_ZKPASS_REAL_PROOFS === "true";
 
   const fetchFactors = async () => {
     try {
@@ -85,18 +89,12 @@ export function SecurityPage() {
         (factor) => factor.type === "zk_totp" && factor.status === "active"
       );
       if (!hasActiveZkAuth) {
-        if (active) {
-          setZkauthTreeMissing(false);
-          setZkauthTreeStale(false);
-        }
+        if (active) setZkauthTreeMissing(false);
         return;
       }
-      const { getStoredZkAuthTree, hasStoredZkAuthTree, isZkAuthTreeStale } = await import("../zkp/zkauth");
-      const hasTree = hasStoredZkAuthTree();
-      const treeJson = getStoredZkAuthTree();
+      const { hasStoredZkAuthTree } = await import("../zkp/zkauth");
       if (active) {
-        setZkauthTreeMissing(!hasTree);
-        setZkauthTreeStale(treeJson ? isZkAuthTreeStale(treeJson) : false);
+        setZkauthTreeMissing(!hasStoredZkAuthTree());
       }
     })();
     return () => {
@@ -114,62 +112,6 @@ export function SecurityPage() {
       toast(err.error || t("security.revokeFailed"), "error");
     } finally {
       setRevoking(null);
-    }
-  };
-
-  const handleRestoreZkAuthTree = async () => {
-    setRestoringZkAuthTree(true);
-    try {
-      const { syncZkAuthTreeFromServer } = await import("../zkp/zkauth");
-      const tree = await syncZkAuthTreeFromServer(factorApi.zkauthTree);
-      setZkauthTreeMissing(false);
-      const { isZkAuthTreeStale } = await import("../zkp/zkauth");
-      setZkauthTreeStale(isZkAuthTreeStale(tree.treeJson));
-      toast(t("security.zkauthRestoreSuccess"), "success");
-    } catch (err: any) {
-      toast(err.error || t("security.zkauthRestoreFailed"), "error");
-    } finally {
-      setRestoringZkAuthTree(false);
-    }
-  };
-
-  const handleRotateZkAuthTree = async () => {
-    setRotatingZkAuthTree(true);
-    try {
-      const {
-        getStoredZkAuthTree,
-        rotateZkAuthTree,
-        storeZkAuthTree,
-        syncZkAuthTreeFromServer,
-      } = await import("../zkp/zkauth");
-
-      let treeJson = getStoredZkAuthTree();
-      if (!treeJson) {
-        const restored = await syncZkAuthTreeFromServer(factorApi.zkauthTree);
-        treeJson = restored.treeJson;
-      }
-      if (!treeJson) {
-        throw new Error(t("security.zkauthRotateFailed"));
-      }
-
-      const nextTree = await rotateZkAuthTree(treeJson);
-      storeZkAuthTree(nextTree.treeJson, nextTree.merkleRoot);
-
-      await factorApi.zkauthRotate({
-        merkleRoot: nextTree.merkleRoot,
-        treeStorageUri: `local:zkauth:${Date.now()}`,
-        treeJson: nextTree.treeJson,
-        chainId: blockchainStatus?.chainId ?? 10,
-      });
-
-      setZkauthTreeMissing(false);
-      setZkauthTreeStale(false);
-      toast(t("security.zkauthRotateSuccess"), "success");
-      await fetchFactors();
-    } catch (err: any) {
-      toast(err.error || err.message || t("security.zkauthRotateFailed"), "error");
-    } finally {
-      setRotatingZkAuthTree(false);
     }
   };
 
@@ -257,6 +199,11 @@ export function SecurityPage() {
 
   const activeCount = factors.filter((f) => f.status === "active").length;
   const failedFactors = factors.filter((f) => f.status === "chain_failed");
+  const chainBadgeKey: LocaleKey = blockchainStatus?.connected && isKnownTestnetChain(blockchainStatus.chainId)
+    ? "demo.badge.testnet"
+    : blockchainStatus?.anchorMode === "evm"
+      ? "demo.badge.evm"
+      : "demo.badge.blockchain";
   const getEnrollRoute = (type: string) => {
     switch (type) {
       case "totp":
@@ -287,18 +234,34 @@ export function SecurityPage() {
                 {t("security.blockchainStatusDesc")}
               </CardDescription>
             </div>
-            <Badge
-              variant={blockchainStatus.connected ? "success" : "warning"}
-              dot
-              size="sm"
-            >
-              {blockchainStatus.connected
-                ? t("security.chainConnected")
-                : blockchainStatus.anchorMode === "simulated"
-                  ? t("security.chainSimulated")
-                  : t("security.chainOffline")}
-            </Badge>
+            <div className="flex flex-wrap gap-2">
+              <Badge
+                variant={blockchainStatus.connected ? "success" : "warning"}
+                dot
+                size="sm"
+              >
+                {blockchainStatus.connected
+                  ? t("security.chainConnected")
+                  : blockchainStatus.anchorMode === "simulated"
+                    ? t("security.chainSimulated")
+                    : t("security.chainOffline")}
+              </Badge>
+              <Badge
+                variant={chainBadgeKey === "demo.badge.testnet" ? "info" : "neutral"}
+                size="sm"
+              >
+                {t(chainBadgeKey)}
+              </Badge>
+            </div>
           </CardHeader>
+          <div className="mb-3 flex flex-wrap gap-2">
+            <Badge variant={zkpassRealProofs ? "success" : "warning"} size="sm">
+              {zkpassRealProofs
+                ? t("demo.badge.zkpassRealProof")
+                : t("demo.badge.zkpassSimulatedProof")}
+            </Badge>
+            {zkpassRealProofs && <Badge variant="neutral" size="sm">{t("demo.badge.zkpassStubDisabled")}</Badge>}
+          </div>
           <div className="grid gap-3 sm:grid-cols-3">
             <StatusStat
               label={t("security.blockchainMode")}
@@ -376,43 +339,6 @@ export function SecurityPage() {
             <p className="text-sm text-text-muted">
               {t("security.zkauthRecoveryHint")}
             </p>
-            <Button
-              size="sm"
-              variant="secondary"
-              loading={restoringZkAuthTree}
-              onClick={handleRestoreZkAuthTree}
-            >
-              {t("security.zkauthRestore")}
-            </Button>
-          </div>
-        </Card>
-      )}
-
-      {!zkauthTreeMissing && zkauthTreeStale && (
-        <Card>
-          <CardHeader>
-            <div>
-              <CardTitle>{t("security.zkauthRotationTitle")}</CardTitle>
-              <CardDescription>
-                {t("security.zkauthRotationDesc")}
-              </CardDescription>
-            </div>
-            <Badge variant="warning" dot size="sm">
-              {t("security.statusPending")}
-            </Badge>
-          </CardHeader>
-          <div className="flex flex-col gap-3 rounded-xl border border-accent-yellow-200 bg-accent-yellow-50/60 p-4 dark:border-accent-yellow-500/20 dark:bg-accent-yellow-500/10 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-sm text-text-muted">
-              {t("security.zkauthRotationHint")}
-            </p>
-            <Button
-              size="sm"
-              variant="secondary"
-              loading={rotatingZkAuthTree}
-              onClick={handleRotateZkAuthTree}
-            >
-              {t("security.zkauthRotate")}
-            </Button>
           </div>
         </Card>
       )}

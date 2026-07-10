@@ -120,7 +120,8 @@ export interface ZkProofData {
 export interface MerkleProofData {
   leafHash: string;
   branchHashes: string[];
-  path: number[];
+  pathIndices: number[];
+  root: string;
 }
 
 export interface AuthTokens {
@@ -220,32 +221,27 @@ export interface ZkPassEnrollRequest {
 
 export interface ZkAuthEnrollRequest {
   merkleRoot: string;
-  treeStorageUri: string;
-  treeJson?: string;
+  baseStep: number;
   circuitVersion: string;
   verifierAddress?: string;
-  totpSecret?: string;
-  otpauthUri?: string;
-  chainId: number;
+}
+
+export interface ZkAuthEnrollResponse {
+  factorId: string;
+  status: FactorStatus;
+  confirmationNonce: string;
 }
 
 export interface ZkAuthTreeResponse {
   factorId: string;
-  merkleRoot: string;
-  treeJson: string;
+  merkleRoot: string | null;
   storageUri: string | null;
 }
 
 export interface ZkAuthConfirmRequest {
   factorId: string;
-  token: string;
-}
-
-export interface ZkAuthRotateRequest {
-  merkleRoot: string;
-  treeStorageUri: string;
-  treeJson: string;
-  chainId: number;
+  timestep: number;
+  proof: ZkProofData;
 }
 
 export interface ZkPassChallengeRequest {

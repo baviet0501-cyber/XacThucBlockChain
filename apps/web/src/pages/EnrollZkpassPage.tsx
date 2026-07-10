@@ -54,6 +54,7 @@ export function EnrollZkpassPage({ userEmail }: EnrollZkpassPageProps) {
   }, []);
 
   const canDerive = uid.length >= 3 && passphrase.length >= 8;
+  const zkpassRealProofs = import.meta.env.VITE_ZKPASS_REAL_PROOFS === "true";
 
   const deriveAndShowCommitment = async () => {
     if (!canDerive) {
@@ -175,7 +176,13 @@ export function EnrollZkpassPage({ userEmail }: EnrollZkpassPageProps) {
         <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-purple-50 text-accent-purple-600 dark:bg-accent-purple-500/10 dark:text-accent-purple-400">
           <Fingerprint className="h-6 w-6" />
         </div>
-        <h1 className="text-title text-text">{t("zkpass.title")}</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-title text-text">{t("zkpass.title")}</h1>
+          <Badge variant={zkpassRealProofs ? "success" : "warning"} size="sm">
+            {zkpassRealProofs ? t("demo.badge.zkpassRealProof") : t("demo.badge.zkpassSimulatedProof")}
+          </Badge>
+          {zkpassRealProofs && <Badge variant="neutral" size="sm">{t("demo.badge.zkpassStubDisabled")}</Badge>}
+        </div>
         <p className="mt-1 text-sm text-text-muted">{t("zkpass.subtitle")}</p>
       </div>
 

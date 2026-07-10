@@ -2,28 +2,30 @@ import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../db/prisma.js";
 import { config } from "../config.js";
-import { authGuard } from "../middleware/auth.js";
 import { wrap } from "../middleware/async.js";
 import { getStore } from "../store.js";
 import { chainClient } from "./chain/client.js";
 import { AppError, FactorType, FactorStatus } from "@blockchain-mfa/shared";
-import { createZkAuthChallenge, verifyZkAuthProof, generateStubMerkleProof } from "../zkp/zkauth.js";
+import { createZkAuthChallenge } from "../zkp/zkauth.js";
+import { normalizeZkAuthPublicSignals, verifyZkAuthGroth16Proof } from "../zkp/zkauth-proof.js";
 
 const challengeSchema = z.object({
   challengeId: z.string().uuid(),
   factorId: z.string().uuid(),
 });
 
+const proofSchema = z.object({
+  pi_a: z.tuple([z.string(), z.string()]),
+  pi_b: z.tuple([z.tuple([z.string(), z.string()]), z.tuple([z.string(), z.string()])]),
+  pi_c: z.tuple([z.string(), z.string()]),
+  pub_signals: z.array(z.string()),
+});
+
 const verifyProofSchema = z.object({
   challengeId: z.string().uuid(),
   factorId: z.string().uuid(),
-  token: z.string().length(6),
-  merkleProof: z.object({
-    leafHash: z.string(),
-    branchHashes: z.array(z.string()),
-    pathIndices: z.array(z.number()),
-    root: z.string(),
-  }),
+  timestep: z.number().int(),
+  proof: proofSchema,
 });
 
 export function registerZkAuthRoutes(router: Router): Router {
@@ -72,7 +74,7 @@ export function registerZkAuthRoutes(router: Router): Router {
   router.post(
     "/zkauth/verify",
     wrap(async (req, res) => {
-      const { challengeId, factorId, token, merkleProof } = verifyProofSchema.parse(req.body);
+      const { challengeId, factorId, timestep, proof } = verifyProofSchema.parse(req.body);
 
       const challenge = await prisma.mfaChallenge.findUnique({
         where: { id: challengeId },
@@ -87,16 +89,28 @@ export function registerZkAuthRoutes(router: Router): Router {
         throw new AppError("AUTH_007", 410, "Challenge expired or not found");
       }
 
-      const { timestep, merkleRoot } = JSON.parse(challengeData);
+      const { nonce, timestep: challengeStep, merkleRoot } = JSON.parse(challengeData);
+      const signals = normalizeZkAuthPublicSignals(proof.pub_signals);
+      if (!signals || signals.nonce !== nonce || Number(signals.timestep) !== timestep) {
+        throw new AppError("FACTOR_005", 401, "zkAuth proof challenge mismatch");
+      }
+      if (![challengeStep - 1, challengeStep, challengeStep + 1].includes(timestep)) {
+        throw new AppError("FACTOR_005", 401, "zkAuth proof timestep is outside challenge window");
+      }
 
       const factor = await prisma.factor.findUnique({ where: { id: factorId } });
-      if (!factor || factor.type !== FactorType.ZkTotp || factor.userId !== challenge.userId) {
+      if (
+        !factor ||
+        factor.type !== FactorType.ZkTotp ||
+        factor.userId !== challenge.userId ||
+        factor.status !== FactorStatus.Active ||
+        !factor.merkleRoot ||
+        factor.merkleRoot !== merkleRoot
+      ) {
         throw new AppError("FACTOR_003", 403, "Invalid factor");
       }
 
-      const chainActive = factor.merkleRoot
-        ? await chainClient.merkleRootRegistry.verifyActiveRoot(factor.merkleRoot)
-        : null;
+      const chainActive = await chainClient.merkleRootRegistry.verifyActiveRoot(factor.merkleRoot);
       if (chainActive === false) {
         throw new AppError("FACTOR_003", 403, "zkAuth factor has been revoked on-chain");
       }
@@ -104,16 +118,17 @@ export function registerZkAuthRoutes(router: Router): Router {
         throw new AppError("BLOCKCHAIN_003", 503, "Chain state unavailable for zkAuth verification");
       }
 
-      // Verify Merkle proof
-      const isValid = verifyZkAuthProof(merkleProof, merkleRoot, token, timestep);
-
+      const isValid = await verifyZkAuthGroth16Proof(proof, merkleRoot, timestep, nonce);
       if (!isValid) {
-        throw new AppError("FACTOR_006", 401, "Invalid Merkle proof or TOTP code");
+        throw new AppError("FACTOR_005", 401, "Invalid zkAuth proof");
       }
 
       await store.del(`zkauth:challenge:${challengeId}`);
-
-      // Update last used timestep
+      await store.set(
+        `zkauth:verified:${challengeId}:${factorId}`,
+        JSON.stringify({ timestep, merkleRoot, nonce, nullifier: signals.nullifier }),
+        5 * 60 * 1000
+      );
       await prisma.factor.update({
         where: { id: factorId },
         data: { lastUsedStep: timestep },
@@ -123,6 +138,7 @@ export function registerZkAuthRoutes(router: Router): Router {
         status: "verified",
         merkleRoot,
         timestep,
+        nullifier: signals.nullifier,
       });
     })
   );

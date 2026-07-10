@@ -84,6 +84,16 @@ export function normalizeUidToField(uid: string): string {
   return (BigInt("0x" + digest) % FIELD_PRIME).toString();
 }
 
+export function isDecimalFieldElement(value: string): boolean {
+  if (!/^(0|[1-9]\d*)$/.test(value)) return false;
+  try {
+    const asBigInt = BigInt(value);
+    return asBigInt >= 0n && asBigInt < FIELD_PRIME;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Compute the commitment (what gets stored on-chain)
  * commitment = Poseidon(privateKey, uid) — simulated off-chain with SHA256
@@ -115,11 +125,13 @@ export async function verifyZKPassProof(
   nonce: string,
   expectedCommitment: string
 ): Promise<boolean> {
-  if (config.isRealZkPassProofMode && isStubProof(proof)) {
+  const stubProof = isStubProof(proof);
+
+  if (config.isRealZkPassProofMode && stubProof) {
     return false;
   }
 
-  if (config.allowDevStubs && !config.isStrictBlockchainMode && isStubProof(proof)) {
+  if (config.allowDevStubs && !config.isStrictBlockchainMode && stubProof) {
     return stubVerify(proof, uid, nonce, expectedCommitment);
   }
 
@@ -143,7 +155,7 @@ export async function verifyZKPassProof(
       return false;
     }
 
-    if (publicSignals[0] !== expectedCommitment) {
+    if (!isDecimalFieldElement(expectedCommitment) || publicSignals[0] !== expectedCommitment) {
       return false;
     }
 
@@ -151,7 +163,7 @@ export async function verifyZKPassProof(
       return false;
     }
 
-    if (publicSignals[3] !== nonce) {
+    if (!isDecimalFieldElement(nonce) || publicSignals[3] !== nonce) {
       return false;
     }
 

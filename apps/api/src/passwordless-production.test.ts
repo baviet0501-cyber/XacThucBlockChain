@@ -14,6 +14,9 @@ vi.mock("./config.js", () => ({
     get isStrictBlockchainMode() {
       return false;
     },
+    get isRealZkPassProofMode() {
+      return true;
+    },
   },
 }));
 
@@ -24,15 +27,33 @@ describe("ZKPass production mode", () => {
     await expect(
       verifyZKPassProof(
         {
-          pi_a: ["0", "0"],
-          pi_b: [["0", "0"], ["0", "0"]],
-          pi_c: ["0", "0"],
-          pub_signals: ["0x" + "1".repeat(64), "0x" + "2".repeat(64)],
+          pi_a: ["1", "2"],
+          pi_b: [["3", "4"], ["5", "6"]],
+          pi_c: ["7", "8"],
+          pub_signals: ["1", "2", "3", "4"],
         },
         "user@test.com",
         "123",
-        "0x" + "1".repeat(64)
+        "1"
       )
     ).rejects.toThrow(/outside development/i);
+  });
+
+  it("should reject stub proofs in real proof mode", async () => {
+    const { verifyZKPassProof } = await import("./zkp/passwordless.js");
+
+    await expect(
+      verifyZKPassProof(
+        {
+          pi_a: ["0", "0"],
+          pi_b: [["0", "0"], ["0", "0"]],
+          pi_c: ["0", "0"],
+          pub_signals: ["1", "2", "3", "4"],
+        },
+        "user@test.com",
+        "123",
+        "1"
+      )
+    ).resolves.toBe(false);
   });
 });

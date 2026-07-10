@@ -6,7 +6,12 @@ import { authGuard } from "../middleware/auth.js";
 import { wrap } from "../middleware/async.js";
 import { getStore } from "../store.js";
 import { chainClient } from "./chain/client.js";
-import { AppError, FactorType, FactorStatus } from "@blockchain-mfa/shared";
+import {
+  AppError,
+  ChallengeStatus,
+  FactorType,
+  FactorStatus,
+} from "@blockchain-mfa/shared";
 import {
   generateNonce,
   verifyZKPassProof,
@@ -49,6 +54,19 @@ export function registerZKPassRoutes(router: Router): Router {
 
       if (!challenge) {
         throw new AppError("AUTH_004", 404, "Challenge not found");
+      }
+      if (challenge.status !== ChallengeStatus.Pending) {
+        throw new AppError("AUTH_004", 400, "Challenge already consumed");
+      }
+      if (new Date() > challenge.expiresAt) {
+        await prisma.mfaChallenge.updateMany({
+          where: {
+            id: challengeId,
+            status: ChallengeStatus.Pending,
+          },
+          data: { status: ChallengeStatus.Expired },
+        });
+        throw new AppError("AUTH_007", 410, "Challenge expired");
       }
 
       // Find the ZKPass factor
@@ -160,7 +178,7 @@ export function registerZKPassRoutes(router: Router): Router {
     "/zkpass/stub-proof",
     authGuard,
     wrap(async (req, res) => {
-      if (!config.allowDevStubs) {
+      if (!config.allowDevStubs || config.isStrictBlockchainMode) {
         throw new AppError("ZK_002", 403, "Stub proofs are disabled outside development");
       }
 

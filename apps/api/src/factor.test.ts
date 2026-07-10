@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 vi.mock("./db/prisma.js", () => ({
   prisma: {
     user: { findUnique: vi.fn() },
+    session: { findFirst: vi.fn() },
     factor: { findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), findMany: vi.fn() },
     recoveryCode: { createMany: vi.fn() },
     merkleTreeCache: { upsert: vi.fn(), findUnique: vi.fn() },
@@ -20,9 +21,14 @@ vi.mock("./config.js", () => ({
     webOrigin: "http://localhost:5173",
     isDev: true,
     allowDevStubs: true,
-    zkpassProofMode: "stub",
+    chainId: 300,
+    get zkpassProofMode() {
+      return "stub";
+    },
     hasChainConfig: false,
-    isStrictBlockchainMode: false,
+    get isStrictBlockchainMode() {
+      return false;
+    },
     get isRealZkPassProofMode() {
       return this.zkpassProofMode === "real";
     },
@@ -38,20 +44,31 @@ vi.mock("./modules/chain/client.js", () => ({
     commitmentRegistry: {
       register: vi.fn(async () => null),
       revoke: vi.fn(async () => null),
+      verify: vi.fn(async () => null),
     },
     merkleRootRegistry: {
       setRoot: vi.fn(async () => null),
       revokeRoot: vi.fn(async () => null),
+      verifyActiveRoot: vi.fn(async () => null),
     },
   },
+}));
+
+vi.mock("./zkp/passwordless.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  hasVerificationKey: vi.fn(() => false),
+}));
+
+vi.mock("./zkp/zkauth-proof.js", () => ({
+  verifyZkAuthGroth16Proof: vi.fn(async () => true),
 }));
 
 vi.mock("./security.js", async (importOriginal) => ({
   ...(await importOriginal()),
   signAccessToken: vi.fn(() => "mock-access-token"),
   signRefreshToken: vi.fn(() => "mock-refresh-token"),
-  verifyAccessToken: vi.fn(() => ({ userId: "user-1" })),
-  verifyToken: vi.fn(() => ({ userId: "user-1" })),
+  verifyAccessToken: vi.fn(() => ({ userId: "user-1", email: "u@test.com", roles: ["member"], sessionId: "session-1" })),
+  verifyToken: vi.fn(() => ({ userId: "user-1", email: "u@test.com", roles: ["member"], sessionId: "session-1" })),
 }));
 
 vi.mock("qrcode", () => ({
@@ -63,13 +80,22 @@ vi.mock("qrcode", () => ({
 import request from "supertest";
 import { createApp } from "./app.js";
 import { chainClient } from "./modules/chain/client.js";
+import { getStore } from "./store.js";
+import { verifyZkAuthGroth16Proof } from "./zkp/zkauth-proof.js";
 
 describe("Factor API", () => {
   let app: any;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
+    const { prisma } = await import("./db/prisma.js");
+    (prisma.session.findFirst as any).mockResolvedValue({
+      id: "session-1",
+      userId: "user-1",
+      revokedAt: null,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
     app = createApp();
   });
 
@@ -244,12 +270,49 @@ describe("Factor API", () => {
         .set("Authorization", "Bearer mock-token")
         .send({
           uid: "testuser",
-          commitment: "0xnewcommitment",
+          commitment: "1234567890",
           circuitVersion: "v0.9.0",
         });
 
       expect(res.status).toBe(400);
       expect(res.body.error).toContain("circuitVersion");
+    });
+
+    it("should reject hex stub commitment in real proof mode", async () => {
+      const { config } = await import("./config.js");
+      vi.spyOn(config, "zkpassProofMode", "get").mockReturnValue("real");
+
+      const res = await request(app)
+        .post("/v1/factors/zkpass/enroll")
+        .set("Authorization", "Bearer mock-token")
+        .send({
+          uid: "testuser",
+          commitment: "0x" + "1".repeat(64),
+          circuitVersion: "v1.0.0",
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain("decimal field element");
+    });
+
+    it("should require verification key in real proof mode even when strict mode is off", async () => {
+      const { config } = await import("./config.js");
+      const { prisma } = await import("./db/prisma.js");
+      vi.spyOn(config, "zkpassProofMode", "get").mockReturnValue("real");
+      vi.spyOn(config, "isStrictBlockchainMode", "get").mockReturnValue(false);
+
+      const res = await request(app)
+        .post("/v1/factors/zkpass/enroll")
+        .set("Authorization", "Bearer mock-token")
+        .send({
+          uid: "testuser",
+          commitment: "1234567890",
+          circuitVersion: "v1.0.0",
+        });
+
+      expect(res.status).toBe(503);
+      expect(res.body.error).toContain("verification key");
+      expect(prisma.factor.create).not.toHaveBeenCalled();
     });
 
     it("should enroll when no existing factor and return no recoveryPhrase", async () => {
@@ -354,6 +417,56 @@ describe("Factor API", () => {
           data: expect.objectContaining({ status: "active" }),
         })
       );
+      expect(chainClient.commitmentRegistry.register).toHaveBeenCalledWith({
+        commitment: "0xnewcommitment",
+        uidHash: "ae5deb822e0d71992900471a7199d0d95b8e7c9d05c40a8245a281fd2c1d6684",
+      });
+    });
+
+    it("should reconcile a chain_failed zkpass factor already active on-chain", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      vi.spyOn(chainClient, "enabled", "get").mockReturnValue(true);
+      (chainClient.commitmentRegistry.verify as any).mockResolvedValue(true);
+      (prisma.factor.findFirst as any)
+        .mockResolvedValueOnce({
+          id: "old-zkpass",
+          userId: "user-1",
+          type: "zk_passwordless",
+          status: "chain_failed",
+          commitment: "0xexisting",
+        })
+        .mockResolvedValueOnce({
+          id: "old-zkpass",
+          userId: "user-1",
+          type: "zk_passwordless",
+          status: "chain_failed",
+          commitment: "0xexisting",
+        });
+      (prisma.factor.update as any).mockResolvedValue({
+        id: "old-zkpass",
+        userId: "user-1",
+        type: "zk_passwordless",
+        status: "pending_chain_confirm",
+      });
+
+      const res = await request(app)
+        .post("/v1/factors/zkpass/enroll")
+        .set("Authorization", "Bearer mock-token")
+        .send({
+          uid: "testuser",
+          commitment: "0xexisting",
+          circuitVersion: "v1",
+        });
+
+      expect(res.status).toBe(201);
+      expect(res.body.status).toBe("active");
+      expect(chainClient.commitmentRegistry.register).not.toHaveBeenCalled();
+      expect(prisma.factor.update).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: { id: "old-zkpass" },
+          data: expect.objectContaining({ status: "active" }),
+        })
+      );
     });
   });
 
@@ -363,11 +476,141 @@ describe("Factor API", () => {
         .post("/v1/factors/zkauth/enroll")
         .send({
           merkleRoot: "0xroot",
-          treeStorageUri: "ipfs://test",
+          baseStep: Math.floor(Date.now() / 30000),
+          circuitVersion: "v1.0.0",
+        });
+      expect(res.status).toBe(401);
+    });
+
+    it("should reject zkauth enrollment secrets and treeJson in request body", async () => {
+      const { prisma } = await import("./db/prisma.js");
+
+      const res = await request(app)
+        .post("/v1/factors/zkauth/enroll")
+        .set("Authorization", "Bearer mock-token")
+        .send({
+          merkleRoot: "0xroot",
+          baseStep: Math.floor(Date.now() / 30000),
+          treeJson: "{\"root\":\"0xroot\",\"layers\":[]}",
+          circuitVersion: "v1.0.0",
+          totpSecret: "JBSWY3DPEHPK3PXP",
+          otpauthUri: "otpauth://totp/Test:u@x?secret=JBSWY3DPEHPK3PXP",
+        });
+
+      expect(res.status).toBe(422);
+      expect(JSON.stringify(res.body.details)).toContain("treeJson");
+      expect(JSON.stringify(res.body.details)).toContain("totpSecret");
+      expect(JSON.stringify(res.body.details)).toContain("otpauthUri");
+      expect(prisma.factor.create).not.toHaveBeenCalled();
+    });
+
+    it("should reject client-supplied zkauth chainId", async () => {
+      const { prisma } = await import("./db/prisma.js");
+
+      const res = await request(app)
+        .post("/v1/factors/zkauth/enroll")
+        .set("Authorization", "Bearer mock-token")
+        .send({
+          merkleRoot: "0xroot",
+          baseStep: Math.floor(Date.now() / 30000),
           circuitVersion: "v1.0.0",
           chainId: 10,
         });
-      expect(res.status).toBe(401);
+
+      expect(res.status).toBe(422);
+      expect(JSON.stringify(res.body.details)).toContain("chainId");
+      expect(prisma.factor.create).not.toHaveBeenCalled();
+    });
+
+    it("should create pending zkauth enrollment with confirmationNonce and no secret or tree persistence", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      vi.spyOn(chainClient, "enabled", "get").mockReturnValue(false);
+      (prisma.factor.findFirst as any).mockResolvedValue(null);
+      (prisma.factor.create as any).mockResolvedValue({
+        id: "00000000-0000-0000-0000-000000000010",
+        userId: "user-1",
+        type: "zk_totp",
+        status: "pending",
+      });
+
+      const res = await request(app)
+        .post("/v1/factors/zkauth/enroll")
+        .set("Authorization", "Bearer mock-token")
+        .send({
+          merkleRoot: "0xnewroot",
+          baseStep: Math.floor(Date.now() / 30000),
+          circuitVersion: "v1.0.0",
+        });
+
+      expect(res.status).toBe(201);
+      expect(res.body.factorId).toBe("00000000-0000-0000-0000-000000000010");
+      expect(res.body.status).toBe("pending");
+      expect(res.body.confirmationNonce).toBeTypeOf("string");
+      expect(res.body.secret).toBeUndefined();
+      expect(res.body.otpauthUri).toBeUndefined();
+      expect(res.body.treeJson).toBeUndefined();
+      expect(prisma.factor.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: "pending",
+            confirmedAt: null,
+            merkleRoot: "0xnewroot",
+            treeStorageUri: null,
+            secretCiphertext: null,
+            secretIv: null,
+            secretTag: null,
+            keySalt: null,
+          }),
+        })
+      );
+      expect(prisma.merkleTreeCache.upsert).not.toHaveBeenCalled();
+
+      const stored = await getStore().get("zkauth:enroll:00000000-0000-0000-0000-000000000010");
+      expect(stored).toContain("\"root\":\"0xnewroot\"");
+      expect(stored).toContain("\"baseStep\":");
+      expect(stored).toContain("\"confirmationNonce\":");
+      expect(stored).not.toContain("layers");
+      expect(stored).not.toContain("leaves");
+    });
+
+    it("should become pending after chain root succeeds, not active", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      vi.spyOn(chainClient, "enabled", "get").mockReturnValue(true);
+      (chainClient.merkleRootRegistry.setRoot as any).mockResolvedValue("0x" + "9".repeat(64));
+      (chainClient.waitForTx as any).mockResolvedValue({ blockNumber: 1, status: "success" });
+      (prisma.factor.findFirst as any).mockResolvedValue(null);
+      (prisma.factor.create as any).mockResolvedValue({
+        id: "00000000-0000-0000-0000-000000000011",
+        userId: "user-1",
+        type: "zk_totp",
+        status: "pending_chain_confirm",
+      });
+      (prisma.factor.update as any).mockResolvedValue({});
+
+      const res = await request(app)
+        .post("/v1/factors/zkauth/enroll")
+        .set("Authorization", "Bearer mock-token")
+        .send({
+          merkleRoot: "0xnewroot",
+          baseStep: Math.floor(Date.now() / 30000),
+          circuitVersion: "v1.0.0",
+        });
+
+      expect(res.status).toBe(201);
+      expect(res.body.status).toBe("pending");
+      expect(res.body.confirmationNonce).toBeTypeOf("string");
+      expect(prisma.factor.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: "pending_chain_confirm", confirmedAt: null }),
+        })
+      );
+      expect(prisma.factor.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: "00000000-0000-0000-0000-000000000011" },
+          data: expect.objectContaining({ status: "pending", confirmedAt: null }),
+        })
+      );
+      expect(prisma.merkleTreeCache.upsert).not.toHaveBeenCalled();
     });
 
     it("should return 409 FACTOR_008 when an active zkauth factor exists", async () => {
@@ -384,11 +627,8 @@ describe("Factor API", () => {
         .set("Authorization", "Bearer mock-token")
         .send({
           merkleRoot: "0xnewroot",
-          treeStorageUri: "ipfs://new",
+          baseStep: Math.floor(Date.now() / 30000),
           circuitVersion: "v1.0.0",
-          totpSecret: "JBSWY3DPEHPK3PXP",
-          otpauthUri: "otpauth://totp/Test:u@x?secret=JBSWY3DPEHPK3PXP",
-          chainId: 10,
         });
 
       expect(res.status).toBe(409);
@@ -403,7 +643,7 @@ describe("Factor API", () => {
       (chainClient.waitForTx as any).mockResolvedValue({ blockNumber: 1, status: "failed" });
       (prisma.factor.findFirst as any).mockResolvedValue(null);
       (prisma.factor.create as any).mockResolvedValue({
-        id: "new-zkauth",
+        id: "00000000-0000-0000-0000-000000000012",
         userId: "user-1",
         type: "zk_totp",
         status: "pending_chain_confirm",
@@ -415,71 +655,68 @@ describe("Factor API", () => {
         .set("Authorization", "Bearer mock-token")
         .send({
           merkleRoot: "0xnewroot",
-          treeStorageUri: "ipfs://new",
+          baseStep: Math.floor(Date.now() / 30000),
           circuitVersion: "v1.0.0",
-          totpSecret: "JBSWY3DPEHPK3PXP",
-          otpauthUri: "otpauth://totp/Test:u@x?secret=JBSWY3DPEHPK3PXP",
-          chainId: 10,
         });
 
       expect(res.status).toBe(502);
       expect(prisma.factor.update).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: "new-zkauth" },
-          data: expect.objectContaining({ status: "chain_failed" }),
+          where: { id: "00000000-0000-0000-0000-000000000012" },
+          data: expect.objectContaining({ status: "chain_failed", confirmedAt: null }),
         })
       );
+      expect(prisma.merkleTreeCache.upsert).not.toHaveBeenCalled();
     });
 
-    it("should persist zkauth treeJson into cache for recovery", async () => {
+    it("should reconcile a chain_failed zkauth factor whose root is already active on-chain", async () => {
       const { prisma } = await import("./db/prisma.js");
-      vi.spyOn(chainClient, "enabled", "get").mockReturnValue(false);
-      (prisma.factor.findFirst as any).mockResolvedValue(null);
-      (prisma.factor.create as any).mockResolvedValue({
-        id: "new-zkauth",
+      vi.spyOn(chainClient, "enabled", "get").mockReturnValue(true);
+      (chainClient.merkleRootRegistry.verifyActiveRoot as any).mockResolvedValue(true);
+      (prisma.factor.findFirst as any).mockResolvedValue({
+        id: "old-zkauth",
         userId: "user-1",
         type: "zk_totp",
-        status: "pending",
+        status: "chain_failed",
+        merkleRoot: "0xexistingroot",
       });
-      (prisma.merkleTreeCache.upsert as any).mockResolvedValue({});
+      (prisma.factor.update as any).mockResolvedValue({
+        id: "old-zkauth",
+        userId: "user-1",
+        type: "zk_totp",
+        status: "pending_chain_confirm",
+      });
 
       const res = await request(app)
         .post("/v1/factors/zkauth/enroll")
         .set("Authorization", "Bearer mock-token")
         .send({
-          merkleRoot: "0xnewroot",
-          treeStorageUri: "local:root",
-          treeJson: "{\"root\":\"0xnewroot\",\"layers\":[]}",
+          merkleRoot: "0xexistingroot",
+          baseStep: Math.floor(Date.now() / 30000),
           circuitVersion: "v1.0.0",
-          totpSecret: "JBSWY3DPEHPK3PXP",
-          otpauthUri: "otpauth://totp/Test:u@x?secret=JBSWY3DPEHPK3PXP",
-          chainId: 10,
         });
 
       expect(res.status).toBe(201);
-      expect(prisma.merkleTreeCache.upsert).toHaveBeenCalledWith(
+      expect(res.body.status).toBe("pending");
+      expect(chainClient.merkleRootRegistry.setRoot).not.toHaveBeenCalled();
+      expect(prisma.factor.update).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          update: expect.objectContaining({ treeJson: "{\"root\":\"0xnewroot\",\"layers\":[]}" }),
-          create: expect.objectContaining({ treeJson: "{\"root\":\"0xnewroot\",\"layers\":[]}" }),
+          where: { id: "old-zkauth" },
+          data: expect.objectContaining({ status: "pending" }),
         })
       );
     });
   });
 
   describe("GET /v1/factors/zkauth/tree", () => {
-    it("should return cached zkauth tree for authenticated user", async () => {
+    it("should return zkauth metadata only for authenticated user", async () => {
       const { prisma } = await import("./db/prisma.js");
       (prisma.factor.findFirst as any).mockResolvedValue({
         id: "factor-zkauth",
         userId: "user-1",
         type: "zk_totp",
         status: "active",
-      });
-      (prisma.merkleTreeCache.findUnique as any).mockResolvedValue({
-        factorId: "factor-zkauth",
-        root: "0xroot",
-        treeJson: "{\"root\":\"0xroot\",\"layers\":[]}",
-        storageUri: "local:root",
+        merkleRoot: "0xroot",
       });
 
       const res = await request(app)
@@ -489,14 +726,17 @@ describe("Factor API", () => {
       expect(res.status).toBe(200);
       expect(res.body.factorId).toBe("factor-zkauth");
       expect(res.body.merkleRoot).toBe("0xroot");
-      expect(res.body.treeJson).toContain("\"root\":\"0xroot\"");
+      expect(res.body.storageUri).toBeNull();
+      expect(res.body.treeJson).toBeUndefined();
+      expect(res.body.layers).toBeUndefined();
+      expect(res.body.leaves).toBeUndefined();
+      expect(prisma.merkleTreeCache.findUnique).not.toHaveBeenCalled();
     });
   });
 
   describe("POST /v1/factors/zkauth/rotate", () => {
-    it("should return 404 when no active zkauth factor exists", async () => {
+    it("should return 400 and not upsert raw treeJson", async () => {
       const { prisma } = await import("./db/prisma.js");
-      (prisma.factor.findFirst as any).mockResolvedValue(null);
 
       const res = await request(app)
         .post("/v1/factors/zkauth/rotate")
@@ -505,191 +745,93 @@ describe("Factor API", () => {
           merkleRoot: "0xnextroot",
           treeStorageUri: "local:next-root",
           treeJson: "{\"root\":\"0xnextroot\",\"layers\":[]}",
-          chainId: 10,
         });
 
-      expect(res.status).toBe(404);
-      expect(res.body.code).toBe("FACTOR_001");
-    });
-
-    it("should rotate active zkauth factor without chain anchoring when chain is disabled", async () => {
-      const { prisma } = await import("./db/prisma.js");
-      vi.spyOn(chainClient, "enabled", "get").mockReturnValue(false);
-      (prisma.factor.findFirst as any).mockResolvedValue({
-        id: "factor-zkauth",
-        userId: "user-1",
-        type: "zk_totp",
-        status: "active",
-        merkleRoot: "0xoldroot",
-        treeStorageUri: "local:old-root",
-      });
-      (prisma.merkleTreeCache.findUnique as any).mockResolvedValue({
-        factorId: "factor-zkauth",
-        root: "0xoldroot",
-        treeJson: "{\"root\":\"0xoldroot\",\"layers\":[]}",
-        storageUri: "local:old-root",
-      });
-      (prisma.factor.update as any).mockResolvedValue({});
-      (prisma.merkleTreeCache.upsert as any).mockResolvedValue({});
-
-      const res = await request(app)
-        .post("/v1/factors/zkauth/rotate")
-        .set("Authorization", "Bearer mock-token")
-        .send({
-          merkleRoot: "0xnextroot",
-          treeStorageUri: "local:next-root",
-          treeJson: "{\"root\":\"0xnextroot\",\"layers\":[]}",
-          chainId: 10,
-        });
-
-      expect(res.status).toBe(200);
-      expect(res.body.factorId).toBe("factor-zkauth");
-      expect(res.body.status).toBe("active");
-      expect(prisma.factor.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: "factor-zkauth" },
-          data: expect.objectContaining({
-            status: "active",
-            merkleRoot: "0xnextroot",
-            treeStorageUri: "local:next-root",
-          }),
-        })
-      );
-      expect(prisma.merkleTreeCache.upsert).toHaveBeenCalledWith(
-        expect.objectContaining({
-          update: expect.objectContaining({
-            root: "0xnextroot",
-            treeJson: "{\"root\":\"0xnextroot\",\"layers\":[]}",
-            storageUri: "local:next-root",
-          }),
-        })
-      );
-    });
-
-    it("should return active after chain receipt succeeds", async () => {
-      const { prisma } = await import("./db/prisma.js");
-      vi.spyOn(chainClient, "enabled", "get").mockReturnValue(true);
-      (chainClient.merkleRootRegistry.setRoot as any).mockResolvedValue("0x" + "4".repeat(64));
-      (chainClient.waitForTx as any).mockResolvedValue({ blockNumber: 1, status: "success" });
-      (prisma.factor.findFirst as any).mockResolvedValue({
-        id: "factor-zkauth",
-        userId: "user-1",
-        type: "zk_totp",
-        status: "active",
-        merkleRoot: "0xoldroot",
-        treeStorageUri: "local:old-root",
-      });
-      (prisma.merkleTreeCache.findUnique as any).mockResolvedValue({
-        factorId: "factor-zkauth",
-        root: "0xoldroot",
-        treeJson: "{\"root\":\"0xoldroot\",\"layers\":[]}",
-        storageUri: "local:old-root",
-      });
-      (prisma.factor.update as any).mockResolvedValue({});
-      (prisma.merkleTreeCache.upsert as any).mockResolvedValue({});
-
-      const res = await request(app)
-        .post("/v1/factors/zkauth/rotate")
-        .set("Authorization", "Bearer mock-token")
-        .send({
-          merkleRoot: "0xnextroot",
-          treeStorageUri: "local:next-root",
-          treeJson: "{\"root\":\"0xnextroot\",\"layers\":[]}",
-          chainId: 10,
-        });
-
-      expect(res.status).toBe(200);
-      expect(res.body.status).toBe("active");
-      expect(chainClient.merkleRootRegistry.setRoot).toHaveBeenCalledWith({
-        root: "0xnextroot",
-      });
-      expect(prisma.factor.update).toHaveBeenNthCalledWith(
-        1,
-        expect.objectContaining({
-          where: { id: "factor-zkauth" },
-          data: expect.objectContaining({ status: "pending_chain_confirm" }),
-        })
-      );
-      expect(prisma.factor.update).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({
-          where: { id: "factor-zkauth" },
-          data: expect.objectContaining({ status: "active" }),
-        })
-      );
-    });
-
-    it("should restore previous zkauth tree when chain anchoring fails", async () => {
-      const { prisma } = await import("./db/prisma.js");
-      vi.spyOn(chainClient, "enabled", "get").mockReturnValue(true);
-      (chainClient.merkleRootRegistry.setRoot as any).mockResolvedValue("0x" + "5".repeat(64));
-      (chainClient.waitForTx as any).mockResolvedValue({ blockNumber: 1, status: "failed" });
-      (prisma.factor.findFirst as any).mockResolvedValue({
-        id: "factor-zkauth",
-        userId: "user-1",
-        type: "zk_totp",
-        status: "active",
-        merkleRoot: "0xoldroot",
-        treeStorageUri: "local:old-root",
-      });
-      (prisma.merkleTreeCache.findUnique as any).mockResolvedValue({
-        factorId: "factor-zkauth",
-        root: "0xoldroot",
-        treeJson: "{\"root\":\"0xoldroot\",\"layers\":[]}",
-        storageUri: "local:old-root",
-      });
-      (prisma.factor.update as any).mockResolvedValue({});
-      (prisma.merkleTreeCache.upsert as any).mockResolvedValue({});
-
-      const res = await request(app)
-        .post("/v1/factors/zkauth/rotate")
-        .set("Authorization", "Bearer mock-token")
-        .send({
-          merkleRoot: "0xnextroot",
-          treeStorageUri: "local:next-root",
-          treeJson: "{\"root\":\"0xnextroot\",\"layers\":[]}",
-          chainId: 10,
-        });
-
-      expect(res.status).toBe(502);
-      expect(prisma.factor.update).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({
-          where: { id: "factor-zkauth" },
-          data: expect.objectContaining({
-            status: "active",
-            merkleRoot: "0xoldroot",
-            treeStorageUri: "local:old-root",
-          }),
-        })
-      );
-      expect(prisma.merkleTreeCache.upsert).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({
-          update: expect.objectContaining({
-            root: "0xoldroot",
-            treeJson: "{\"root\":\"0xoldroot\",\"layers\":[]}",
-            storageUri: "local:old-root",
-          }),
-        })
-      );
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe("zkAuth rotation requires re-enrollment");
+      expect(prisma.factor.findFirst).not.toHaveBeenCalled();
+      expect(prisma.factor.update).not.toHaveBeenCalled();
+      expect(prisma.merkleTreeCache.upsert).not.toHaveBeenCalled();
     });
   });
 
   describe("POST /v1/factors/zkauth/confirm", () => {
+    const validProof = {
+      pi_a: ["1", "2"],
+      pi_b: [["1", "2"], ["3", "4"]],
+      pi_c: ["1", "2"],
+      pub_signals: ["nullifier", "0xroot", "123", "nonce"],
+    };
+
     it("should return 401 without auth", async () => {
       const res = await request(app)
         .post("/v1/factors/zkauth/confirm")
-        .send({ factorId: "00000000-0000-0000-0000-000000000000", token: "123456" });
+        .send({ factorId: "00000000-0000-0000-0000-000000000000", timestep: 123, proof: validProof });
       expect(res.status).toBe(401);
     });
 
-    it("should return 422 for invalid token length", async () => {
+    it("should reject token-only confirm", async () => {
+      const { prisma } = await import("./db/prisma.js");
+
       const res = await request(app)
         .post("/v1/factors/zkauth/confirm")
         .set("Authorization", "Bearer mock-token")
-        .send({ factorId: "00000000-0000-0000-0000-000000000000", token: "12345" });
+        .send({ factorId: "00000000-0000-0000-0000-000000000000", token: "123456" });
+
       expect(res.status).toBe(422);
+      expect(prisma.factor.update).not.toHaveBeenCalled();
+      expect(prisma.recoveryCode.createMany).not.toHaveBeenCalled();
+    });
+
+    it("should fail without proof", async () => {
+      const { prisma } = await import("./db/prisma.js");
+
+      const res = await request(app)
+        .post("/v1/factors/zkauth/confirm")
+        .set("Authorization", "Bearer mock-token")
+        .send({ factorId: "00000000-0000-0000-0000-000000000000", timestep: 123 });
+
+      expect(res.status).toBe(422);
+      expect(prisma.factor.update).not.toHaveBeenCalled();
+      expect(prisma.recoveryCode.createMany).not.toHaveBeenCalled();
+    });
+
+    it("should activate zkauth with mocked verifier and valid stored nonce", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      const factorId = "550e8400-e29b-41d4-a716-446655440020";
+      await getStore().set(
+        `zkauth:enroll:${factorId}`,
+        JSON.stringify({ factorId, root: "0xroot", baseStep: 120, confirmationNonce: "nonce" }),
+        60_000
+      );
+      (prisma.factor.findUnique as any).mockResolvedValue({
+        id: factorId,
+        userId: "user-1",
+        type: "zk_totp",
+        status: "pending",
+        merkleRoot: "0xroot",
+      });
+      (prisma.factor.update as any).mockResolvedValue({});
+      (prisma.recoveryCode.createMany as any).mockResolvedValue({});
+      (verifyZkAuthGroth16Proof as any).mockResolvedValue(true);
+
+      const res = await request(app)
+        .post("/v1/factors/zkauth/confirm")
+        .set("Authorization", "Bearer mock-token")
+        .send({ factorId, timestep: 123, proof: validProof });
+
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe("active");
+      expect(res.body.recoveryCodes).toHaveLength(8);
+      expect(verifyZkAuthGroth16Proof).toHaveBeenCalledWith(validProof, "0xroot", 123, "nonce");
+      expect(prisma.factor.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: factorId },
+          data: expect.objectContaining({ status: "active", confirmedAt: expect.any(Date), lastUsedStep: 123 }),
+        })
+      );
+      expect(prisma.recoveryCode.createMany).toHaveBeenCalled();
+      expect(await getStore().get(`zkauth:enroll:${factorId}`)).toBeNull();
     });
   });
 
@@ -731,6 +873,34 @@ describe("Factor API", () => {
         expect.objectContaining({
           where: { id: "00000000-0000-0000-0000-000000000000" },
           data: expect.objectContaining({ status: "active" }),
+        })
+      );
+    });
+
+    it("should finalize revoke when receipt times out but commitment is inactive on-chain", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      vi.spyOn(chainClient, "enabled", "get").mockReturnValue(true);
+      (chainClient.commitmentRegistry.revoke as any).mockResolvedValue("0x" + "4".repeat(64));
+      (chainClient.waitForTx as any).mockResolvedValue(null);
+      (chainClient.commitmentRegistry.verify as any).mockResolvedValue(false);
+      (prisma.factor.findUnique as any).mockResolvedValue({
+        id: "00000000-0000-0000-0000-000000000001",
+        userId: "user-1",
+        type: "zk_passwordless",
+        status: "active",
+        commitment: "0xabc",
+      });
+      (prisma.factor.update as any).mockResolvedValue({});
+
+      const res = await request(app)
+        .delete("/v1/factors/00000000-0000-0000-0000-000000000001")
+        .set("Authorization", "Bearer mock-token");
+
+      expect(res.status).toBe(200);
+      expect(prisma.factor.update).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: { id: "00000000-0000-0000-0000-000000000001" },
+          data: expect.objectContaining({ status: "revoked" }),
         })
       );
     });

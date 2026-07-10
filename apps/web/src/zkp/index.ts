@@ -38,6 +38,10 @@ function useRealProofs() {
   return import.meta.env.VITE_ZKPASS_REAL_PROOFS === "true";
 }
 
+function isDecimalString(value: string): boolean {
+  return /^(0|[1-9]\d*)$/.test(value);
+}
+
 async function fullProveZKPass(
   uid: string,
   nonce: string,
@@ -95,7 +99,7 @@ export async function computeCommitment(privateKey: string, uid: string): Promis
   if (useRealProofs()) {
     const result = await fullProveZKPass(uid, "0", privateKey);
     const commitment = result.publicSignals?.[0];
-    if (typeof commitment !== "string" || commitment.length === 0) {
+    if (typeof commitment !== "string" || !isDecimalString(commitment)) {
       throw new Error("ZKPass commitment generation failed");
     }
     return commitment;

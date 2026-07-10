@@ -10,8 +10,8 @@ import type {
   TotpConfirmRequest,
   ZkPassEnrollRequest,
   ZkAuthEnrollRequest,
+  ZkAuthEnrollResponse,
   ZkAuthConfirmRequest,
-  ZkAuthRotateRequest,
   ZkAuthTreeResponse,
   AuditEventResponse,
   AuditStatsResponse,
@@ -158,7 +158,7 @@ export const factorApi = {
     }),
 
   zkauthEnroll: (data: ZkAuthEnrollRequest) =>
-    request<{ factorId: string; status: string; otpauthUri: string; qrCode: string }>("/factors/zkauth/enroll", {
+    request<ZkAuthEnrollResponse>("/factors/zkauth/enroll", {
       method: "POST",
       body: JSON.stringify(data),
     }),
@@ -171,12 +171,6 @@ export const factorApi = {
 
   zkauthTree: () =>
     request<ZkAuthTreeResponse>("/factors/zkauth/tree"),
-
-  zkauthRotate: (data: ZkAuthRotateRequest) =>
-    request<{ factorId: string; merkleRoot: string; status: string }>("/factors/zkauth/rotate", {
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
 
   revoke: (id: string) =>
     request<{ message: string }>(`/factors/${id}`, { method: "DELETE" }),
