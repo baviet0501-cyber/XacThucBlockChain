@@ -52,6 +52,7 @@ scripts/bin/
 .codegraph/
 .idea/
 .vscode/
+.worktrees/
 *.swp
 *.swo
 nul
