@@ -12,6 +12,9 @@ const poseidonEntry = resolve(
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  optimizeDeps: {
+    include: ["tweetnacl"],
+  },
   resolve: {
     alias: {
       "@zkauth/poseidon": poseidonEntry,
