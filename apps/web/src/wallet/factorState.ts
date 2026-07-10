@@ -7,6 +7,11 @@ export function isWalletMfaFactor(factor: FactorInfo): boolean {
     && (factor.type === FactorType.ZkPasswordless || factor.type === FactorType.ZkTotp);
 }
 
+export function isLegacyZkFactor(factor: FactorInfo): boolean {
+  return !factor.walletBound
+    && (factor.type === FactorType.ZkPasswordless || factor.type === FactorType.ZkTotp);
+}
+
 export function walletMfaFactors(factors: FactorInfo[]): FactorInfo[] {
   return factors.filter(isWalletMfaFactor);
 }

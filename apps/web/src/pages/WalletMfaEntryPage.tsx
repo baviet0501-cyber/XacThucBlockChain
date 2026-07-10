@@ -4,6 +4,7 @@ import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { useI18n } from "../hooks/useI18n";
 import { useWalletMfaFactorState } from "../hooks/useWalletMfaFactorState";
+import { isLegacyZkFactor } from "../wallet/factorState";
 import { EnrollWalletMfaPage } from "./EnrollWalletMfaPage";
 
 function WalletMfaStatusError({ reload }: { reload: () => Promise<void> }) {
@@ -25,7 +26,7 @@ function WalletMfaStatusError({ reload }: { reload: () => Promise<void> }) {
 
 function WalletMfaResolution({ enroll }: { enroll: boolean }) {
   const { t } = useI18n();
-  const { state, loading, error, reload } = useWalletMfaFactorState();
+  const { factors, state, loading, error, reload } = useWalletMfaFactorState();
 
   if (loading) {
     return (
@@ -36,6 +37,7 @@ function WalletMfaResolution({ enroll }: { enroll: boolean }) {
   }
 
   if (error) return <WalletMfaStatusError reload={reload} />;
+  if (factors.some(isLegacyZkFactor)) return <Navigate to="/security" replace />;
   if (state === "active") return <Navigate to="/?focus=wallet-mfa" replace />;
   if (state === "attention") return <Navigate to="/security" replace />;
   if (enroll) return <EnrollWalletMfaPage />;

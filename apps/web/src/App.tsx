@@ -25,9 +25,9 @@ import { getWalletSetupContext } from "./wallet/setupContext";
 
 export function WalletEnrollmentRoute({ isAuthenticated }: { isAuthenticated: boolean }) {
   const setup = getWalletSetupContext();
-  if (!isAuthenticated && !setup) return <Navigate to="/login" replace />;
-  if (isAuthenticated) return <AuthenticatedWalletEnrollmentPage />;
-  return <EnrollWalletMfaPage setupToken={setup?.setupToken} />;
+  if (setup) return <EnrollWalletMfaPage setupToken={setup.setupToken} />;
+  if (!isAuthenticated) return <Navigate to="/login" replace />;
+  return <AuthenticatedWalletEnrollmentPage />;
 }
 
 function AppRoutes() {

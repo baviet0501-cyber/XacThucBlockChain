@@ -419,6 +419,15 @@ test("password login without an active binding enters setup and clears password"
 });
 
 test("wallet enrollment guard allows only authenticated or live setup context", async ({ page }) => {
+  let factorRequests = 0;
+  await page.route("**/v1/factors", (route) => {
+    factorRequests += 1;
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ factors: [], mfaRequired: false }),
+    });
+  });
   await page.goto("/");
   await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).mountEnrollmentGuard(false, false));
   await expect(page).toHaveURL(/\/login$/);
@@ -428,6 +437,13 @@ test("wallet enrollment guard allows only authenticated or live setup context", 
   await expect(page.getByRole("button", { name: /connect metamask/i })).toBeVisible();
   await expect(page.locator('input[type="password"]')).toHaveCount(0);
   await expect(page.locator('input[placeholder*="passphrase" i]')).toHaveCount(0);
+
+  await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).mountEnrollmentGuard(true, true));
+  await expect(page.getByRole("button", { name: /connect metamask/i })).toBeVisible();
+  expect(factorRequests).toBe(0);
+  expect(await page.evaluate(async () => (
+    await import("/src/wallet/setupContext.ts")
+  ).getWalletSetupContext()?.setupToken)).toBe("setup-guard");
 });
 
 test("recovery clears credentials and supports retry before entering setup", async ({ page }) => {

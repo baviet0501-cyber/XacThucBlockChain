@@ -246,6 +246,26 @@ test("attention enrollment goes to security instead of reopening the wizard", as
   await expect(page.getByRole("button", { name: /add factor|thêm yếu tố/i })).toHaveCount(0);
 });
 
+test("legacy unbound ZK factors require migration before wallet MFA enrollment", async ({ page }) => {
+  const legacyPair = (status: FactorInfo["status"]): FactorInfo[] => activePair.map((factor) => ({
+    ...factor,
+    id: `legacy-${factor.id}-${status}`,
+    status,
+    walletBound: false,
+    confirmedAt: status === FactorStatus.Active ? factor.confirmedAt : null,
+  }));
+
+  for (const status of [FactorStatus.Active, FactorStatus.ChainFailed]) {
+    for (const path of ["/wallet-mfa", "/enroll/wallet-mfa"]) {
+      const controller = await mountApp(page, path, legacyPair(status));
+
+      await expect(page).toHaveURL(/\/security$/);
+      await expect(page.getByRole("button", { name: /connect metamask|kết nối metamask/i })).toHaveCount(0);
+      expect(controller.walletEnrollmentCalls).toEqual([]);
+    }
+  }
+});
+
 test("failed wallet MFA ends the enrollment loop with recovery and rebind", async ({ page }) => {
   const failedPair: FactorInfo[] = [
     { ...activePair[0], status: FactorStatus.ChainFailed, confirmedAt: null },
