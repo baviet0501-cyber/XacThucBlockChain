@@ -52,18 +52,26 @@ export function createWalletOperation(
       onAbort?.(new Error(reason));
     }
   };
-  const dispose = observeMetaMask(
+  const unsubscribe = observeMetaMask(
     provider,
     () => abort("Wallet MFA operation aborted after wallet account or chain changed"),
     (error) => abort(`Wallet MFA operation aborted after malformed wallet event: ${error.message}`)
   );
+  let disposed = false;
 
   const operation: WalletOperation = {
     provider,
     account,
     get generation() { return generation; },
     abort,
-    dispose,
+    dispose() {
+      if (disposed) return;
+      generation++;
+      aborted = true;
+      abortReason = "Wallet MFA operation disposed";
+      disposed = true;
+      unsubscribe();
+    },
     async checkpoint() {
       const expectedGeneration = generation;
       if (aborted) throw new Error(abortReason);
@@ -98,11 +106,17 @@ export function createWalletOperation(
 export async function authorizeWallet(
   provider: Eip1193Provider,
   purpose: "bind" | "login" | "rebind",
-  options: { mfaChallengeId?: string; recoveryToken?: string; onAbort?: (error: Error) => void } = {}
+  options: {
+    mfaChallengeId?: string;
+    recoveryToken?: string;
+    onAbort?: (error: Error) => void;
+    onOperation?: (operation: WalletOperation) => void;
+  } = {}
 ) {
   const session = await connectMetaMask(provider);
   const operation = createWalletOperation(provider, session.account, options.onAbort);
-  const { onAbort: _onAbort, ...challengeOptions } = options;
+  options.onOperation?.(operation);
+  const challengeOptions = { mfaChallengeId: options.mfaChallengeId, recoveryToken: options.recoveryToken };
   try {
     const challenge = await operation.run(() => walletMfaApi.createChallenge({
       address: session.account,

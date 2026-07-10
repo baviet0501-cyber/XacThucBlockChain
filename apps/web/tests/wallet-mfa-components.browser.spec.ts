@@ -43,7 +43,7 @@ async function installApi(page: import("@playwright/test").Page, calls: string[]
         zkpass: { uid: "user@example.test", nonce: "21", commitment: "1" },
         zkauth: { nonce: "22", merkleRoot: "2", timestep: 3 },
       },
-      "/v1/auth/wallet/verify-zkpass": { status: "requires_zkauth", timestep: 3, nonce: "22", merkleRoot: "2" },
+      "/v1/auth/wallet/verify-zkpass": { status: "requires_zkauth", timestep: 5, nonce: "refreshed-22", merkleRoot: "2" },
       "/v1/auth/wallet/verify-zkauth": {
         accessToken: "access",
         user: { id: "user-1", email: "user@example.test", displayName: "User", roles: ["member"] },
@@ -91,7 +91,7 @@ test("account change during enrollment prevents prepare and completion", async (
   await page.getByRole("button", { name: /connect metamask/i }).click();
   await page.locator('input[inputmode="numeric"]').fill("123456");
   await page.getByRole("button", { name: /create proofs/i }).click();
-  await expect(page.getByRole("alert")).toContainText(/aborted/i);
+  await expect(page.getByRole("alert")).toContainText(/aborted|disposed/i);
   expect(apiCalls).not.toContain("/v1/factors/wallet-mfa/enroll/prepare");
   expect(apiCalls).not.toContain("/v1/factors/wallet-mfa/enroll/complete");
 });
@@ -120,7 +120,7 @@ test("mounted login supports direct and password-context ordered wallet flows wi
       challenge: window.__walletHarness!.authorizedChallenge,
     }));
     expect(harness.decryptCount).toBe(1);
-    expect(harness.calls).toEqual(["authorize-login", "decrypt", "zkpass-proof", "zkauth-proof", "onLogin"]);
+    expect(harness.calls).toEqual(["authorize-login", "decrypt", "zkpass-proof", "zkauth-proof:5:refreshed-22", "onLogin"]);
     expect(apiCalls.indexOf("/v1/auth/wallet/verify-zkpass")).toBeLessThan(apiCalls.indexOf("/v1/auth/wallet/verify-zkauth"));
     expect(harness.challenge).toBe(mode === "password" ? "11111111-1111-4111-8111-111111111111" : undefined);
   }
@@ -136,4 +136,73 @@ test("account change during zkAuth prevents final verification and session", asy
   await page.getByRole("button", { name: /verify.*sign in/i }).click();
   await expect.poll(() => page.evaluate(() => window.__walletHarness!.loggedIn)).toBe(false);
   expect(apiCalls).not.toContain("/v1/auth/wallet/verify-zkauth");
+});
+
+test("unmount during enrollment authorization aborts eventual work and removes listeners", async ({ page }) => {
+  const apiCalls: string[] = [];
+  await installApi(page, apiCalls);
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).mountEnrollment(false, "authorize"));
+  await page.getByRole("button", { name: /connect metamask/i }).click();
+  await expect.poll(() => page.evaluate(() => window.__walletHarness!.calls)).toContain("authorize-bind");
+  await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).unmountAndRelease());
+  await page.waitForTimeout(50);
+  expect(apiCalls).not.toContain("/v1/factors/wallet-mfa/enroll/challenge");
+  expect(apiCalls).not.toContain("/v1/factors/wallet-mfa/enroll/prepare");
+  expect(apiCalls).not.toContain("/v1/factors/wallet-mfa/enroll/complete");
+  expect(await page.evaluate(() => window.__walletHarness!.provider.listeners.size)).toBe(0);
+});
+
+test("unmount during login proving blocks verification and session and removes listeners", async ({ page }) => {
+  const apiCalls: string[] = [];
+  await installApi(page, apiCalls);
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).mountLogin("direct", false, "proving"));
+  await page.getByRole("button", { name: /directly with metamask/i }).click();
+  await expect.poll(() => page.evaluate(() => window.__walletHarness!.calls)).toContain("zkpass-proof");
+  await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).unmountAndRelease());
+  await page.waitForTimeout(50);
+  expect(apiCalls).not.toContain("/v1/auth/wallet/verify-zkpass");
+  expect(apiCalls).not.toContain("/v1/auth/wallet/verify-zkauth");
+  expect(await page.evaluate(() => window.__walletHarness!.loggedIn)).toBe(false);
+  expect(await page.evaluate(() => window.__walletHarness!.provider.listeners.size)).toBe(0);
+});
+
+test("unmount while wallet start is pending aborts before decrypt and verification", async ({ page }) => {
+  const apiCalls: string[] = [];
+  await installApi(page, apiCalls);
+  let releaseStart!: () => void;
+  let markStartSeen!: () => void;
+  const startSeen = new Promise<void>((resolve) => { markStartSeen = resolve; });
+  const startReleased = new Promise<void>((resolve) => { releaseStart = resolve; });
+  await page.route("**/v1/auth/wallet/start", async (route) => {
+    apiCalls.push("/v1/auth/wallet/start");
+    markStartSeen();
+    await startReleased;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        flowId: "33333333-3333-4333-8333-333333333333",
+        encryptedBundle: "cipher",
+        scheme: "x25519-xsalsa20-poly1305",
+        version: 1,
+        zkpass: { uid: "user@example.test", nonce: "21", commitment: "1" },
+        zkauth: { nonce: "22", merkleRoot: "2", timestep: 3 },
+      }),
+    });
+  });
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).mountLogin("direct"));
+  await page.getByRole("button", { name: /directly with metamask/i }).click();
+  await startSeen;
+  await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).unmountAndRelease());
+  releaseStart();
+  await page.waitForTimeout(50);
+  const harness = await page.evaluate(() => window.__walletHarness!);
+  expect(harness.decryptCount).toBe(0);
+  expect(harness.loggedIn).toBe(false);
+  expect(apiCalls).not.toContain("/v1/auth/wallet/verify-zkpass");
+  expect(apiCalls).not.toContain("/v1/auth/wallet/verify-zkauth");
+  expect(await page.evaluate(() => window.__walletHarness!.provider.listeners.size)).toBe(0);
 });

@@ -56,6 +56,7 @@ const prepareSchema = z.object({
   commitment: z.string().regex(FIELD_PATTERN),
   merkleRoot: z.string().regex(FIELD_PATTERN),
   baseStep: z.number().int().nonnegative(),
+  zkauthTimestep: z.number().int().nonnegative(),
   zkpassProof: proofSchema,
   zkauthProof: proofSchema,
   zkpassCircuitVersion: z.literal("v1.0.0"),
@@ -252,10 +253,18 @@ export function registerWalletMfaRoutes(router: Router): Router {
         input.commitment
       );
       const signals = normalizeZkAuthPublicSignals(input.zkauthProof.pub_signals);
+      const timestepInTree = input.zkauthTimestep >= input.baseStep &&
+        input.zkauthTimestep <= input.baseStep + 255;
       if (
         !zkpassValid || !signals || signals.root !== input.merkleRoot ||
-        signals.nonce !== enrollment.zkauthNonce || Number(signals.timestep) !== input.baseStep ||
-        !(await verifyZkAuthGroth16Proof(input.zkauthProof, input.merkleRoot, input.baseStep, enrollment.zkauthNonce))
+        !timestepInTree || signals.nonce !== enrollment.zkauthNonce ||
+        Number(signals.timestep) !== input.zkauthTimestep ||
+        !(await verifyZkAuthGroth16Proof(
+          input.zkauthProof,
+          input.merkleRoot,
+          input.zkauthTimestep,
+          enrollment.zkauthNonce
+        ))
       ) {
         throw new AppError("ZK_002", 401, "Invalid wallet MFA enrollment proof");
       }
@@ -397,6 +406,7 @@ export function registerWalletMfaRoutes(router: Router): Router {
       throw new AppError("AUTH_005", 401, "Invalid ZKPass proof");
     }
     flow.stage = "awaiting_zkauth";
+    flow.timestep = Math.floor(Date.now() / 30_000);
     await getStore().set(flowKey(flow.flowId), JSON.stringify(flow), FLOW_TTL_MS);
     res.json({ status: "requires_zkauth", timestep: flow.timestep, nonce: flow.zkauthNonce, merkleRoot: flow.merkleRoot });
   }));
@@ -410,10 +420,13 @@ export function registerWalletMfaRoutes(router: Router): Router {
     if (flow.ipHash !== context.ipHash || flow.userAgentHash !== context.userAgentHash) throw new AppError("AUTH_004", 403, "Wallet login context mismatch");
     if (flow.stage !== "awaiting_zkauth") throw new AppError("AUTH_004", 409, "zkAuth proof cannot be used before ZKPass");
     const signals = normalizeZkAuthPublicSignals(input.proof.pub_signals);
+    const proofTimestep = signals ? Number(signals.timestep) : NaN;
+    const timestepInWindow = Number.isSafeInteger(proofTimestep) &&
+      Math.abs(proofTimestep - flow.timestep) <= 1;
     if (
       !signals || signals.root !== flow.merkleRoot || signals.nonce !== flow.zkauthNonce ||
-      Number(signals.timestep) !== flow.timestep ||
-      !(await verifyZkAuthGroth16Proof(input.proof, flow.merkleRoot, flow.timestep, flow.zkauthNonce))
+      !timestepInWindow ||
+      !(await verifyZkAuthGroth16Proof(input.proof, flow.merkleRoot, proofTimestep, flow.zkauthNonce))
     ) throw new AppError("AUTH_005", 401, "Invalid zkAuth proof");
     const user = await prisma.user.findUnique({ where: { id: flow.userId } });
     if (!user) throw new AppError("AUTH_002", 404, "User not found");

@@ -42,6 +42,7 @@ declare global {
       decryptCount: number;
       loggedIn: boolean;
       authorizedChallenge?: string;
+      release?: () => void;
     };
   }
 }
@@ -57,18 +58,31 @@ function render(element: React.ReactElement) {
 
 function state() {
   const provider = new MockProvider();
-  const value = { calls: [] as string[], provider, decryptCount: 0, loggedIn: false, authorizedChallenge: undefined as string | undefined };
+  const value = {
+    calls: [] as string[],
+    provider,
+    decryptCount: 0,
+    loggedIn: false,
+    authorizedChallenge: undefined as string | undefined,
+    release: undefined as (() => void) | undefined,
+  };
   window.__walletHarness = value;
   return value;
 }
 
-export function mountEnrollment(abortDuringPreparation = false) {
+export function mountEnrollment(
+  abortDuringPreparation = false,
+  pauseAt?: "authorize" | "proving"
+) {
   const harness = state();
   const services: EnrollWalletMfaServices = {
     getProvider: () => harness.provider,
-    authorize: async (provider, onAbort) => {
+    authorize: async (provider, onAbort, onOperation) => {
       harness.calls.push("authorize-bind");
-      return { provider, account: ADDRESS, walletProofToken: "bind-proof", operation: createWalletOperation(provider, ADDRESS, onAbort) };
+      const operation = createWalletOperation(provider, ADDRESS, onAbort);
+      onOperation(operation);
+      if (pauseAt === "authorize") await new Promise<void>((resolve) => { harness.release = resolve; });
+      return { provider, account: ADDRESS, walletProofToken: "bind-proof", operation };
     },
     createArtifacts: async () => {
       harness.calls.push("artifacts");
@@ -76,8 +90,9 @@ export function mountEnrollment(abortDuringPreparation = false) {
     },
     buildPreparation: async () => {
       harness.calls.push("proofs-encrypt");
+      if (pauseAt === "proving") await new Promise<void>((resolve) => { harness.release = resolve; });
       if (abortDuringPreparation) harness.provider.abortAccount();
-      return { commitment: "1", ciphertext: "cipher", zkpassProof: proof, zkauthProof: proof };
+      return { commitment: "1", ciphertext: "cipher", zkauthTimestep: 4, zkpassProof: proof, zkauthProof: proof };
     },
     register: async () => {
       harness.calls.push("transactions");
@@ -87,14 +102,21 @@ export function mountEnrollment(abortDuringPreparation = false) {
   render(<EnrollWalletMfaPage services={services} />);
 }
 
-export function mountLogin(mode: "direct" | "password", abortDuringZkauth = false) {
+export function mountLogin(
+  mode: "direct" | "password",
+  abortDuringZkauth = false,
+  pauseAt?: "authorize" | "proving"
+) {
   const harness = state();
   const services: WalletLoginServices = {
     getProvider: () => harness.provider,
-    authorize: async (provider, challengeId, onAbort) => {
+    authorize: async (provider, challengeId, onAbort, onOperation) => {
       harness.calls.push("authorize-login");
       harness.authorizedChallenge = challengeId;
-      return { provider, account: ADDRESS, walletProofToken: "login-proof", operation: createWalletOperation(provider, ADDRESS, onAbort) };
+      const operation = createWalletOperation(provider, ADDRESS, onAbort);
+      onOperation(operation);
+      if (pauseAt === "authorize") await new Promise<void>((resolve) => { harness.release = resolve; });
+      return { provider, account: ADDRESS, walletProofToken: "login-proof", operation };
     },
     decrypt: async () => {
       harness.calls.push("decrypt");
@@ -103,10 +125,11 @@ export function mountLogin(mode: "direct" | "password", abortDuringZkauth = fals
     },
     buildZkpass: async () => {
       harness.calls.push("zkpass-proof");
+      if (pauseAt === "proving") await new Promise<void>((resolve) => { harness.release = resolve; });
       return proof;
     },
-    buildZkauth: async () => {
-      harness.calls.push("zkauth-proof");
+    buildZkauth: async (walletState) => {
+      harness.calls.push(`zkauth-proof:${walletState.timestep}:${walletState.nonce}`);
       if (abortDuringZkauth) harness.provider.abortAccount();
       return proof;
     },
@@ -119,4 +142,10 @@ export function mountLogin(mode: "direct" | "password", abortDuringZkauth = fals
     }}
   />);
   return mode;
+}
+
+export function unmountAndRelease() {
+  root?.unmount();
+  root = null;
+  window.__walletHarness?.release?.();
 }

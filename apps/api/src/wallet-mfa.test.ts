@@ -147,7 +147,7 @@ describe("wallet MFA enrollment and ordered login", () => {
       .set("Authorization", `Bearer ${accessToken}`)
       .send({ walletProofToken })).status).toBe(401);
 
-    proof.pub_signals = ["444", "222", "333", challenge.body.zkauthNonce];
+    proof.pub_signals = ["444", "222", "334", challenge.body.zkauthNonce];
     const ciphertext = JSON.stringify({
       version: "x25519-xsalsa20-poly1305",
       nonce: Buffer.alloc(24).toString("base64"),
@@ -164,6 +164,7 @@ describe("wallet MFA enrollment and ordered login", () => {
         commitment: "111",
         merkleRoot: "222",
         baseStep: 333,
+        zkauthTimestep: 334,
         zkpassProof: proof,
         zkauthProof: proof,
         zkpassCircuitVersion: "v1.0.0",
@@ -171,11 +172,45 @@ describe("wallet MFA enrollment and ordered login", () => {
       });
     expect(prepared.status).toBe(201);
     expect(verifyZkPass).toHaveBeenCalledWith(proof, "user@example.com", expect.any(String), "111");
+    expect(verifyZkAuth).toHaveBeenCalledWith(proof, "222", 334, challenge.body.zkauthNonce);
     expect(prismaMock.walletCredentialBundle.upsert).toHaveBeenCalledWith(expect.objectContaining({
       create: expect.objectContaining({ ciphertext, scheme: "x25519-xsalsa20-poly1305", version: 1 }),
     }));
     expect(JSON.stringify(prismaMock.walletCredentialBundle.upsert.mock.calls)).not.toContain("zkPassSecret");
     expect(prepared.body).toMatchObject({ enrollmentId: "binding-1", chainId: 300, walletAddress: address });
+  });
+
+  it("rejects an enrollment zkAuth timestep outside the generated tree window", async () => {
+    const app = makeApp();
+    const walletProofToken = await activeWalletProof("bind");
+    const challenge = await request(app)
+      .post("/v1/factors/wallet-mfa/enroll/challenge")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({ walletProofToken });
+    proof.pub_signals = ["444", "222", "589", challenge.body.zkauthNonce];
+    const response = await request(app)
+      .post("/v1/factors/wallet-mfa/enroll/prepare")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({
+        enrollmentId: challenge.body.enrollmentId,
+        walletProofToken,
+        ciphertext: JSON.stringify({
+          version: "x25519-xsalsa20-poly1305",
+          nonce: Buffer.alloc(24).toString("base64"),
+          ephemPublicKey: Buffer.alloc(32).toString("base64"),
+          ciphertext: Buffer.from("opaque").toString("base64"),
+        }),
+        commitment: "111",
+        merkleRoot: "222",
+        baseStep: 333,
+        zkauthTimestep: 589,
+        zkpassProof: proof,
+        zkauthProof: proof,
+        zkpassCircuitVersion: "v1.0.0",
+        zkauthCircuitVersion: "v1.0.0",
+      });
+    expect(response.status).toBe(401);
+    expect(verifyZkAuth).not.toHaveBeenCalled();
   });
 
   it("does not allow zkAuth verification before ZKPass", async () => {
@@ -252,19 +287,44 @@ describe("wallet MFA enrollment and ordered login", () => {
     expect(early.status).toBe(409);
 
     const restarted = await request(app).post("/v1/auth/wallet/start").send({ walletProofToken: await activeWalletProof("login") });
+    const initialStep = restarted.body.zkauth.timestep as number;
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue((initialStep + 2) * 30_000);
     const zkp = await request(app)
       .post("/v1/auth/wallet/verify-zkpass")
       .send({ flowId: restarted.body.flowId, proof });
+    nowSpy.mockRestore();
     expect(zkp.status).toBe(200);
     expect(zkp.body.status).toBe("requires_zkauth");
+    expect(zkp.body.timestep).toBe(initialStep + 2);
 
-    proof.pub_signals = ["999", "222", String(restarted.body.zkauth.timestep), restarted.body.zkauth.nonce];
+    proof.pub_signals = ["999", "222", String(zkp.body.timestep + 1), zkp.body.nonce];
     const done = await request(app)
       .post("/v1/auth/wallet/verify-zkauth")
       .send({ flowId: restarted.body.flowId, proof });
     expect(done.status).toBe(200);
+    expect(verifyZkAuth).toHaveBeenLastCalledWith(proof, "222", zkp.body.timestep + 1, zkp.body.nonce);
     expect(done.body.accessToken).toEqual(expect.any(String));
     expect((await request(app).post("/v1/auth/wallet/verify-zkauth").send({ flowId: restarted.body.flowId, proof })).status).toBe(410);
+  });
+
+  it("rejects a login zkAuth proof outside the refreshed server step window", async () => {
+    const app = makeApp();
+    prismaMock.walletBinding.findUnique.mockResolvedValue({
+      id: "binding-1", userId: "user-1", address, status: "active",
+      credentialBundle: { ciphertext: "encrypted-only", scheme: "x25519-xsalsa20-poly1305", version: 1 },
+      factors: [
+        { id: "factor-zkp", type: "zk_passwordless", status: "active", commitment: "111" },
+        { id: "factor-zkauth", type: "zk_totp", status: "active", merkleRoot: "222" },
+      ],
+      user: { id: "user-1", email: "user@example.com", displayName: "User", roles: ["member"] },
+    });
+    const started = await request(app).post("/v1/auth/wallet/start").send({ walletProofToken: await activeWalletProof("login") });
+    const zkp = await request(app).post("/v1/auth/wallet/verify-zkpass").send({ flowId: started.body.flowId, proof });
+    proof.pub_signals = ["999", "222", String(zkp.body.timestep + 2), zkp.body.nonce];
+    verifyZkAuth.mockClear();
+    const rejected = await request(app).post("/v1/auth/wallet/verify-zkauth").send({ flowId: started.body.flowId, proof });
+    expect(rejected.status).toBe(401);
+    expect(verifyZkAuth).not.toHaveBeenCalled();
   });
 
   it("rejects a wallet proof when the request context changes after SIWE", async () => {

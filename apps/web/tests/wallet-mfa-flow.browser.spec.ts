@@ -66,6 +66,7 @@ test("wallet MFA API client uses the ordered enrollment and login endpoints", as
       commitment: "1",
       merkleRoot: "2",
       baseStep: 3,
+      zkauthTimestep: 4,
       zkpassProof: proof,
       zkauthProof: proof,
       zkpassCircuitVersion: "v1.0.0",

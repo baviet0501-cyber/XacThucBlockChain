@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ShieldCheck, WalletCards } from "lucide-react";
 import { walletMfaApi } from "../api";
 import { Button } from "../components/ui/Button";
@@ -32,11 +32,16 @@ export interface PendingEnrollment {
 
 export interface EnrollWalletMfaServices {
   getProvider(): Eip1193Provider;
-  authorize(provider: Eip1193Provider, onAbort: (error: Error) => void): ReturnType<typeof authorizeWallet>;
+  authorize(
+    provider: Eip1193Provider,
+    onAbort: (error: Error) => void,
+    onOperation: (operation: WalletOperation) => void
+  ): ReturnType<typeof authorizeWallet>;
   createArtifacts(operation: WalletOperation): Promise<{ treeJson: string; merkleRoot: string; baseStep: number; otpauthUri: string; qrCode: string }>;
   buildPreparation(pending: PendingEnrollment, totp: string, operation: WalletOperation): Promise<{
     commitment: string;
     ciphertext: string;
+    zkauthTimestep: number;
     zkpassProof: ZkProofData;
     zkauthProof: ZkProofData;
   }>;
@@ -45,7 +50,7 @@ export interface EnrollWalletMfaServices {
 
 const defaultServices: EnrollWalletMfaServices = {
   getProvider: injectedMetaMask,
-  authorize: (provider, onAbort) => authorizeWallet(provider, "bind", { onAbort }),
+  authorize: (provider, onAbort, onOperation) => authorizeWallet(provider, "bind", { onAbort, onOperation }),
   async createArtifacts(operation) {
     const zkauthModule = await import("../zkp/zkauth");
     await operation.checkpoint();
@@ -65,7 +70,7 @@ const defaultServices: EnrollWalletMfaServices = {
     const zkauth = await zkauthModule.generateZkAuthProofFromTree(pending.treeJson, totp, {
       merkleRoot: pending.merkleRoot,
       nonce: pending.zkauthNonce,
-      timestep: pending.baseStep,
+      timestep: Math.floor(Date.now() / 30_000),
     });
     await operation.checkpoint();
     if (!zkauth) throw new Error("The authenticator code is invalid for this enrollment");
@@ -81,6 +86,7 @@ const defaultServices: EnrollWalletMfaServices = {
       commitment,
       zkpassProof,
       zkauthProof: zkauth.proof,
+      zkauthTimestep: zkauth.timestep,
       ciphertext: encryptCredentialBundle(publicKey, bundle),
     };
   },
@@ -94,6 +100,17 @@ export function EnrollWalletMfaPage({ services = defaultServices }: { services?:
   const [loading, setLoading] = useState(false);
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
   const [error, setError] = useState("");
+  const operationRef = useRef<WalletOperation | null>(null);
+  const mountedRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      operationRef.current?.dispose();
+      operationRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (!pending) return;
@@ -111,6 +128,9 @@ export function EnrollWalletMfaPage({ services = defaultServices }: { services?:
           setPending(null);
           setTotp("");
           setError(abortError.message);
+      }, (createdOperation) => {
+        if (!mountedRef.current) createdOperation.dispose();
+        else operationRef.current = createdOperation;
       });
       operation = authorized.operation;
       const enrollment = await operation.run(() => walletMfaApi.enrollChallenge({
@@ -138,7 +158,10 @@ export function EnrollWalletMfaPage({ services = defaultServices }: { services?:
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("walletMfa.failed"));
     } finally {
-      if (!retained) operation?.dispose();
+      if (!retained) {
+        operation?.dispose();
+        if (operationRef.current === operation) operationRef.current = null;
+      }
       setLoading(false);
     }
   };
@@ -158,6 +181,7 @@ export function EnrollWalletMfaPage({ services = defaultServices }: { services?:
         commitment: preparation.commitment,
         merkleRoot: pending.merkleRoot,
         baseStep: pending.baseStep,
+        zkauthTimestep: preparation.zkauthTimestep,
         zkpassProof: preparation.zkpassProof,
         zkauthProof: preparation.zkauthProof,
         zkpassCircuitVersion: "v1.0.0",
@@ -184,6 +208,7 @@ export function EnrollWalletMfaPage({ services = defaultServices }: { services?:
       setError((cause as { error?: string })?.error || (cause instanceof Error ? cause.message : t("walletMfa.failed")));
     } finally {
       operation.dispose();
+      if (operationRef.current === operation) operationRef.current = null;
       if (!succeeded) setPending(null);
       setLoading(false);
     }

@@ -299,6 +299,7 @@ export interface WalletMfaPrepareRequest {
   commitment: string;
   merkleRoot: string;
   baseStep: number;
+  zkauthTimestep: number;
   zkpassProof: ZkProofData;
   zkauthProof: ZkProofData;
   zkpassCircuitVersion: "v1.0.0";

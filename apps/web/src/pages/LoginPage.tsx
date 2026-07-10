@@ -47,7 +47,12 @@ interface WalletLoginState {
 
 export interface WalletLoginServices {
   getProvider(): Eip1193Provider;
-  authorize(provider: Eip1193Provider, mfaChallengeId: string | undefined, onAbort: (error: Error) => void): ReturnType<typeof authorizeWallet>;
+  authorize(
+    provider: Eip1193Provider,
+    mfaChallengeId: string | undefined,
+    onAbort: (error: Error) => void,
+    onOperation: (operation: WalletOperation) => void
+  ): ReturnType<typeof authorizeWallet>;
   decrypt(provider: Eip1193Provider, account: string, ciphertext: string): Promise<CredentialBundleV1>;
   buildZkpass(flow: WalletMfaStartResponse, bundle: CredentialBundleV1, operation: WalletOperation): Promise<ZkProofData>;
   buildZkauth(state: WalletLoginState, totp: string, operation: WalletOperation): Promise<ZkProofData | null>;
@@ -55,7 +60,11 @@ export interface WalletLoginServices {
 
 const defaultWalletServices: WalletLoginServices = {
   getProvider: injectedMetaMask,
-  authorize: (provider, mfaChallengeId, onAbort) => authorizeWallet(provider, "login", { mfaChallengeId, onAbort }),
+  authorize: (provider, mfaChallengeId, onAbort, onOperation) => authorizeWallet(
+    provider,
+    "login",
+    { mfaChallengeId, onAbort, onOperation }
+  ),
   decrypt: decryptCredentialBundle,
   async buildZkpass(flow, bundle, operation) {
     const zkpModule = await import("../zkp");
@@ -203,6 +212,17 @@ export function LoginPage({ onLogin, walletServices = defaultWalletServices }: L
   const [mfaError, setMfaError] = useState("");
   const [walletLogin, setWalletLogin] = useState<WalletLoginState | null>(null);
   const [walletTotp, setWalletTotp] = useState("");
+  const operationRef = useRef<WalletOperation | null>(null);
+  const mountedRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      operationRef.current?.dispose();
+      operationRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (!walletLogin) return;
@@ -221,12 +241,15 @@ export function LoginPage({ onLogin, walletServices = defaultWalletServices }: L
           setWalletLogin(null);
           setWalletTotp("");
           if (mfaChallengeId) setMfaError(abortError.message); else setError(abortError.message);
+      }, (createdOperation) => {
+        if (!mountedRef.current) createdOperation.dispose();
+        else operationRef.current = createdOperation;
       });
       operation = authorized.operation;
       const flow = await operation.run(() => walletMfaApi.start({ walletProofToken: authorized.walletProofToken }));
       const bundle = await operation.run(() => walletServices.decrypt(provider, authorized.account, flow.encryptedBundle));
       const proof = await operation.run(() => walletServices.buildZkpass(flow, bundle, operation!));
-      await operation.run(() => walletMfaApi.verifyZkpass({ flowId: flow.flowId, proof }));
+      const zkauthChallenge = await operation.run(() => walletMfaApi.verifyZkpass({ flowId: flow.flowId, proof }));
       await operation.checkpoint();
       setWalletLogin({
         provider,
@@ -234,16 +257,19 @@ export function LoginPage({ onLogin, walletServices = defaultWalletServices }: L
         account: authorized.account,
         flowId: flow.flowId,
         bundle,
-        timestep: flow.zkauth.timestep,
-        nonce: flow.zkauth.nonce,
-        merkleRoot: flow.zkauth.merkleRoot,
+        timestep: zkauthChallenge.timestep,
+        nonce: zkauthChallenge.nonce,
+        merkleRoot: zkauthChallenge.merkleRoot,
       });
       retained = true;
     } catch (cause) {
       const message = (cause as { error?: string })?.error || (cause instanceof Error ? cause.message : t("login.walletFailed"));
       if (mfaChallengeId) setMfaError(message); else setError(message);
     } finally {
-      if (!retained) operation?.dispose();
+      if (!retained) {
+        operation?.dispose();
+        if (operationRef.current === operation) operationRef.current = null;
+      }
       setLoading(false);
     }
   };
@@ -271,6 +297,7 @@ export function LoginPage({ onLogin, walletServices = defaultWalletServices }: L
       setMfaError((cause as { error?: string })?.error || (cause instanceof Error ? cause.message : t("login.walletFailed")));
     } finally {
       operation.dispose();
+      if (operationRef.current === operation) operationRef.current = null;
       if (!succeeded) setWalletLogin(null);
       setMfaLoading(false);
     }
