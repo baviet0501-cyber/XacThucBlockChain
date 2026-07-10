@@ -121,8 +121,8 @@ describe("CommitmentRegistry", function () {
     const { contract } = await deployFixture();
     const commitment = ethers.keccak256(ethers.toUtf8Bytes("UID:salt"));
 
-    // ACL: only owner can register now (the API wallet = owner).
-    await contract.register(commitment, "uidHash123");
+    const uidHash = ethers.sha256(ethers.toUtf8Bytes("uidHash123"));
+    await contract.register(commitment, uidHash);
     const active = await contract.verify(commitment);
     expect(active).to.be.true;
   });
@@ -131,7 +131,8 @@ describe("CommitmentRegistry", function () {
     const { contract } = await deployFixture();
     const commitment = ethers.keccak256(ethers.toUtf8Bytes("UID:salt"));
 
-    await contract.register(commitment, "uidHash123");
+    const uidHash = ethers.sha256(ethers.toUtf8Bytes("uidHash123"));
+    await contract.register(commitment, uidHash);
     // Revocation check: registrations[commitment].user == msg.sender || owner.
     // register() stores user = msg.sender = owner, so owner can revoke.
     await contract.revoke(commitment);
@@ -139,13 +140,12 @@ describe("CommitmentRegistry", function () {
     expect(active).to.be.false;
   });
 
-  it("should reject register from non-owner", async function () {
+  it("should let a non-owner self-register", async function () {
     const { contract, user1 } = await deployFixture();
     const commitment = ethers.keccak256(ethers.toUtf8Bytes("UID:salt"));
-    await expectRevert(
-      contract.connect(user1).register(commitment, "uidHash123"),
-      "CommitmentRegistry: not owner"
-    );
+    const uidHash = ethers.sha256(ethers.toUtf8Bytes("uidHash123"));
+    await contract.connect(user1).register(commitment, uidHash);
+    expect((await contract.getRegistration(commitment)).user).to.equal(user1.address);
   });
 });
 
@@ -162,19 +162,16 @@ describe("MerkleRootRegistry", function () {
     const { contract, owner } = await deployFixture();
     const root = ethers.keccak256(ethers.toUtf8Bytes("merkle-root"));
 
-    // ACL: only owner can setRoot now (the API wallet = owner).
     await contract.setRoot(root);
     const info = await contract.getRoot(root);
     expect(info.user).to.equal(owner.address);
     expect(info.active).to.be.true;
   });
 
-  it("should reject setRoot from non-owner", async function () {
+  it("should let a non-owner self-register a root", async function () {
     const { contract, user1 } = await deployFixture();
     const root = ethers.keccak256(ethers.toUtf8Bytes("merkle-root"));
-    await expectRevert(
-      contract.connect(user1).setRoot(root),
-      "MerkleRootRegistry: not owner"
-    );
+    await contract.connect(user1).setRoot(root);
+    expect((await contract.getRoot(root)).user).to.equal(user1.address);
   });
 });

@@ -6,7 +6,7 @@ pragma solidity ^0.8.28;
 /// @dev Each user registers a commitment = hash(UID, salt) during enrollment
 contract CommitmentRegistry {
     // ─── Events ──────────────────────────────────────
-    event CommitmentRegistered(bytes32 indexed commitment, address indexed user, string uidHash, uint256 timestamp);
+    event CommitmentRegistered(bytes32 indexed commitment, address indexed user, bytes32 uidHash, uint256 timestamp);
     event CommitmentRevoked(bytes32 indexed commitment, address indexed user, uint256 timestamp);
     event VerifierUpdated(address indexed newVerifier);
 
@@ -16,7 +16,7 @@ contract CommitmentRegistry {
 
     struct Registration {
         bytes32 commitment;
-        string uidHash;        // Hash of the UID
+        bytes32 uidHash;       // Hash of the UID
         address user;          // Who registered
         bool active;
         uint256 timestamp;
@@ -46,7 +46,7 @@ contract CommitmentRegistry {
     /// @notice Register a new commitment (called during enrollment)
     /// @param commitment Hash(UID, salt) or similar commitment
     /// @param uidHash Hash of the user identifier for lookup
-    function register(bytes32 commitment, string calldata uidHash) external onlyOwner {
+    function register(bytes32 commitment, bytes32 uidHash) external {
         require(commitment != bytes32(0), "CommitmentRegistry: invalid commitment");
         require(!registrations[commitment].active, "CommitmentRegistry: already registered");
 
@@ -85,7 +85,7 @@ contract CommitmentRegistry {
     /// @notice Get registration details for a commitment
     function getRegistration(bytes32 commitment) external view returns (
         address user,
-        string memory uidHash,
+        bytes32 uidHash,
         bool active,
         uint256 timestamp
     ) {

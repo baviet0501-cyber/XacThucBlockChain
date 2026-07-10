@@ -35,7 +35,7 @@ const COMMITMENT_REGISTRY_ABI = [
     name: "register",
     inputs: [
       { name: "commitment", type: "bytes32" },
-      { name: "uidHash", type: "string" },
+      { name: "uidHash", type: "bytes32" },
     ],
     outputs: [],
     stateMutability: "nonpayable",
@@ -271,7 +271,7 @@ export const chainClient = {
         address: address as `0x${string}`,
         abi: COMMITMENT_REGISTRY_ABI,
         functionName: "register",
-        args: [padBytes32(args.commitment), args.uidHash],
+        args: [padBytes32(args.commitment), padBytes32(args.uidHash)],
         account: getAccount(),
         chain: configuredChain,
       });
