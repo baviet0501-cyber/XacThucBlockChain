@@ -51,6 +51,7 @@ export async function authGuard(
         expiresAt: { gt: new Date() },
         factorsUsed: 2,
         factorsRequired: 2,
+        user: { walletBinding: { is: { status: "active" } } },
       },
     });
     if (!session) {

@@ -65,6 +65,7 @@ describe("wallet-MFA-only authentication policy", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    (prisma.factor.findMany as any).mockResolvedValue([]);
   });
 
   it.each([
@@ -119,6 +120,46 @@ describe("wallet-MFA-only authentication policy", () => {
     expect(response.headers["set-cookie"]).toBeUndefined();
     expect(prisma.session.create).not.toHaveBeenCalled();
     expect(verifyWalletEnrollmentToken(response.body.setupToken).userId).toBe(baseUser.id);
+  });
+
+  it.each(["pending", "recovery_pending", "revoked"])(
+    "requires recovery instead of issuing a competing setup grant for a %s binding",
+    async (status) => {
+      const passwordHash = await hashPassword("SecurePass123");
+      (prisma.user.findUnique as any).mockResolvedValue({
+        ...baseUser,
+        credentials: [{ type: "password", passwordHash }],
+      });
+      (prisma.walletBinding.findUnique as any).mockResolvedValue({ id: "binding-1", status, factors: [] });
+
+      const response = await request(app).post("/v1/auth/login").send({
+        email: baseUser.email,
+        password: "SecurePass123",
+      });
+
+      expect(response.status).toBe(409);
+      expect(response.body.error).toMatch(/recovery/i);
+      expect(response.body.setupToken).toBeUndefined();
+    }
+  );
+
+  it("requires recovery when factor history exists without a current binding", async () => {
+    const passwordHash = await hashPassword("SecurePass123");
+    (prisma.user.findUnique as any).mockResolvedValue({
+      ...baseUser,
+      credentials: [{ type: "password", passwordHash }],
+    });
+    (prisma.walletBinding.findUnique as any).mockResolvedValue(null);
+    (prisma.factor.findMany as any).mockResolvedValue([{ id: "legacy", status: "revoked" }]);
+
+    const response = await request(app).post("/v1/auth/login").send({
+      email: baseUser.email,
+      password: "SecurePass123",
+    });
+
+    expect(response.status).toBe(409);
+    expect(response.body.error).toMatch(/recovery/i);
+    expect(response.body.setupToken).toBeUndefined();
   });
 
   it("rejects refresh tokens backed by a legacy single-factor session", async () => {
@@ -225,6 +266,11 @@ describe("wallet-MFA-only authentication policy", () => {
 
     const response = await request(app).delete("/v1/factors/factor-1").set("Authorization", `Bearer ${token}`);
     expect(response.status).toBe(409);
+    expect(prisma.session.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        user: { walletBinding: { is: { status: "active" } } },
+      }),
+    }));
     expect(prisma.factor.update).not.toHaveBeenCalled();
   });
 });

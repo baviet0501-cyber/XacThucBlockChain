@@ -19,7 +19,7 @@ vi.mock("./config.js", () => ({
 
 const { prismaMock, verifyZkPass, verifyZkAuth, chainMock } = vi.hoisted(() => {
   const prismaMock: any = {
-    session: { findFirst: vi.fn(), create: vi.fn() },
+    session: { findFirst: vi.fn(), create: vi.fn(), updateMany: vi.fn() },
     user: { findUnique: vi.fn(), update: vi.fn() },
     walletBinding: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), upsert: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     walletCredentialBundle: { upsert: vi.fn(), delete: vi.fn() },
@@ -161,6 +161,7 @@ describe("wallet MFA enrollment and ordered login", () => {
     prismaMock.recoveryCode.updateMany.mockResolvedValue({ count: 1 });
     prismaMock.mfaChallenge.updateMany.mockResolvedValue({ count: 1 });
     prismaMock.session.create.mockResolvedValue({ id: "new-session" });
+    prismaMock.session.updateMany.mockResolvedValue({ count: 1 });
     prismaMock.user.update.mockResolvedValue({});
     verifyZkPass.mockResolvedValue(true);
     verifyZkAuth.mockResolvedValue(true);
@@ -647,8 +648,8 @@ describe("wallet MFA enrollment and ordered login", () => {
       id: "binding-1", userId: "user-1", address, status: "active",
       credentialBundle: { ciphertext: "encrypted-only", scheme: "x25519-xsalsa20-poly1305", version: 1 },
       factors: [
-        { id: "factor-zkp", type: "zk_passwordless", status: "active", commitment: "111" },
-        { id: "factor-zkauth", type: "zk_totp", status: "active", merkleRoot: "222" },
+        { id: "factor-zkp", type: "zk_passwordless", status: "active", walletBindingId: "binding-1", commitment: "111" },
+        { id: "factor-zkauth", type: "zk_totp", status: "active", walletBindingId: "binding-1", merkleRoot: "222" },
       ],
       user: { id: "user-1", email: "user@example.com", displayName: "User", roles: ["member"] },
     });
@@ -681,6 +682,60 @@ describe("wallet MFA enrollment and ordered login", () => {
     expect(verifyZkAuth).toHaveBeenLastCalledWith(proof, "222", zkp.body.timestep + 1, zkp.body.nonce);
     expect(done.body.accessToken).toEqual(expect.any(String));
     expect((await request(app).post("/v1/auth/wallet/verify-zkauth").send({ flowId: restarted.body.flowId, proof })).status).toBe(410);
+  });
+
+  it("rejects a flow that began before wallet recovery changed the binding state", async () => {
+    const app = makeApp();
+    const activeBinding = {
+      id: "binding-1", userId: "user-1", address, status: "active",
+      credentialBundle: { ciphertext: "encrypted-only", scheme: "x25519-xsalsa20-poly1305", version: 1 },
+      factors: [
+        { id: "factor-zkp", type: "zk_passwordless", status: "active", walletBindingId: "binding-1", commitment: "111" },
+        { id: "factor-zkauth", type: "zk_totp", status: "active", walletBindingId: "binding-1", merkleRoot: "222" },
+      ],
+      user: { id: "user-1", email: "user@example.com", displayName: "User", roles: ["member"] },
+    };
+    prismaMock.walletBinding.findUnique.mockResolvedValue(activeBinding);
+    const started = await request(app).post("/v1/auth/wallet/start")
+      .send({ walletProofToken: await activeWalletProof("login") });
+    const zkp = await request(app).post("/v1/auth/wallet/verify-zkpass")
+      .send({ flowId: started.body.flowId, proof });
+    proof.pub_signals = ["999", "222", String(zkp.body.timestep), zkp.body.nonce];
+    prismaMock.walletBinding.findUnique.mockResolvedValue({ ...activeBinding, status: "recovery_pending" });
+
+    const response = await request(app).post("/v1/auth/wallet/verify-zkauth")
+      .send({ flowId: started.body.flowId, proof });
+
+    expect(response.status).toBe(409);
+    expect(prismaMock.session.create).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when strict chain state was revoked after the flow started", async () => {
+    const app = makeApp();
+    chainMock.enabled = true;
+    const activeBinding = {
+      id: "binding-1", userId: "user-1", address, status: "active",
+      credentialBundle: { ciphertext: "encrypted-only", scheme: "x25519-xsalsa20-poly1305", version: 1 },
+      factors: [
+        { id: "factor-zkp", type: "zk_passwordless", status: "active", walletBindingId: "binding-1", commitment: "111" },
+        { id: "factor-zkauth", type: "zk_totp", status: "active", walletBindingId: "binding-1", merkleRoot: "222" },
+      ],
+      user: { id: "user-1", email: "user@example.com", displayName: "User", roles: ["member"] },
+    };
+    prismaMock.walletBinding.findUnique.mockResolvedValue(activeBinding);
+    const started = await request(app).post("/v1/auth/wallet/start")
+      .send({ walletProofToken: await activeWalletProof("login") });
+    const zkp = await request(app).post("/v1/auth/wallet/verify-zkpass")
+      .send({ flowId: started.body.flowId, proof });
+    proof.pub_signals = ["999", "222", String(zkp.body.timestep), zkp.body.nonce];
+    chainMock.commitmentRegistry.verify.mockResolvedValue(false);
+
+    const response = await request(app).post("/v1/auth/wallet/verify-zkauth")
+      .send({ flowId: started.body.flowId, proof });
+
+    expect(response.status).toBe(409);
+    expect(chainMock.commitmentRegistry.verify).toHaveBeenCalledWith("111", address);
+    expect(prismaMock.session.create).not.toHaveBeenCalled();
   });
 
   it("rejects a login zkAuth proof outside the refreshed server step window", async () => {
@@ -740,6 +795,29 @@ describe("wallet MFA enrollment and ordered login", () => {
       data: expect.objectContaining({ usedAt: expect.any(Date) }),
     }));
     expect(prismaMock.session.create).not.toHaveBeenCalled();
+    expect(prismaMock.session.updateMany).toHaveBeenCalledWith({
+      where: { userId: "user-1", revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
+  });
+
+  it("does not consume a recovery code when binding transition fails", async () => {
+    const app = makeApp();
+    prismaMock.user.findUnique.mockResolvedValue({ id: "user-1", email: "user@example.com" });
+    prismaMock.credential.findFirst.mockResolvedValue({ passwordHash: await hashPassword("CorrectPassword1!") });
+    prismaMock.recoveryCode.findMany.mockResolvedValue([
+      { id: "recovery-1", codeHash: await createRecoveryCodeHash("ABCD1234"), usedAt: null },
+    ]);
+    prismaMock.walletBinding.updateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+
+    const first = await request(app).post("/v1/auth/recovery/start")
+      .send({ email: "user@example.com", password: "CorrectPassword1!", recoveryCode: "ABCD1234" });
+    const second = await request(app).post("/v1/auth/recovery/start")
+      .send({ email: "user@example.com", password: "CorrectPassword1!", recoveryCode: "ABCD1234" });
+
+    expect(first.status).toBe(409);
+    expect(second.status).toBe(200);
+    expect(prismaMock.$transaction).toHaveBeenCalledTimes(2);
   });
 
   it("rebinds only with matching recovery and wallet proofs and returns a setup token", async () => {

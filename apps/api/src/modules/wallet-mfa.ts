@@ -119,6 +119,7 @@ type WalletEnrollmentBinding = {
     id: string;
     type: FactorType | string;
     status: FactorStatus | string;
+    walletBindingId?: string | null;
     commitment?: string | null;
     merkleRoot?: string | null;
     chainTxHash?: string | null;
@@ -443,25 +444,60 @@ async function assertLegacyFactorsMigrated(
   }
 }
 
-async function issueSession(user: any, ip: string, userAgent: string) {
-  const sessionId = randomId();
-  const payload = { userId: user.id, email: user.email, roles: user.roles, sessionId };
-  const accessToken = signAccessToken(payload);
-  const refreshToken = signRefreshToken(payload);
-  await prisma.session.create({
-    data: {
-      id: sessionId,
-      userId: user.id,
-      tokenHash: sha256Hex(refreshToken),
-      factorsUsed: 2,
-      factorsRequired: 2,
-      ipHash: sha256Hex(ip || "unknown"),
-      userAgentHash: sha256Hex(userAgent || "unknown"),
-      expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
-    },
-  });
-  await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
-  return { accessToken, refreshToken };
+function assertWalletLoginBinding(binding: WalletEnrollmentBinding | null, flow: WalletLoginFlow) {
+  if (
+    !binding || binding.userId !== flow.userId || binding.status !== "active" ||
+    !sameAddress(binding.address, flow.address)
+  ) throw new AppError("AUTH_004", 409, "Wallet MFA state changed during authentication");
+  const zkp = binding.factors.find((factor) => factor.type === FactorType.ZkPasswordless);
+  const zkauth = binding.factors.find((factor) => factor.type === FactorType.ZkTotp);
+  if (
+    !zkp || !zkauth || zkp.status !== FactorStatus.Active || zkauth.status !== FactorStatus.Active ||
+    zkp.walletBindingId !== binding.id || zkauth.walletBindingId !== binding.id ||
+    zkp.commitment !== flow.commitment || zkauth.merkleRoot !== flow.merkleRoot
+  ) throw new AppError("AUTH_004", 409, "Wallet MFA factors changed during authentication");
+  return binding;
+}
+
+async function issueVerifiedWalletSession(flow: WalletLoginFlow, user: any, ip: string, userAgent: string) {
+  const current = assertWalletLoginBinding(await prisma.walletBinding.findUnique({
+    where: { userId: flow.userId },
+    include: { factors: true },
+  }) as WalletEnrollmentBinding | null, flow);
+  if (chainClient.enabled && !(await exactWalletChainState(current))) {
+    throw new AppError("BLOCKCHAIN_002", 409, "Wallet MFA is not active on-chain");
+  }
+  return prisma.$transaction(async (tx) => {
+    assertWalletLoginBinding(await tx.walletBinding.findUnique({
+      where: { userId: flow.userId },
+      include: { factors: true },
+    }) as WalletEnrollmentBinding | null, flow);
+    if (flow.mfaChallengeId) {
+      const consumed = await tx.mfaChallenge.updateMany({
+        where: { id: flow.mfaChallengeId, userId: flow.userId, status: "pending", expiresAt: { gt: new Date() } },
+        data: { status: "verified" },
+      });
+      if (consumed.count !== 1) throw new AppError("AUTH_004", 409, "Password login challenge is no longer pending");
+    }
+    const sessionId = randomId();
+    const payload = { userId: user.id, email: user.email, roles: user.roles, sessionId };
+    const accessToken = signAccessToken(payload);
+    const refreshToken = signRefreshToken(payload);
+    await tx.session.create({
+      data: {
+        id: sessionId,
+        userId: user.id,
+        tokenHash: sha256Hex(refreshToken),
+        factorsUsed: 2,
+        factorsRequired: 2,
+        ipHash: sha256Hex(ip || "unknown"),
+        userAgentHash: sha256Hex(userAgent || "unknown"),
+        expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+      },
+    });
+    await tx.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
+    return { accessToken, refreshToken };
+  }, { isolationLevel: "Serializable" });
 }
 
 export function registerWalletMfaRoutes(router: Router): Router {
@@ -731,14 +767,12 @@ export function registerWalletMfaRoutes(router: Router): Router {
     ) throw new AppError("AUTH_005", 401, "Invalid zkAuth proof");
     const user = await prisma.user.findUnique({ where: { id: flow.userId } });
     if (!user) throw new AppError("AUTH_002", 404, "User not found");
-    if (flow.mfaChallengeId) {
-      const consumed = await prisma.mfaChallenge.updateMany({
-        where: { id: flow.mfaChallengeId, userId: flow.userId, status: "pending", expiresAt: { gt: new Date() } },
-        data: { status: "verified" },
-      });
-      if (consumed.count !== 1) throw new AppError("AUTH_004", 409, "Password login challenge is no longer pending");
-    }
-    const tokens = await issueSession(user, req.ip ?? "unknown", req.get("user-agent") ?? "unknown");
+    const tokens = await issueVerifiedWalletSession(
+      flow,
+      user,
+      req.ip ?? "unknown",
+      req.get("user-agent") ?? "unknown"
+    );
     res.setHeader("Set-Cookie", `refreshToken=${tokens.refreshToken}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`);
     res.json({ accessToken: tokens.accessToken, user: { id: user.id, email: user.email, displayName: user.displayName, roles: user.roles } });
   }));
@@ -761,30 +795,44 @@ export function registerWalletMfaRoutes(router: Router): Router {
       }
     }
     if (!matched) throw new AppError("AUTH_001", 401, "Invalid recovery credentials");
-    const consumed = await prisma.recoveryCode.updateMany({
-      where: { id: matched.id, usedAt: null },
-      data: { usedAt: new Date() },
-    });
-    if (consumed.count !== 1) throw new AppError("AUTH_001", 401, "Recovery code already used");
-    await prisma.walletBinding.update({
-      where: { userId: user.id },
-      data: {
-        status: "recovery_pending",
-        pendingAddress: null,
-        recoveryJti: null,
-        recoveryWalletProofJti: null,
-        commitmentRevokeTxHash: null,
-        rootRevokeTxHash: null,
-        commitmentRevokeAttemptedAt: null,
-        rootRevokeAttemptedAt: null,
-        commitmentRevokeAttempts: 0,
-        rootRevokeAttempts: 0,
-        recoveryChainConfirmedAt: null,
-      },
-    });
     const recoveryToken = mintRecoveryToken({ userId: user.id });
     const recovery = verifyRecoveryToken(recoveryToken);
     await getStore().set(walletRecoveryStoreKey(recovery.jti, "rebind"), "1", FLOW_TTL_MS);
+    try {
+      await prisma.$transaction(async (tx) => {
+        const consumed = await tx.recoveryCode.updateMany({
+          where: { id: matched.id, usedAt: null },
+          data: { usedAt: new Date() },
+        });
+        if (consumed.count !== 1) throw new AppError("AUTH_001", 401, "Recovery code already used");
+        const transitioned = await tx.walletBinding.updateMany({
+          where: { userId: user.id, status: "active" },
+          data: {
+            status: "recovery_pending",
+            pendingAddress: null,
+            recoveryJti: null,
+            recoveryWalletProofJti: null,
+            commitmentRevokeTxHash: null,
+            rootRevokeTxHash: null,
+            commitmentRevokeAttemptedAt: null,
+            rootRevokeAttemptedAt: null,
+            commitmentRevokeAttempts: 0,
+            rootRevokeAttempts: 0,
+            recoveryChainConfirmedAt: null,
+          },
+        });
+        if (transitioned.count !== 1) {
+          throw new AppError("AUTH_004", 409, "Wallet binding is not active or recovery is already pending");
+        }
+        await tx.session.updateMany({
+          where: { userId: user.id, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }, { isolationLevel: "Serializable" });
+    } catch (error) {
+      await getStore().del(walletRecoveryStoreKey(recovery.jti, "rebind"));
+      throw error;
+    }
     res.json({ recoveryToken, scope: "wallet:rebind" });
   }));
 

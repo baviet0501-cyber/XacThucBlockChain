@@ -110,6 +110,7 @@ describe("Auth API", () => {
       expiresAt: new Date(Date.now() + 60_000),
     });
     (prisma.mfaChallenge.updateMany as any).mockResolvedValue({ count: 1 });
+    (prisma.factor.findMany as any).mockResolvedValue([]);
     (prisma.walletBinding.findUnique as any).mockResolvedValue({ status: "active" });
     app = createApp();
   });

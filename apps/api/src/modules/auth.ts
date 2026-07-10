@@ -415,6 +415,20 @@ export function registerAuthRoutes(router: Router): Router {
         res.json(response);
       } else {
         // No MFA — direct login
+        if (binding) {
+          throw new AppError("AUTH_004", 409, "Wallet recovery is required before this account can enroll again");
+        }
+        const factorHistory = await prisma.factor.findMany({
+          where: {
+            userId: user.id,
+            type: { in: [FactorType.ZkPasswordless, FactorType.ZkTotp] },
+          },
+          select: { id: true },
+          take: 1,
+        });
+        if (factorHistory.length > 0) {
+          throw new AppError("AUTH_004", 409, "Wallet recovery is required for accounts with factor history");
+        }
         const setupToken = await createWalletEnrollmentToken(user.id);
         const response: LoginResponse = {
           status: "requires_wallet_enrollment",
