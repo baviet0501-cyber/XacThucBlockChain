@@ -49,29 +49,37 @@ enum AuditAnchorStatus {
   failed
 }
 
-model User {
-  id             String          @id @default(uuid())
-  email          String          @unique
-  displayName    String
-  roles          UserRole[]      @default([member])
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  lastLoginAt    DateTime?
+enum WalletBindingStatus {
+  pending
+  active
+  recovery_pending
+  revoked
+}
 
-  credentials    Credential[]
-  factors        Factor[]
-  recoveryCodes  RecoveryCode[]
-  sessions       Session[]
-  challenges     MfaChallenge[]
-  authEvents     AuthEvent[]
+model User {
+  id          String     @id @default(uuid())
+  email       String     @unique
+  displayName String
+  roles       UserRole[] @default([member])
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  lastLoginAt DateTime?
+
+  credentials   Credential[]
+  factors       Factor[]
+  recoveryCodes RecoveryCode[]
+  sessions      Session[]
+  challenges    MfaChallenge[]
+  authEvents    AuthEvent[]
+  walletBinding WalletBinding?
 }
 
 model Credential {
   id           String   @id @default(uuid())
   userId       String
-  type         String                    // "password" | "zk_passwordless"
-  passwordHash String?                   // null for ZKPass
-  uidHash      String?                   // UID commitment for ZKPass
+  type         String // "password" | "zk_passwordless"
+  passwordHash String? // null for ZKPass
+  uidHash      String? // UID commitment for ZKPass
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -80,48 +88,80 @@ model Credential {
 }
 
 model Factor {
-  id               String       @id @default(uuid())
-  userId           String
-  type             FactorType
-  status           FactorStatus @default(pending)
-  label            String?
+  id     String       @id @default(uuid())
+  userId String
+  type   FactorType
+  status FactorStatus @default(pending)
+  label  String?
 
   // TOTP (encrypted)
   secretCiphertext String?
   secretIv         String?
   secretTag        String?
-  keySalt          String?   // per-row scrypt salt (hex). Null = legacy row encrypted with the old fixed salt.
+  keySalt          String? // per-row scrypt salt (hex). Null = legacy row encrypted with the old fixed salt.
 
   // ZKPass
   circuitVersion   String?
   verifierContract String?
   commitment       String?
   publicKey        String?
+  walletBindingId  String?
+  chainTxHash      String?
 
   // zkAuth
-  merkleRoot       String?
-  treeStorageUri   String?
-  lastUsedStep     Int?
+  merkleRoot     String?
+  treeStorageUri String?
+  lastUsedStep   Int?
 
   // Metadata
+  confirmedAt   DateTime?
+  revokedAt     DateTime?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  walletBinding WalletBinding? @relation(fields: [walletBindingId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, type])
+  @@index([userId, type, status])
+  @@index([walletBindingId])
+}
+
+model WalletBinding {
+  id               String                  @id @default(uuid())
+  userId           String                  @unique
+  address          String                  @unique
+  chainId          Int                     @default(300)
+  status           WalletBindingStatus     @default(pending)
   confirmedAt      DateTime?
   revokedAt        DateTime?
-  createdAt        DateTime     @default(now())
-  updatedAt        DateTime     @updatedAt
-  user             User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
+  user             User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  credentialBundle WalletCredentialBundle?
+  factors          Factor[]
 
-  @@index([userId, type, status])
-  @@unique([userId, type])
+  @@index([status])
+}
+
+model WalletCredentialBundle {
+  id         String        @id @default(uuid())
+  bindingId  String        @unique
+  ciphertext String
+  scheme     String
+  version    Int
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+  binding    WalletBinding @relation(fields: [bindingId], references: [id], onDelete: Cascade)
 }
 
 model RecoveryCode {
-  id         String    @id @default(uuid())
-  userId     String
-  factorId   String?                   // null = account recovery, specific = factor recovery
-  codeHash   String
-  usedAt     DateTime?
-  createdAt  DateTime  @default(now())
-  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id        String    @id @default(uuid())
+  userId    String
+  factorId  String? // null = account recovery, specific = factor recovery
+  codeHash  String
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
 }
@@ -164,39 +204,39 @@ model MfaChallenge {
 }
 
 model AuthEvent {
-  id                String           @id @default(uuid())
-  eventType         String
-  actorUserId       String?
-  outcome           AuthEventOutcome
-  reason            String?
+  id          String           @id @default(uuid())
+  eventType   String
+  actorUserId String?
+  outcome     AuthEventOutcome
+  reason      String?
 
   // Commitments
-  eventHash         String           @unique
+  eventHash         String @unique
   userCommitment    String
   factorCommitment  String
   requestCommitment String
 
   // ZK-specific
-  proofHash         String?
-  merkleRoot        String?
+  proofHash  String?
+  merkleRoot String?
 
   // Blockchain
-  anchorStatus      AuditAnchorStatus @default(queued)
-  anchorAttempts    Int               @default(0)
+  anchorStatus        AuditAnchorStatus @default(queued)
+  anchorAttempts      Int               @default(0)
   lastAnchorAttemptAt DateTime?
   nextAnchorAttemptAt DateTime?
-  txHash            String?
-  blockNumber       Int?
-  chainId           Int?
-  anchorError       String?
+  txHash              String?
+  blockNumber         Int?
+  chainId             Int?
+  anchorError         String?
 
   // Metadata
-  requestId         String
-  ipHash            String
-  userAgentHash     String
-  createdAt         DateTime         @default(now())
-  actor             User?            @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
-  anchor            AuditAnchor?
+  requestId     String
+  ipHash        String
+  userAgentHash String
+  createdAt     DateTime     @default(now())
+  actor         User?        @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  anchor        AuditAnchor?
 
   @@index([actorUserId])
   @@index([createdAt])
@@ -218,23 +258,23 @@ model AuditAnchor {
 }
 
 model ContractState {
-  id            String   @id @default(uuid())
-  name          String   @unique
-  address       String
-  chainId       Int
-  deployTxHash  String
-  abiJson       String
-  version       String
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  id           String   @id @default(uuid())
+  name         String   @unique
+  address      String
+  chainId      Int
+  deployTxHash String
+  abiJson      String
+  version      String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 }
 
 model MerkleTreeCache {
-  id          String   @id @default(uuid())
-  factorId    String   @unique
-  root        String
-  treeJson    String
-  storageUri  String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id         String   @id @default(uuid())
+  factorId   String   @unique
+  root       String
+  treeJson   String
+  storageUri String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
 }

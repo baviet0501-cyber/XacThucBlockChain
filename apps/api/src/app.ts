@@ -13,6 +13,7 @@ import { registerBlockchainRoutes } from "./modules/blockchain.js";
 import { registerHealthRoutes } from "./modules/health.js";
 import { registerZKPassRoutes } from "./modules/zkpass.js";
 import { registerZkAuthRoutes } from "./modules/zkauth.js";
+import { registerWalletChallengeRoutes } from "./modules/wallet-challenges.js";
 
 export function createApp(): express.Application {
   const app = express();
@@ -59,6 +60,7 @@ export function createApp(): express.Application {
   registerBlockchainRoutes(v1Router);
   registerZKPassRoutes(v1Router);
   registerZkAuthRoutes(v1Router);
+  registerWalletChallengeRoutes(v1Router);
 
   app.use("/v1", v1Router);
 

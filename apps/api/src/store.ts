@@ -3,6 +3,7 @@ import { config } from "./config.js";
 
 interface Store {
   get(key: string): Promise<string | null>;
+  take(key: string): Promise<string | null>;
   set(key: string, value: string, ttlMs?: number): Promise<void>;
   del(key: string): Promise<void>;
   incr(key: string): Promise<number>;
@@ -21,6 +22,10 @@ class RedisStore implements Store {
 
   async get(key: string): Promise<string | null> {
     return this.redis.get(key);
+  }
+
+  async take(key: string): Promise<string | null> {
+    return this.redis.getdel(key);
   }
 
   async set(key: string, value: string, ttlMs?: number): Promise<void> {
@@ -71,6 +76,16 @@ class MemoryStore implements Store {
       return null;
     }
     return this.data.get(key)?.value ?? null;
+  }
+
+  async take(key: string): Promise<string | null> {
+    if (this.isExpired(key)) {
+      this.data.delete(key);
+      return null;
+    }
+    const value = this.data.get(key)?.value ?? null;
+    this.data.delete(key);
+    return value;
   }
 
   async set(key: string, value: string, ttlMs?: number): Promise<void> {

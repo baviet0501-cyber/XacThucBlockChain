@@ -254,6 +254,35 @@ export interface ZkAuthChallengeRequest {
   factorId: string;
 }
 
+export type WalletChallengePurpose = "bind" | "login" | "rebind";
+
+export interface WalletChallengeRequest {
+  address: string;
+  purpose: WalletChallengePurpose;
+  mfaChallengeId?: string;
+  recoveryToken?: string;
+}
+
+export interface WalletChallengeResponse {
+  challengeId: string;
+  address: string;
+  purpose: WalletChallengePurpose;
+  message: string;
+  expiresAt: string;
+}
+
+export interface VerifyWalletChallengeRequest {
+  challengeId: string;
+  address: string;
+  signature: string;
+}
+
+export interface VerifyWalletChallengeResponse {
+  walletProofToken: string;
+  purpose: WalletChallengePurpose;
+  address: string;
+}
+
 // ─── Response Types ─────────────────────────────────
 
 export type LoginResponse =
