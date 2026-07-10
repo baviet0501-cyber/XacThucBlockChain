@@ -78,6 +78,28 @@ describe("MerkleRootRegistry", function () {
     expect((await contract.getRoot(user.address, ownerConsumedRoot)).usedCount).to.equal(1n);
   });
 
+  it("attributes proof consumption to the registered wallet for user and owner calls", async function () {
+    const { contract, owner, user } = await deployFixture();
+    const userRoot = ethers.keccak256(ethers.toUtf8Bytes("user-consume-event"));
+    const ownerRoot = ethers.keccak256(ethers.toUtf8Bytes("owner-consume-event"));
+
+    await contract.connect(user).setRoot(userRoot);
+    const userReceipt = await (
+      await contract.connect(user).verifyAndConsume(user.address, [], userRoot, userRoot)
+    ).wait();
+    const userEvent = userReceipt!.logs.map((log) => contract.interface.parseLog(log))
+      .find((event) => event?.name === "ProofVerified");
+    expect(userEvent?.args.registeredUser).to.equal(user.address);
+
+    await contract.connect(user).setRoot(ownerRoot);
+    const ownerReceipt = await (
+      await contract.connect(owner).verifyAndConsume(user.address, [], ownerRoot, ownerRoot)
+    ).wait();
+    const ownerEvent = ownerReceipt!.logs.map((log) => contract.interface.parseLog(log))
+      .find((event) => event?.name === "ProofVerified");
+    expect(ownerEvent?.args.registeredUser).to.equal(user.address);
+  });
+
   it("reports registered user and revoker for normal and emergency revocation", async function () {
     const { contract, owner, user } = await deployFixture();
     const normalRoot = ethers.keccak256(ethers.toUtf8Bytes("normal-revoke"));

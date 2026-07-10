@@ -13,7 +13,13 @@ contract MerkleRootRegistry {
         address indexed revokedBy,
         uint256 timestamp
     );
-    event ProofVerified(bytes32 indexed root, bytes32 indexed leaf, bool result, uint256 timestamp);
+    event ProofVerified(
+        address indexed registeredUser,
+        bytes32 indexed root,
+        bytes32 indexed leaf,
+        bool result,
+        uint256 timestamp
+    );
 
     // ─── State ───────────────────────────────────────
     address public owner;
@@ -108,7 +114,7 @@ contract MerkleRootRegistry {
             roots[user][root].usedCount++;
         }
 
-        emit ProofVerified(root, leaf, isValid, block.timestamp);
+        emit ProofVerified(user, root, leaf, isValid, block.timestamp);
         return isValid;
     }
 
