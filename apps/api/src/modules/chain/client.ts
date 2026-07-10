@@ -314,7 +314,7 @@ export const chainClient = {
     },
 
     /** Read-only: is the commitment still active on-chain? */
-    async verify(commitment: string): Promise<boolean | null> {
+    async verify(commitment: string, user: string = getAccount().address): Promise<boolean | null> {
       const address = getCommitmentRegistryAddress();
       if (!address) return null;
       try {
@@ -322,7 +322,7 @@ export const chainClient = {
           address: address as `0x${string}`,
           abi: COMMITMENT_REGISTRY_ABI,
           functionName: "verify",
-          args: [getAccount().address, padBytes32(commitment)],
+          args: [user as `0x${string}`, padBytes32(commitment)],
         });
         return Boolean(active);
       } catch {
@@ -361,7 +361,7 @@ export const chainClient = {
       });
     },
 
-    async verifyActiveRoot(root: string): Promise<boolean | null> {
+    async verifyActiveRoot(root: string, user: string = getAccount().address): Promise<boolean | null> {
       const address = getMerkleRootRegistryAddress();
       if (!address) return null;
       try {
@@ -369,7 +369,7 @@ export const chainClient = {
           address: address as `0x${string}`,
           abi: MERKLE_ROOT_REGISTRY_ABI,
           functionName: "getRoot",
-          args: [getAccount().address, padBytes32(root)],
+          args: [user as `0x${string}`, padBytes32(root)],
         });
         return Boolean(result[1]);
       } catch {

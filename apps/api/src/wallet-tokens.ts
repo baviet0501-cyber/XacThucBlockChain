@@ -20,6 +20,10 @@ export interface WalletProofPayload {
   jti: string;
 }
 
+export function walletProofStoreKey(jti: string): string {
+  return `wallet:proof:${jti}`;
+}
+
 const tokenOptions = (expiresIn: string): SignOptions => ({
   algorithm: "HS256",
   expiresIn: expiresIn as SignOptions["expiresIn"],

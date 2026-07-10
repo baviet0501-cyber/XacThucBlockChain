@@ -589,6 +589,39 @@ describe("Auth API", () => {
       expect(await getStore().get(`zkauth:verified:${challengeId}:${factorId}`)).toBeNull();
     });
 
+    it("rejects legacy single-factor verification for wallet-bound ZK factors", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      const { sha256Hex } = await import("./security.js");
+      const challengeId = "550e8400-e29b-41d4-a716-446655440030";
+      const factorId = "550e8400-e29b-41d4-a716-446655440031";
+      (prisma.mfaChallenge.findUnique as any).mockResolvedValue({
+        id: challengeId,
+        userId: "user-1",
+        status: "pending",
+        attempts: 0,
+        expiresAt: new Date(Date.now() + 60_000),
+        ipHash: sha256Hex("::ffff:127.0.0.1"),
+        userAgentHash: sha256Hex("test-agent"),
+        user: { id: "user-1", email: "test@test.com", roles: ["member"] },
+      });
+      (prisma.factor.findUnique as any).mockResolvedValue({
+        id: factorId,
+        userId: "user-1",
+        type: "zk_totp",
+        status: "active",
+        merkleRoot: "root",
+        walletBindingId: "binding-1",
+      });
+
+      const res = await request(app)
+        .post("/v1/auth/challenge/verify")
+        .set("User-Agent", "test-agent")
+        .send({ challengeId, factorId, token: "zkauth" });
+
+      expect(res.status).toBe(409);
+      expect(res.body.error).toContain("ordered wallet MFA");
+    });
+
   });
 
   describe("GET /v1/auth/me", () => {

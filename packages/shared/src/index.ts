@@ -283,6 +283,55 @@ export interface VerifyWalletChallengeResponse {
   address: string;
 }
 
+export interface WalletMfaEnrollChallengeResponse {
+  enrollmentId: string;
+  userId: string;
+  address: string;
+  uid: string;
+  zkpassNonce: string;
+  zkauthNonce: string;
+}
+
+export interface WalletMfaPrepareRequest {
+  enrollmentId: string;
+  walletProofToken: string;
+  ciphertext: string;
+  commitment: string;
+  merkleRoot: string;
+  baseStep: number;
+  zkpassProof: ZkProofData;
+  zkauthProof: ZkProofData;
+  zkpassCircuitVersion: "v1.0.0";
+  zkauthCircuitVersion: "v1.0.0";
+}
+
+export interface WalletMfaPrepareResponse {
+  enrollmentId: string;
+  walletAddress: string;
+  chainId: 300;
+  requiresTransactions: boolean;
+  commitment: string;
+  uidHash: string;
+  merkleRoot: string;
+  commitmentRegistryAddress?: string;
+  merkleRootRegistryAddress?: string;
+}
+
+export interface WalletMfaCompleteRequest {
+  enrollmentId: string;
+  commitmentTxHash?: string;
+  rootTxHash?: string;
+}
+
+export interface WalletMfaStartResponse {
+  flowId: string;
+  encryptedBundle: string;
+  scheme: "x25519-xsalsa20-poly1305";
+  version: 1;
+  zkpass: { uid: string; nonce: string; commitment: string };
+  zkauth: { nonce: string; merkleRoot: string; timestep: number };
+}
+
 // ─── Response Types ─────────────────────────────────
 
 export type LoginResponse =

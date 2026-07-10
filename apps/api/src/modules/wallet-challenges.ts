@@ -9,6 +9,8 @@ import { randomId, randomToken, sha256Hex, verifyAccessToken } from "../security
 import { getStore } from "../store.js";
 import {
   mintWalletProof,
+  verifyWalletProof,
+  walletProofStoreKey,
   verifyRecoveryToken,
   type WalletChallengePurpose,
 } from "../wallet-tokens.js";
@@ -234,6 +236,8 @@ export function registerWalletChallengeRoutes(router: Router): Router {
       challengeId: challenge.challengeId,
       mfaChallengeId: challenge.mfaChallengeId,
     });
+    const proofPayload = verifyWalletProof(walletProofToken, challenge.purpose);
+    await getStore().set(walletProofStoreKey(proofPayload.jti), "1", 5 * 60_000);
     res.json({ walletProofToken, purpose: challenge.purpose, address });
   }));
 

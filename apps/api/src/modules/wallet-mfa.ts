@@ -1,0 +1,358 @@
+import { Router } from "express";
+import { z } from "zod";
+import { AppError, FactorStatus, FactorType } from "@blockchain-mfa/shared";
+import { config } from "../config.js";
+import { prisma } from "../db/prisma.js";
+import { authGuard } from "../middleware/auth.js";
+import { wrap } from "../middleware/async.js";
+import {
+  createRecoveryCodeHash,
+  createRecoveryCodes,
+  randomId,
+  randomToken,
+  sha256Hex,
+  signAccessToken,
+  signRefreshToken,
+} from "../security.js";
+import { getStore } from "../store.js";
+import { verifyWalletProof, walletProofStoreKey } from "../wallet-tokens.js";
+import { verifyZKPassProof } from "../zkp/passwordless.js";
+import {
+  normalizeZkAuthPublicSignals,
+  verifyZkAuthGroth16Proof,
+} from "../zkp/zkauth-proof.js";
+import { chainClient } from "./chain/client.js";
+
+const FLOW_TTL_MS = 10 * 60_000;
+const ENROLL_TTL_MS = 10 * 60_000;
+const MAX_CIPHERTEXT_BYTES = 1024 * 1024;
+const TX_HASH_PATTERN = /^0x[0-9a-fA-F]{64}$/;
+const FIELD_PATTERN = /^(0|[1-9][0-9]{0,76})$/;
+
+const proofSchema = z.object({
+  pi_a: z.tuple([z.string(), z.string()]),
+  pi_b: z.tuple([z.tuple([z.string(), z.string()]), z.tuple([z.string(), z.string()])]),
+  pi_c: z.tuple([z.string(), z.string()]),
+  pub_signals: z.array(z.string()).min(2).max(8),
+}).strict();
+
+const proofTokenSchema = z.object({ walletProofToken: z.string().min(1).max(4096) }).strict();
+const prepareSchema = z.object({
+  enrollmentId: z.string().uuid(),
+  walletProofToken: z.string().min(1).max(4096),
+  ciphertext: z.string().min(1).max(MAX_CIPHERTEXT_BYTES),
+  commitment: z.string().regex(FIELD_PATTERN),
+  merkleRoot: z.string().regex(FIELD_PATTERN),
+  baseStep: z.number().int().nonnegative(),
+  zkpassProof: proofSchema,
+  zkauthProof: proofSchema,
+  zkpassCircuitVersion: z.literal("v1.0.0"),
+  zkauthCircuitVersion: z.literal("v1.0.0"),
+}).strict();
+const completeSchema = z.object({
+  enrollmentId: z.string().uuid(),
+  commitmentTxHash: z.string().regex(TX_HASH_PATTERN).optional(),
+  rootTxHash: z.string().regex(TX_HASH_PATTERN).optional(),
+}).strict();
+const flowProofSchema = z.object({ flowId: z.string().uuid(), proof: proofSchema }).strict();
+
+interface EnrollmentChallenge {
+  enrollmentId: string;
+  userId: string;
+  address: string;
+  uid: string;
+  zkpassNonce: string;
+  zkauthNonce: string;
+}
+
+interface WalletLoginFlow {
+  flowId: string;
+  stage: "awaiting_zkpass" | "awaiting_zkauth";
+  userId: string;
+  address: string;
+  uid: string;
+  commitment: string;
+  merkleRoot: string;
+  zkpassNonce: string;
+  zkauthNonce: string;
+  timestep: number;
+  mfaChallengeId?: string;
+}
+
+function enrollmentKey(id: string) {
+  return `wallet:mfa:enroll:${id}`;
+}
+
+function flowKey(id: string) {
+  return `wallet:mfa:login:${id}`;
+}
+
+function parseCiphertextEnvelope(ciphertext: string) {
+  if (Buffer.byteLength(ciphertext, "utf8") > MAX_CIPHERTEXT_BYTES) {
+    throw new AppError("AUTH_004", 413, "Encrypted credential bundle is too large");
+  }
+  try {
+    const parsed = JSON.parse(ciphertext) as Record<string, unknown>;
+    const keys = Object.keys(parsed).sort().join(",");
+    if (
+      keys !== "ciphertext,ephemPublicKey,nonce,version" ||
+      parsed.version !== "x25519-xsalsa20-poly1305" ||
+      typeof parsed.nonce !== "string" || Buffer.from(parsed.nonce, "base64").length !== 24 ||
+      typeof parsed.ephemPublicKey !== "string" || Buffer.from(parsed.ephemPublicKey, "base64").length !== 32 ||
+      typeof parsed.ciphertext !== "string" || parsed.ciphertext.length < 4
+    ) throw new Error("invalid envelope");
+  } catch {
+    throw new AppError("AUTH_004", 422, "Invalid encrypted credential bundle");
+  }
+}
+
+function requireWalletProof(token: string, purpose: "bind" | "login") {
+  try {
+    return verifyWalletProof(token, purpose);
+  } catch {
+    throw new AppError("AUTH_001", 401, `Valid ${purpose} wallet proof required`);
+  }
+}
+
+async function consumeWalletProof(token: string, purpose: "bind" | "login") {
+  const proof = requireWalletProof(token, purpose);
+  const active = await getStore().take(walletProofStoreKey(proof.jti));
+  if (!active) throw new AppError("AUTH_001", 401, "Wallet proof expired or consumed");
+  return proof;
+}
+
+async function issueSession(user: any, ip: string, userAgent: string) {
+  const sessionId = randomId();
+  const payload = { userId: user.id, email: user.email, roles: user.roles, sessionId };
+  const accessToken = signAccessToken(payload);
+  const refreshToken = signRefreshToken(payload);
+  await prisma.session.create({
+    data: {
+      id: sessionId,
+      userId: user.id,
+      tokenHash: sha256Hex(refreshToken),
+      factorsUsed: 2,
+      factorsRequired: 2,
+      ipHash: sha256Hex(ip || "unknown"),
+      userAgentHash: sha256Hex(userAgent || "unknown"),
+      expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+    },
+  });
+  await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
+  return { accessToken, refreshToken };
+}
+
+export function registerWalletMfaRoutes(router: Router): Router {
+  router.post(
+    "/factors/wallet-mfa/enroll/challenge",
+    authGuard,
+    wrap(async (req, res) => {
+      const { walletProofToken } = proofTokenSchema.parse(req.body);
+      const wallet = await consumeWalletProof(walletProofToken, "bind");
+      if (wallet.userId !== req.user!.userId) throw new AppError("AUTH_001", 401, "Wallet proof user mismatch");
+      const user = await prisma.user.findUnique({ where: { id: req.user!.userId } });
+      if (!user) throw new AppError("AUTH_002", 404, "User not found");
+      const enrollment: EnrollmentChallenge = {
+        enrollmentId: randomId(),
+        userId: user.id,
+        address: wallet.address,
+        uid: user.email.trim().toLowerCase(),
+        zkpassNonce: BigInt(`0x${randomToken(16)}`).toString(),
+        zkauthNonce: BigInt(`0x${randomToken(16)}`).toString(),
+      };
+      await getStore().set(enrollmentKey(enrollment.enrollmentId), JSON.stringify(enrollment), ENROLL_TTL_MS);
+      res.status(201).json(enrollment);
+    })
+  );
+
+  router.post(
+    "/factors/wallet-mfa/enroll/prepare",
+    authGuard,
+    wrap(async (req, res) => {
+      const input = prepareSchema.parse(req.body);
+      const wallet = requireWalletProof(input.walletProofToken, "bind");
+      if (wallet.userId !== req.user!.userId) throw new AppError("AUTH_001", 401, "Wallet proof user mismatch");
+      const raw = await getStore().take(enrollmentKey(input.enrollmentId));
+      if (!raw) throw new AppError("AUTH_007", 410, "Wallet enrollment challenge expired or consumed");
+      const enrollment = JSON.parse(raw) as EnrollmentChallenge;
+      if (enrollment.userId !== req.user!.userId || enrollment.address !== wallet.address) {
+        throw new AppError("AUTH_004", 403, "Wallet enrollment context mismatch");
+      }
+      parseCiphertextEnvelope(input.ciphertext);
+      const zkpassValid = await verifyZKPassProof(
+        input.zkpassProof,
+        enrollment.uid,
+        enrollment.zkpassNonce,
+        input.commitment
+      );
+      const signals = normalizeZkAuthPublicSignals(input.zkauthProof.pub_signals);
+      if (
+        !zkpassValid || !signals || signals.root !== input.merkleRoot ||
+        signals.nonce !== enrollment.zkauthNonce || Number(signals.timestep) !== input.baseStep ||
+        !(await verifyZkAuthGroth16Proof(input.zkauthProof, input.merkleRoot, input.baseStep, enrollment.zkauthNonce))
+      ) {
+        throw new AppError("ZK_002", 401, "Invalid wallet MFA enrollment proof");
+      }
+
+      const existingByAddress = await prisma.walletBinding.findUnique({ where: { address: wallet.address } });
+      if (existingByAddress && existingByAddress.userId !== req.user!.userId) {
+        throw new AppError("AUTH_004", 409, "Wallet is already bound to another account");
+      }
+      const uidHash = sha256Hex(enrollment.uid);
+      const initialStatus = chainClient.enabled ? FactorStatus.PendingChainConfirm : FactorStatus.Pending;
+      const binding = await prisma.$transaction(async (tx) => {
+        const nextBinding = await tx.walletBinding.upsert({
+          where: { userId: req.user!.userId },
+          update: { address: wallet.address, chainId: 300, status: "pending", confirmedAt: null, revokedAt: null },
+          create: { userId: req.user!.userId, address: wallet.address, chainId: 300, status: "pending" },
+        });
+        await tx.walletCredentialBundle.upsert({
+          where: { bindingId: nextBinding.id },
+          update: { ciphertext: input.ciphertext, scheme: "x25519-xsalsa20-poly1305", version: 1 },
+          create: { bindingId: nextBinding.id, ciphertext: input.ciphertext, scheme: "x25519-xsalsa20-poly1305", version: 1 },
+        });
+        await tx.factor.upsert({
+          where: { userId_type: { userId: req.user!.userId, type: FactorType.ZkPasswordless } },
+          update: { status: initialStatus, commitment: input.commitment, label: enrollment.uid, circuitVersion: input.zkpassCircuitVersion, walletBindingId: nextBinding.id, chainTxHash: null, revokedAt: null, confirmedAt: null },
+          create: { userId: req.user!.userId, type: FactorType.ZkPasswordless, status: initialStatus, commitment: input.commitment, label: enrollment.uid, circuitVersion: input.zkpassCircuitVersion, walletBindingId: nextBinding.id },
+        });
+        await tx.factor.upsert({
+          where: { userId_type: { userId: req.user!.userId, type: FactorType.ZkTotp } },
+          update: { status: initialStatus, merkleRoot: input.merkleRoot, label: "zkAuth-300", circuitVersion: input.zkauthCircuitVersion, walletBindingId: nextBinding.id, chainTxHash: null, revokedAt: null, confirmedAt: null, lastUsedStep: null },
+          create: { userId: req.user!.userId, type: FactorType.ZkTotp, status: initialStatus, merkleRoot: input.merkleRoot, label: "zkAuth-300", circuitVersion: input.zkauthCircuitVersion, walletBindingId: nextBinding.id },
+        });
+        return nextBinding;
+      });
+      res.status(201).json({
+        enrollmentId: binding.id,
+        walletAddress: wallet.address,
+        chainId: 300,
+        requiresTransactions: chainClient.enabled,
+        commitment: input.commitment,
+        uidHash: `0x${uidHash}`,
+        merkleRoot: input.merkleRoot,
+        commitmentRegistryAddress: config.commitmentRegistryAddress,
+        merkleRootRegistryAddress: config.merkleRootRegistryAddress,
+      });
+    })
+  );
+
+  router.post(
+    "/factors/wallet-mfa/enroll/complete",
+    authGuard,
+    wrap(async (req, res) => {
+      const input = completeSchema.parse(req.body);
+      const binding = await prisma.walletBinding.findUnique({
+        where: { id: input.enrollmentId },
+        include: { factors: true },
+      });
+      if (!binding || binding.userId !== req.user!.userId) throw new AppError("AUTH_004", 404, "Wallet enrollment not found");
+      const zkp = binding.factors.find((factor: any) => factor.type === FactorType.ZkPasswordless);
+      const zkauth = binding.factors.find((factor: any) => factor.type === FactorType.ZkTotp);
+      if (!zkp?.commitment || !zkauth?.merkleRoot) throw new AppError("FACTOR_001", 409, "Wallet MFA enrollment is incomplete");
+      if (binding.status === "active" && zkp.status === "active" && zkauth.status === "active") {
+        res.json({ status: "active", recoveryCodes: [] });
+        return;
+      }
+      if (chainClient.enabled) {
+        if (!input.commitmentTxHash || !input.rootTxHash) throw new AppError("BLOCKCHAIN_001", 422, "Both transaction hashes are required");
+        const commitmentActive = await chainClient.commitmentRegistry.verify(zkp.commitment, binding.address);
+        const rootActive = await chainClient.merkleRootRegistry.verifyActiveRoot(zkauth.merkleRoot, binding.address);
+        if (commitmentActive !== true || rootActive !== true) throw new AppError("BLOCKCHAIN_002", 409, "Wallet chain state is not confirmed");
+      }
+      const recoveryCodes = createRecoveryCodes();
+      const codeHashes = await Promise.all(recoveryCodes.map(createRecoveryCodeHash));
+      await prisma.$transaction(async (tx) => {
+        await tx.factor.updateMany({
+          where: { walletBindingId: binding.id, type: { in: [FactorType.ZkPasswordless, FactorType.ZkTotp] } },
+          data: { status: FactorStatus.Active, confirmedAt: new Date() },
+        });
+        if (input.commitmentTxHash) await tx.factor.updateMany({ where: { id: zkp.id }, data: { chainTxHash: input.commitmentTxHash } });
+        if (input.rootTxHash) await tx.factor.updateMany({ where: { id: zkauth.id }, data: { chainTxHash: input.rootTxHash } });
+        await tx.walletBinding.update({ where: { id: binding.id }, data: { status: "active", confirmedAt: new Date() } });
+        await tx.recoveryCode.deleteMany({ where: { userId: binding.userId, factorId: null } });
+        await tx.recoveryCode.createMany({ data: codeHashes.map((codeHash) => ({ userId: binding.userId, factorId: null, codeHash })) });
+      });
+      res.json({ status: "active", recoveryCodes });
+    })
+  );
+
+  router.post("/auth/wallet/start", wrap(async (req, res) => {
+    const { walletProofToken } = proofTokenSchema.parse(req.body);
+    const wallet = await consumeWalletProof(walletProofToken, "login");
+    const binding = await prisma.walletBinding.findUnique({
+      where: { address: wallet.address },
+      include: { credentialBundle: true, factors: true, user: true },
+    });
+    if (!binding || binding.userId !== wallet.userId || binding.status !== "active" || !binding.credentialBundle) {
+      throw new AppError("AUTH_001", 401, "Active wallet MFA binding not found");
+    }
+    const zkp = binding.factors.find((factor: any) => factor.type === FactorType.ZkPasswordless && factor.status === FactorStatus.Active);
+    const zkauth = binding.factors.find((factor: any) => factor.type === FactorType.ZkTotp && factor.status === FactorStatus.Active);
+    if (!zkp?.commitment || !zkauth?.merkleRoot) throw new AppError("FACTOR_001", 409, "Both wallet MFA factors must be active");
+    const flow: WalletLoginFlow = {
+      flowId: randomId(),
+      stage: "awaiting_zkpass",
+      userId: binding.userId,
+      address: binding.address,
+      uid: binding.user.email.trim().toLowerCase(),
+      commitment: zkp.commitment,
+      merkleRoot: zkauth.merkleRoot,
+      zkpassNonce: BigInt(`0x${randomToken(16)}`).toString(),
+      zkauthNonce: BigInt(`0x${randomToken(16)}`).toString(),
+      timestep: Math.floor(Date.now() / 30_000),
+      mfaChallengeId: wallet.mfaChallengeId,
+    };
+    await getStore().set(flowKey(flow.flowId), JSON.stringify(flow), FLOW_TTL_MS);
+    res.status(201).json({
+      flowId: flow.flowId,
+      encryptedBundle: binding.credentialBundle.ciphertext,
+      scheme: binding.credentialBundle.scheme,
+      version: binding.credentialBundle.version,
+      zkpass: { uid: flow.uid, nonce: flow.zkpassNonce, commitment: flow.commitment },
+      zkauth: { nonce: flow.zkauthNonce, merkleRoot: flow.merkleRoot, timestep: flow.timestep },
+    });
+  }));
+
+  router.post("/auth/wallet/verify-zkpass", wrap(async (req, res) => {
+    const input = flowProofSchema.parse(req.body);
+    const raw = await getStore().take(flowKey(input.flowId));
+    if (!raw) throw new AppError("AUTH_007", 410, "Wallet login flow expired or consumed");
+    const flow = JSON.parse(raw) as WalletLoginFlow;
+    if (flow.stage !== "awaiting_zkpass") throw new AppError("AUTH_004", 409, "ZKPass proof is not expected");
+    if (!(await verifyZKPassProof(input.proof, flow.uid, flow.zkpassNonce, flow.commitment))) {
+      throw new AppError("AUTH_005", 401, "Invalid ZKPass proof");
+    }
+    flow.stage = "awaiting_zkauth";
+    await getStore().set(flowKey(flow.flowId), JSON.stringify(flow), FLOW_TTL_MS);
+    res.json({ status: "requires_zkauth", timestep: flow.timestep, nonce: flow.zkauthNonce, merkleRoot: flow.merkleRoot });
+  }));
+
+  router.post("/auth/wallet/verify-zkauth", wrap(async (req, res) => {
+    const input = flowProofSchema.parse(req.body);
+    const raw = await getStore().take(flowKey(input.flowId));
+    if (!raw) throw new AppError("AUTH_007", 410, "Wallet login flow expired or consumed");
+    const flow = JSON.parse(raw) as WalletLoginFlow;
+    if (flow.stage !== "awaiting_zkauth") throw new AppError("AUTH_004", 409, "zkAuth proof cannot be used before ZKPass");
+    const signals = normalizeZkAuthPublicSignals(input.proof.pub_signals);
+    if (
+      !signals || signals.root !== flow.merkleRoot || signals.nonce !== flow.zkauthNonce ||
+      Number(signals.timestep) !== flow.timestep ||
+      !(await verifyZkAuthGroth16Proof(input.proof, flow.merkleRoot, flow.timestep, flow.zkauthNonce))
+    ) throw new AppError("AUTH_005", 401, "Invalid zkAuth proof");
+    const user = await prisma.user.findUnique({ where: { id: flow.userId } });
+    if (!user) throw new AppError("AUTH_002", 404, "User not found");
+    if (flow.mfaChallengeId) {
+      const consumed = await prisma.mfaChallenge.updateMany({
+        where: { id: flow.mfaChallengeId, userId: flow.userId, status: "pending", expiresAt: { gt: new Date() } },
+        data: { status: "verified" },
+      });
+      if (consumed.count !== 1) throw new AppError("AUTH_004", 409, "Password login challenge is no longer pending");
+    }
+    const tokens = await issueSession(user, req.ip ?? "unknown", req.get("user-agent") ?? "unknown");
+    res.setHeader("Set-Cookie", `refreshToken=${tokens.refreshToken}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`);
+    res.json({ accessToken: tokens.accessToken, user: { id: user.id, email: user.email, displayName: user.displayName, roles: user.roles } });
+  }));
+
+  return router;
+}

@@ -568,6 +568,16 @@ export function registerAuthRoutes(router: Router): Router {
         if (factor.status !== "active") {
           throw new AppError("FACTOR_002", 400, "Factor is not active");
         }
+        if (
+          factor.walletBindingId &&
+          (factor.type === FactorType.ZkPasswordless || factor.type === FactorType.ZkTotp)
+        ) {
+          throw new AppError(
+            "AUTH_004",
+            409,
+            "Wallet-bound ZK factors require the ordered wallet MFA flow"
+          );
+        }
 
         await assertFactorAvailableOnChain(factor);
 
