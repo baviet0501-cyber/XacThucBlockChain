@@ -35,7 +35,7 @@ const COMMITMENT_REGISTRY_ABI = [
     name: "register",
     inputs: [
       { name: "commitment", type: "bytes32" },
-      { name: "uidHash", type: "string" },
+      { name: "uidHash", type: "bytes32" },
     ],
     outputs: [],
     stateMutability: "nonpayable",
@@ -43,14 +43,20 @@ const COMMITMENT_REGISTRY_ABI = [
   {
     type: "function",
     name: "revoke",
-    inputs: [{ name: "commitment", type: "bytes32" }],
+    inputs: [
+      { name: "user", type: "address" },
+      { name: "commitment", type: "bytes32" },
+    ],
     outputs: [],
     stateMutability: "nonpayable",
   },
   {
     type: "function",
     name: "verify",
-    inputs: [{ name: "commitment", type: "bytes32" }],
+    inputs: [
+      { name: "user", type: "address" },
+      { name: "commitment", type: "bytes32" },
+    ],
     outputs: [{ name: "active", type: "bool" }],
     stateMutability: "view",
   },
@@ -60,7 +66,10 @@ const MERKLE_ROOT_REGISTRY_ABI = [
   {
     type: "function",
     name: "getRoot",
-    inputs: [{ name: "root", type: "bytes32" }],
+    inputs: [
+      { name: "user", type: "address" },
+      { name: "root", type: "bytes32" },
+    ],
     outputs: [
       { name: "user", type: "address" },
       { name: "active", type: "bool" },
@@ -80,7 +89,10 @@ const MERKLE_ROOT_REGISTRY_ABI = [
   {
     type: "function",
     name: "revokeRoot",
-    inputs: [{ name: "root", type: "bytes32" }],
+    inputs: [
+      { name: "user", type: "address" },
+      { name: "root", type: "bytes32" },
+    ],
     outputs: [],
     stateMutability: "nonpayable",
   },
@@ -88,6 +100,7 @@ const MERKLE_ROOT_REGISTRY_ABI = [
     type: "function",
     name: "verify",
     inputs: [
+      { name: "user", type: "address" },
       { name: "proof", type: "bytes32[]" },
       { name: "root", type: "bytes32" },
       { name: "leaf", type: "bytes32" },
@@ -207,6 +220,14 @@ function padBytes32(value: string): `0x${string}` {
 
 export { padBytes32 };
 
+function normalizeUidHash(value: string): `0x${string}` {
+  const match = /^(?:0x)?([0-9a-fA-F]{64})$/.exec(value.trim());
+  if (!match) throw new Error("uidHash must be a 32-byte hex value");
+  return `0x${match[1].toLowerCase()}` as `0x${string}`;
+}
+
+export { normalizeUidHash };
+
 // ─── Public API ─────────────────────────────────────
 
 export const chainClient = {
@@ -218,6 +239,14 @@ export const chainClient = {
   /** Deployer account address (read-only). */
   get address() {
     return isConfigured() ? getAccount().address : null;
+  },
+
+  /** Registry destinations fixed by server configuration, never by request input. */
+  get registryAddresses() {
+    return {
+      commitment: getCommitmentRegistryAddress() ?? null,
+      merkleRoot: getMerkleRootRegistryAddress() ?? null,
+    };
   },
 
   async getChainId(): Promise<number | null> {
@@ -271,7 +300,7 @@ export const chainClient = {
         address: address as `0x${string}`,
         abi: COMMITMENT_REGISTRY_ABI,
         functionName: "register",
-        args: [padBytes32(args.commitment), args.uidHash],
+        args: [padBytes32(args.commitment), normalizeUidHash(args.uidHash)],
         account: getAccount(),
         chain: configuredChain,
       });
@@ -279,21 +308,21 @@ export const chainClient = {
     },
 
     /** Revoke a ZKPass commitment on-chain. Returns tx hash or null. */
-    async revoke(commitment: string): Promise<`0x${string}` | null> {
+    async revoke(commitment: string, user: string = getAccount().address): Promise<`0x${string}` | null> {
       const address = getCommitmentRegistryAddress();
       if (!address) return null;
       return getWalletClient().writeContract({
         address: address as `0x${string}`,
         abi: COMMITMENT_REGISTRY_ABI,
         functionName: "revoke",
-        args: [padBytes32(commitment)],
+        args: [user as `0x${string}`, padBytes32(commitment)],
         account: getAccount(),
         chain: configuredChain,
       });
     },
 
     /** Read-only: is the commitment still active on-chain? */
-    async verify(commitment: string): Promise<boolean | null> {
+    async verify(commitment: string, user: string = getAccount().address): Promise<boolean | null> {
       const address = getCommitmentRegistryAddress();
       if (!address) return null;
       try {
@@ -301,7 +330,7 @@ export const chainClient = {
           address: address as `0x${string}`,
           abi: COMMITMENT_REGISTRY_ABI,
           functionName: "verify",
-          args: [padBytes32(commitment)],
+          args: [user as `0x${string}`, padBytes32(commitment)],
         });
         return Boolean(active);
       } catch {
@@ -327,20 +356,20 @@ export const chainClient = {
     },
 
     /** Revoke a Merkle root. Returns tx hash or null. */
-    async revokeRoot(root: string): Promise<`0x${string}` | null> {
+    async revokeRoot(root: string, user: string = getAccount().address): Promise<`0x${string}` | null> {
       const address = getMerkleRootRegistryAddress();
       if (!address) return null;
       return getWalletClient().writeContract({
         address: address as `0x${string}`,
         abi: MERKLE_ROOT_REGISTRY_ABI,
         functionName: "revokeRoot",
-        args: [padBytes32(root)],
+        args: [user as `0x${string}`, padBytes32(root)],
         account: getAccount(),
         chain: configuredChain,
       });
     },
 
-    async verifyActiveRoot(root: string): Promise<boolean | null> {
+    async verifyActiveRoot(root: string, user: string = getAccount().address): Promise<boolean | null> {
       const address = getMerkleRootRegistryAddress();
       if (!address) return null;
       try {
@@ -348,7 +377,7 @@ export const chainClient = {
           address: address as `0x${string}`,
           abi: MERKLE_ROOT_REGISTRY_ABI,
           functionName: "getRoot",
-          args: [padBytes32(root)],
+          args: [user as `0x${string}`, padBytes32(root)],
         });
         return Boolean(result[1]);
       } catch {
@@ -390,14 +419,21 @@ export const chainClient = {
     },
   },
 
-  /** Wait for a tx to be mined; returns blockNumber or null. */
-  async waitForTx(hash: `0x${string}`): Promise<{ blockNumber: number; status: "success" | "failed" } | null> {
+  /** Wait for a tx to be mined; returns the fields needed to validate its origin and destination. */
+  async waitForTx(hash: `0x${string}`): Promise<{
+    blockNumber: number;
+    status: "success" | "failed";
+    from: string;
+    to: string | null;
+  } | null> {
     if (!isConfigured()) return null;
     try {
       const receipt = await getPublicClient().waitForTransactionReceipt({ hash, timeout: 60_000 });
       return {
         blockNumber: Number(receipt.blockNumber),
         status: receipt.status === "success" ? "success" : "failed",
+        from: receipt.from,
+        to: receipt.to,
       };
     } catch {
       return null;

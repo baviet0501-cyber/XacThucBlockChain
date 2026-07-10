@@ -29,6 +29,13 @@ const verifyProofSchema = z.object({
 });
 
 export function registerZkAuthRoutes(router: Router): Router {
+  router.post("/zkauth/challenge", wrap(async () => {
+    throw new AppError("AUTH_005", 410, "Legacy zkAuth authentication is disabled; use ordered wallet MFA");
+  }));
+  router.post("/zkauth/verify", wrap(async () => {
+    throw new AppError("AUTH_005", 410, "Legacy zkAuth authentication is disabled; use ordered wallet MFA");
+  }));
+
   // ── Create zkAuth Challenge ──────────────────────
   router.post(
     "/zkauth/challenge",

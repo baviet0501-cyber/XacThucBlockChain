@@ -25,10 +25,16 @@ const copies = [
 ];
 
 let copied = 0;
+let retained = 0;
 
 for (const asset of copies) {
   if (!fs.existsSync(asset.from)) {
-    console.warn(`[zkp-assets] skip missing ${path.relative(root, asset.from)}`);
+    if (fs.existsSync(asset.to) && fs.statSync(asset.to).size > 0) {
+      retained += 1;
+      console.log(`[zkp-assets] retained tracked ${path.relative(root, asset.to)}`);
+    } else {
+      console.warn(`[zkp-assets] unavailable ${path.relative(root, asset.to)} (source missing)`);
+    }
     continue;
   }
   fs.mkdirSync(path.dirname(asset.to), { recursive: true });
@@ -37,6 +43,6 @@ for (const asset of copies) {
   console.log(`[zkp-assets] copied ${path.relative(root, asset.to)}`);
 }
 
-if (copied === 0) {
+if (copied === 0 && retained === 0) {
   console.warn("[zkp-assets] no assets copied");
 }

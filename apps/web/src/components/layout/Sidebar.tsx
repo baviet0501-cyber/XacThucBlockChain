@@ -4,11 +4,9 @@ import {
   LayoutDashboard,
   ShieldCheck,
   ScrollText,
-  Fingerprint,
-  KeyRound,
+  WalletCards,
   ChevronLeft,
   X,
-  Smartphone,
   Rocket,
 } from "lucide-react";
 import { cn } from "../../lib/cn";
@@ -21,6 +19,7 @@ interface NavItem {
   /** Locale dictionary key for the label. */
   labelKey: LocaleKey;
   icon: React.ComponentType<{ className?: string }>;
+  testId?: string;
 }
 
 interface NavGroup {
@@ -35,17 +34,13 @@ const mainNav: NavItem[] = [
   { to: "/audit", labelKey: "nav.audit", icon: ScrollText },
 ];
 
-// Each factor type gets its own enroll route under /enroll/* so users can
-// bookmark or deep-link a specific enrollment flow.
-const enrollNav: NavItem[] = [
-  { to: "/enroll/totp", labelKey: "nav.enrollTotp", icon: Smartphone },
-  { to: "/enroll/zkpass", labelKey: "nav.enrollZkpass", icon: Fingerprint },
-  { to: "/enroll/zkauth", labelKey: "nav.enrollZkauth", icon: KeyRound },
+const walletMfaNav: NavItem[] = [
+  { to: "/wallet-mfa", labelKey: "nav.walletMfa", icon: WalletCards, testId: "wallet-mfa-nav" },
 ];
 
 const groups: NavGroup[] = [
   { labelKey: "sidebar.main", items: mainNav },
-  { labelKey: "sidebar.enrollFactors", items: enrollNav },
+  { labelKey: "sidebar.authentication", items: walletMfaNav },
 ];
 
 export interface SidebarProps {
@@ -95,6 +90,7 @@ function NavButton({
     <NavLink
       to={item.to}
       end={isHome}
+      data-testid={item.testId}
       onClick={onCloseMobile}
       title={collapsed ? label : undefined}
       className={({ isActive }) =>

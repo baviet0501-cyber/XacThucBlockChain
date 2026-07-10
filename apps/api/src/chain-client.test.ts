@@ -24,6 +24,7 @@ vi.mock("./config.js", () => ({
 }));
 
 import { chainClient, createChainAccount, padBytes32 } from "./modules/chain/client.js";
+import * as chainModule from "./modules/chain/client.js";
 
 describe("chain client account", () => {
   it("attaches viem nonce manager to private-key accounts", () => {
@@ -39,6 +40,19 @@ describe("chain client account", () => {
     expect(padBytes32("f".repeat(64))).toBe("0x" + "f".repeat(64));
     expect(() => padBytes32("0x" + "f".repeat(65))).toThrow("too large");
     expect(() => padBytes32("12xz")).toThrow("invalid");
+  });
+
+  it("encodes a digits-only SHA-256 digest as hex rather than decimal", () => {
+    const normalizeUidHash = (chainModule as typeof chainModule & {
+      normalizeUidHash?: (value: string) => `0x${string}`;
+    }).normalizeUidHash;
+    const digitsOnlyDigest = "12".repeat(32);
+
+    expect(normalizeUidHash).toBeTypeOf("function");
+    expect(normalizeUidHash!(digitsOnlyDigest)).toBe(`0x${digitsOnlyDigest}`);
+    expect(normalizeUidHash!(`0x${digitsOnlyDigest}`)).toBe(`0x${digitsOnlyDigest}`);
+    expect(() => normalizeUidHash!("12")).toThrow("32-byte hex");
+    expect(() => normalizeUidHash!("g".repeat(64))).toThrow("32-byte hex");
   });
 
   it("disables real chain writes in simulated mode even with complete config", () => {

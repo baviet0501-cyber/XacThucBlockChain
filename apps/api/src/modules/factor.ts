@@ -123,6 +123,21 @@ function isEnrollmentBusy(status: string): boolean {
 }
 
 export function registerFactorRoutes(router: Router): Router {
+  const legacyEnrollmentDisabled = wrap(async () => {
+    throw new AppError(
+      "AUTH_005",
+      410,
+      "Legacy factor enrollment is disabled; use /factors/wallet-mfa"
+    );
+  });
+  router.post("/factors/totp/enroll", legacyEnrollmentDisabled);
+  router.post("/factors/totp/confirm", legacyEnrollmentDisabled);
+  router.post("/factors/zkpass/enroll", legacyEnrollmentDisabled);
+  router.post("/factors/zkauth/enroll", legacyEnrollmentDisabled);
+  router.post("/factors/zkauth/confirm", legacyEnrollmentDisabled);
+  router.post("/factors/zkauth/rotate", legacyEnrollmentDisabled);
+  router.get("/factors/zkauth/tree", legacyEnrollmentDisabled);
+
   router.get(
     "/factors",
     authGuard,
@@ -149,6 +164,7 @@ export function registerFactorRoutes(router: Router): Router {
           type: f.type,
           status: f.status,
           label: f.label,
+          walletBound: Boolean(f.walletBindingId),
           confirmedAt: f.confirmedAt?.toISOString() ?? null,
           createdAt: f.createdAt.toISOString(),
         })),
@@ -654,6 +670,13 @@ export function registerFactorRoutes(router: Router): Router {
       if (!factor) throw new AppError("FACTOR_001", 404, "Factor not found");
       if (factor.userId !== req.user!.userId) {
         throw new AppError("FACTOR_003", 403, "Factor not owned by user");
+      }
+      if (factor.walletBindingId) {
+        throw new AppError(
+          "AUTH_005",
+          409,
+          "Wallet-bound factors must be revoked together through wallet recovery"
+        );
       }
 
       if (chainClient.enabled && isBlockchainFactor(factor.type)) {

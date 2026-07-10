@@ -3,7 +3,9 @@ import { config } from "./config.js";
 
 interface Store {
   get(key: string): Promise<string | null>;
+  take(key: string): Promise<string | null>;
   set(key: string, value: string, ttlMs?: number): Promise<void>;
+  compareAndSet(key: string, expected: string, value: string, ttlMs?: number): Promise<boolean>;
   del(key: string): Promise<void>;
   incr(key: string): Promise<number>;
   expire(key: string, ttlMs: number): Promise<void>;
@@ -23,12 +25,28 @@ class RedisStore implements Store {
     return this.redis.get(key);
   }
 
+  async take(key: string): Promise<string | null> {
+    return this.redis.getdel(key);
+  }
+
   async set(key: string, value: string, ttlMs?: number): Promise<void> {
     if (ttlMs) {
       await this.redis.set(key, value, "PX", ttlMs);
     } else {
       await this.redis.set(key, value);
     }
+  }
+
+  async compareAndSet(key: string, expected: string, value: string, ttlMs?: number): Promise<boolean> {
+    const result = await this.redis.eval(
+      "if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3]); return 1 else return 0 end",
+      1,
+      key,
+      expected,
+      value,
+      String(ttlMs ?? 600_000)
+    );
+    return result === 1;
   }
 
   async del(key: string): Promise<void> {
@@ -62,7 +80,7 @@ class MemoryStore implements Store {
   private isExpired(key: string): boolean {
     const entry = this.data.get(key);
     if (!entry || entry.expiresAt === null) return false;
-    return Date.now() > entry.expiresAt;
+    return Date.now() >= entry.expiresAt;
   }
 
   async get(key: string): Promise<string | null> {
@@ -73,11 +91,31 @@ class MemoryStore implements Store {
     return this.data.get(key)?.value ?? null;
   }
 
+  async take(key: string): Promise<string | null> {
+    if (this.isExpired(key)) {
+      this.data.delete(key);
+      return null;
+    }
+    const value = this.data.get(key)?.value ?? null;
+    this.data.delete(key);
+    return value;
+  }
+
   async set(key: string, value: string, ttlMs?: number): Promise<void> {
     this.data.set(key, {
       value,
       expiresAt: ttlMs ? Date.now() + ttlMs : null,
     });
+  }
+
+  async compareAndSet(key: string, expected: string, value: string, ttlMs?: number): Promise<boolean> {
+    if (this.isExpired(key)) this.data.delete(key);
+    if (this.data.get(key)?.value !== expected) return false;
+    this.data.set(key, {
+      value,
+      expiresAt: ttlMs ? Date.now() + ttlMs : null,
+    });
+    return true;
   }
 
   async del(key: string): Promise<void> {
@@ -92,8 +130,13 @@ class MemoryStore implements Store {
     return next;
   }
 
-  async expire(_key: string, _ttlMs: number): Promise<void> {
-    // memory store handles expiry on read
+  async expire(key: string, ttlMs: number): Promise<void> {
+    if (this.isExpired(key)) {
+      this.data.delete(key);
+      return;
+    }
+    const entry = this.data.get(key);
+    if (entry) entry.expiresAt = Date.now() + ttlMs;
   }
 
   async sadd(key: string, member: string): Promise<void> {

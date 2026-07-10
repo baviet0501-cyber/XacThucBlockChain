@@ -6,8 +6,13 @@ pragma solidity ^0.8.28;
 /// @dev Each user registers a commitment = hash(UID, salt) during enrollment
 contract CommitmentRegistry {
     // ─── Events ──────────────────────────────────────
-    event CommitmentRegistered(bytes32 indexed commitment, address indexed user, string uidHash, uint256 timestamp);
-    event CommitmentRevoked(bytes32 indexed commitment, address indexed user, uint256 timestamp);
+    event CommitmentRegistered(bytes32 indexed commitment, address indexed user, bytes32 uidHash, uint256 timestamp);
+    event CommitmentRevoked(
+        bytes32 indexed commitment,
+        address indexed registeredUser,
+        address indexed revokedBy,
+        uint256 timestamp
+    );
     event VerifierUpdated(address indexed newVerifier);
 
     // ─── State ───────────────────────────────────────
@@ -16,14 +21,19 @@ contract CommitmentRegistry {
 
     struct Registration {
         bytes32 commitment;
-        string uidHash;        // Hash of the UID
+        bytes32 uidHash;       // Hash of the UID
         address user;          // Who registered
         bool active;
         uint256 timestamp;
     }
 
-    mapping(bytes32 => Registration) public registrations;
-    bytes32[] public commitmentList;
+    struct CommitmentKey {
+        address user;
+        bytes32 commitment;
+    }
+
+    mapping(address => mapping(bytes32 => Registration)) public registrations;
+    CommitmentKey[] public commitmentList;
 
     // ─── Modifiers ───────────────────────────────────
     modifier onlyOwner() {
@@ -46,50 +56,53 @@ contract CommitmentRegistry {
     /// @notice Register a new commitment (called during enrollment)
     /// @param commitment Hash(UID, salt) or similar commitment
     /// @param uidHash Hash of the user identifier for lookup
-    function register(bytes32 commitment, string calldata uidHash) external onlyOwner {
+    function register(bytes32 commitment, bytes32 uidHash) external {
         require(commitment != bytes32(0), "CommitmentRegistry: invalid commitment");
-        require(!registrations[commitment].active, "CommitmentRegistry: already registered");
+        Registration storage registration = registrations[msg.sender][commitment];
+        require(!registration.active, "CommitmentRegistry: already registered");
 
-        registrations[commitment] = Registration({
-            commitment: commitment,
-            uidHash: uidHash,
-            user: msg.sender,
-            active: true,
-            timestamp: block.timestamp
-        });
+        if (registration.user == address(0)) {
+            registration.commitment = commitment;
+            registration.uidHash = uidHash;
+            registration.user = msg.sender;
+            commitmentList.push(CommitmentKey({ user: msg.sender, commitment: commitment }));
+        } else {
+            require(registration.uidHash == uidHash, "CommitmentRegistry: uid hash mismatch");
+        }
 
-        commitmentList.push(commitment);
-        emit CommitmentRegistered(commitment, msg.sender, uidHash, block.timestamp);
+        registration.active = true;
+        registration.timestamp = block.timestamp;
+        emit CommitmentRegistered(commitment, msg.sender, registration.uidHash, block.timestamp);
     }
 
     /// @notice Verify a commitment exists and is active
+    /// @param user The wallet that registered the commitment
     /// @param commitment The commitment to verify
     /// @return active Whether the commitment is active
-    function verify(bytes32 commitment) external view returns (bool active) {
-        return registrations[commitment].active;
+    function verify(address user, bytes32 commitment) external view returns (bool active) {
+        return registrations[user][commitment].active;
     }
 
     /// @notice Revoke a commitment (e.g., when user revokes the factor)
+    /// @param user The wallet whose registration is being revoked
     /// @param commitment The commitment to revoke
-    function revoke(bytes32 commitment) external {
-        require(
-            registrations[commitment].user == msg.sender || msg.sender == owner,
-            "CommitmentRegistry: not authorized"
-        );
-        require(registrations[commitment].active, "CommitmentRegistry: not active");
+    function revoke(address user, bytes32 commitment) external {
+        require(msg.sender == user || msg.sender == owner, "CommitmentRegistry: not authorized");
+        Registration storage registration = registrations[user][commitment];
+        require(registration.active, "CommitmentRegistry: not active");
 
-        registrations[commitment].active = false;
-        emit CommitmentRevoked(commitment, msg.sender, block.timestamp);
+        registration.active = false;
+        emit CommitmentRevoked(commitment, registration.user, msg.sender, block.timestamp);
     }
 
-    /// @notice Get registration details for a commitment
-    function getRegistration(bytes32 commitment) external view returns (
+    /// @notice Get registration details for a wallet-scoped commitment
+    function getRegistration(address registeredUser, bytes32 commitment) external view returns (
         address user,
-        string memory uidHash,
+        bytes32 uidHash,
         bool active,
         uint256 timestamp
     ) {
-        Registration memory r = registrations[commitment];
+        Registration memory r = registrations[registeredUser][commitment];
         return (r.user, r.uidHash, r.active, r.timestamp);
     }
 

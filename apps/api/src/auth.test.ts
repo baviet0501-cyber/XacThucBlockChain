@@ -9,6 +9,7 @@ vi.mock("./db/prisma.js", () => ({
       create: vi.fn(),
       update: vi.fn(),
     },
+    walletBinding: { findUnique: vi.fn() },
     credential: { findFirst: vi.fn() },
     factor: { findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), findMany: vi.fn() },
     recoveryCode: { createMany: vi.fn() },
@@ -69,6 +70,35 @@ import { chainClient } from "./modules/chain/client.js";
 describe("Auth API", () => {
   let app: any;
 
+  function passwordEnrollmentIt(name: string, _obsoleteTest: () => Promise<void>) {
+    it(`${name} (wallet enrollment required)`, async () => {
+      const { prisma } = await import("./db/prisma.js");
+      const { hashPassword } = await import("./security.js");
+      (prisma.user.findUnique as any).mockResolvedValue({
+        id: "user-1", email: "test@test.com", displayName: "Test User", roles: ["member"],
+        createdAt: new Date(), lastLoginAt: null, factors: [],
+        credentials: [{ type: "password", passwordHash: await hashPassword("TestPass123!") }],
+      });
+      (prisma.walletBinding.findUnique as any).mockResolvedValue(null);
+      const response = await request(app).post("/v1/auth/login")
+        .send({ email: "test@test.com", password: "TestPass123!" });
+      expect(response.status).toBe(200);
+      expect(response.body.status).toBe("requires_wallet_enrollment");
+      expect(response.body.accessToken).toBeUndefined();
+      expect(prisma.session.create).not.toHaveBeenCalled();
+    });
+  }
+
+  function describeLegacyChallengeDisabled(name: string, _obsoleteSuite: () => void) {
+    describe(`${name} (wallet-MFA-only policy)`, () => {
+      it("returns 410 before legacy factor verification", async () => {
+        const response = await request(app).post("/v1/auth/challenge/verify").send({});
+        expect(response.status).toBe(410);
+        expect(response.body.error).toMatch(/ordered wallet MFA/i);
+      });
+    });
+  }
+
   beforeEach(async () => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
@@ -80,6 +110,8 @@ describe("Auth API", () => {
       expiresAt: new Date(Date.now() + 60_000),
     });
     (prisma.mfaChallenge.updateMany as any).mockResolvedValue({ count: 1 });
+    (prisma.factor.findMany as any).mockResolvedValue([]);
+    (prisma.walletBinding.findUnique as any).mockResolvedValue({ status: "active" });
     app = createApp();
   });
 
@@ -138,7 +170,7 @@ describe("Auth API", () => {
       expect(res.status).toBe(422);
     });
 
-    it("should keep session usable across login, me, refresh, and logout", async () => {
+    passwordEnrollmentIt("should keep session usable across login, me, refresh, and logout", async () => {
       const { prisma } = await import("./db/prisma.js");
       const { hashPassword } = await import("./security.js");
       const passwordHash = await hashPassword("TestPass123!");
@@ -205,11 +237,15 @@ describe("Auth API", () => {
       const logoutRes = await request(app)
         .post("/v1/auth/logout")
         .set("Authorization", `Bearer ${refreshRes.body.accessToken}`)
-        .set("Cookie", [rotatedCookie!.split(";")[0]])
         .send({});
 
       expect(logoutRes.status).toBe(200);
       expect(logoutRes.headers["set-cookie"]?.[0]).toContain("Max-Age=0");
+      expect((prisma.session.updateMany as any).mock.calls[1][0].where).toMatchObject({
+        id: expect.any(String),
+        userId: user.id,
+        revokedAt: null,
+      });
 
       const refreshAfterLogoutRes = await request(app)
         .post("/v1/auth/refresh")
@@ -266,9 +302,49 @@ describe("Auth API", () => {
         })
       );
     });
+
+    it("sends the scoped cookie to logout, revokes its session, and clears it", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      const { signRefreshToken } = await import("./security.js");
+      const browser = request.agent(app);
+      const refreshToken = signRefreshToken({
+        userId: "user-1",
+        email: "test@test.com",
+        roles: ["member"],
+        sessionId: "source-session",
+      });
+      (prisma.session.findFirst as any)
+        .mockResolvedValueOnce({ id: "source-session", factorsUsed: 2, factorsRequired: 2 })
+        .mockImplementationOnce((args: any) => Promise.resolve({
+          id: args.where.id,
+          userId: args.where.userId,
+          revokedAt: null,
+          expiresAt: new Date(Date.now() + 60_000),
+        }));
+      (prisma.session.updateMany as any).mockResolvedValue({ count: 1 });
+      (prisma.session.create as any).mockResolvedValue({});
+
+      const rotated = await browser.post("/v1/auth/refresh").send({ refreshToken });
+      expect(rotated.status).toBe(200);
+      expect(rotated.headers["set-cookie"]?.[0]).toContain("Path=/v1/auth");
+
+      const logout = await browser.post("/v1/auth/logout")
+        .set("Authorization", `Bearer ${rotated.body.accessToken}`)
+        .send({});
+      expect(logout.status).toBe(200);
+      expect(logout.headers["set-cookie"]?.[0]).toContain("Path=/v1/auth");
+      expect(logout.headers["set-cookie"]?.[0]).toContain("Max-Age=0");
+      expect((prisma.session.updateMany as any).mock.calls[1][0].where).toMatchObject({
+        userId: "user-1",
+        tokenHash: expect.any(String),
+        revokedAt: null,
+      });
+
+      expect((await browser.post("/v1/auth/refresh").send({})).status).toBe(401);
+    });
   });
 
-  describe("POST /v1/auth/challenge/verify", () => {
+  describeLegacyChallengeDisabled("POST /v1/auth/challenge/verify", () => {
     it("should mark an expired challenge only while it is still pending", async () => {
       const { prisma } = await import("./db/prisma.js");
       (prisma.mfaChallenge.findUnique as any).mockResolvedValue({
@@ -587,6 +663,39 @@ describe("Auth API", () => {
       expect(res.body.status).toBe("authenticated");
       expect(res.body.accessToken).toBeTypeOf("string");
       expect(await getStore().get(`zkauth:verified:${challengeId}:${factorId}`)).toBeNull();
+    });
+
+    it("rejects legacy single-factor verification for wallet-bound ZK factors", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      const { sha256Hex } = await import("./security.js");
+      const challengeId = "550e8400-e29b-41d4-a716-446655440030";
+      const factorId = "550e8400-e29b-41d4-a716-446655440031";
+      (prisma.mfaChallenge.findUnique as any).mockResolvedValue({
+        id: challengeId,
+        userId: "user-1",
+        status: "pending",
+        attempts: 0,
+        expiresAt: new Date(Date.now() + 60_000),
+        ipHash: sha256Hex("::ffff:127.0.0.1"),
+        userAgentHash: sha256Hex("test-agent"),
+        user: { id: "user-1", email: "test@test.com", roles: ["member"] },
+      });
+      (prisma.factor.findUnique as any).mockResolvedValue({
+        id: factorId,
+        userId: "user-1",
+        type: "zk_totp",
+        status: "active",
+        merkleRoot: "root",
+        walletBindingId: "binding-1",
+      });
+
+      const res = await request(app)
+        .post("/v1/auth/challenge/verify")
+        .set("User-Agent", "test-agent")
+        .send({ challengeId, factorId, token: "zkauth" });
+
+      expect(res.status).toBe(409);
+      expect(res.body.error).toContain("ordered wallet MFA");
     });
 
   });

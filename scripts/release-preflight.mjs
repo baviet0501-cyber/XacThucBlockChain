@@ -1,20 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 
 const root = process.cwd();
 
 function readEnvFile(filePath) {
   if (!fs.existsSync(filePath)) return {};
-  const lines = fs.readFileSync(filePath, "utf8").split(/\r?\n/);
   const env = {};
-  for (const rawLine of lines) {
+  for (const rawLine of fs.readFileSync(filePath, "utf8").split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith("#")) continue;
     const eq = line.indexOf("=");
-    if (eq === -1) continue;
-    const key = line.slice(0, eq).trim();
-    const value = line.slice(eq + 1).trim();
-    env[key] = value;
+    if (eq !== -1) env[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
   }
   return env;
 }
@@ -26,114 +23,152 @@ function isMissing(value) {
 function looksPlaceholder(value) {
   if (isMissing(value)) return true;
   const lowered = String(value).toLowerCase();
-  return (
-    lowered.includes("change-in-production") ||
+  return lowered.includes("change-in-production") ||
     lowered.includes("dev-only") ||
     lowered.includes("placeholder") ||
-    lowered === "changeme" ||
-    /^0x0+$/.test(value)
-  );
+    lowered === "changeme" || /^0x0+$/.test(value);
 }
 
-function fail(message, failures) {
-  failures.push(message);
-}
-
-const apiEnvPath = path.join(root, "apps/api/.env");
-const webEnvPath = path.join(root, "apps/web/.env");
-const contractsEnvPath = path.join(root, "apps/contracts/.env");
-const verificationKeyPath = path.join(root, "zkp/build/verification_key.json");
-const webZkpSourcePath = path.join(root, "apps/web/src/zkp/index.ts");
-const webWasmPath = path.join(root, "apps/web/public/zkp/passwordless.wasm");
-const webZkeyPath = path.join(root, "apps/web/public/zkp/passwordless_final.zkey");
-
-const apiEnv = readEnvFile(apiEnvPath);
-const webEnv = readEnvFile(webEnvPath);
-const contractsEnv = readEnvFile(contractsEnvPath);
 const failures = [];
 const notes = [];
+const fail = (message) => failures.push(message);
+const fromRoot = (...parts) => path.join(root, ...parts);
 
-if (!fs.existsSync(apiEnvPath)) fail("Missing apps/api/.env", failures);
-if (!fs.existsSync(contractsEnvPath)) fail("Missing apps/contracts/.env", failures);
-
-const apiProofMode = apiEnv.ZKPASS_PROOF_MODE || "stub";
-const webProofMode = webEnv.VITE_ZKPASS_REAL_PROOFS === "true" ? "real" : "stub";
-
-if ((apiEnv.BLOCKCHAIN_MODE || "simulated") !== "strict") {
-  fail("apps/api/.env must set BLOCKCHAIN_MODE=strict for release rehearsal", failures);
+function requireNonempty(relativePath, label = relativePath) {
+  const filePath = fromRoot(relativePath);
+  if (!fs.existsSync(filePath) || fs.statSync(filePath).size === 0) {
+    fail(`Missing or empty ${label}: ${relativePath}`);
+    return false;
+  }
+  return true;
 }
+
+function requireTracked(relativePath) {
+  try {
+    execFileSync("git", ["ls-files", "--error-unmatch", "--", relativePath], {
+      cwd: root,
+      stdio: "ignore",
+    });
+  } catch {
+    fail(`Release artifact is not tracked by git: ${relativePath}`);
+  }
+}
+
+function requireVerificationKey(relativePath, expectedPublicSignals) {
+  if (!requireNonempty(relativePath, "verification key")) return;
+  try {
+    const key = JSON.parse(fs.readFileSync(fromRoot(relativePath), "utf8"));
+    if (key.protocol !== "groth16" || key.curve !== "bn128" || key.nPublic !== expectedPublicSignals) {
+      fail(`${relativePath} is not the expected Groth16/bn128 key with nPublic=${expectedPublicSignals}`);
+    }
+  } catch {
+    fail(`${relativePath} is not valid JSON`);
+  }
+}
+
+const apiEnvPath = fromRoot("apps/api/.env");
+const contractsEnvPath = fromRoot("apps/contracts/.env");
+const apiEnv = readEnvFile(apiEnvPath);
+const contractsEnv = readEnvFile(contractsEnvPath);
+
+if (!fs.existsSync(apiEnvPath)) fail("Missing apps/api/.env");
+if (!fs.existsSync(contractsEnvPath)) fail("Missing apps/contracts/.env");
+if (apiEnv.BLOCKCHAIN_MODE !== "strict") fail("apps/api/.env must set BLOCKCHAIN_MODE=strict");
+if (apiEnv.ZKPASS_PROOF_MODE !== "real") fail("apps/api/.env must set ZKPASS_PROOF_MODE=real");
+if (apiEnv.CHAIN_ID !== "300") fail("apps/api/.env must set CHAIN_ID=300 (zkSync Era Sepolia)");
 
 for (const key of ["APP_ENCRYPTION_KEY", "JWT_SECRET", "REFRESH_JWT_SECRET"]) {
-  if (looksPlaceholder(apiEnv[key])) {
-    fail(`apps/api/.env:${key} is missing or still placeholder/dev value`, failures);
-  }
+  if (looksPlaceholder(apiEnv[key])) fail(`apps/api/.env:${key} is missing or placeholder/dev`);
 }
-
 for (const key of [
-  "PRIVATE_KEY",
-  "AUDIT_CONTRACT_ADDRESS",
-  "MERKLE_ROOT_REGISTRY_ADDRESS",
-  "COMMITMENT_REGISTRY_ADDRESS",
-  "RPC_URL",
+  "PRIVATE_KEY", "AUDIT_CONTRACT_ADDRESS", "MERKLE_ROOT_REGISTRY_ADDRESS",
+  "COMMITMENT_REGISTRY_ADDRESS", "RPC_URL",
 ]) {
-  if (isMissing(apiEnv[key])) {
-    fail(`apps/api/.env:${key} is required for strict rehearsal`, failures);
-  }
+  if (isMissing(apiEnv[key])) fail(`apps/api/.env:${key} is required for strict rehearsal`);
 }
-
-if (looksPlaceholder(apiEnv.PRIVATE_KEY)) {
-  fail("apps/api/.env:PRIVATE_KEY still looks placeholder/dev", failures);
-}
-
+if (looksPlaceholder(apiEnv.PRIVATE_KEY)) fail("apps/api/.env:PRIVATE_KEY looks placeholder/dev");
 if (looksPlaceholder(contractsEnv.WALLET_PRIVATE_KEY)) {
-  fail("apps/contracts/.env:WALLET_PRIVATE_KEY is missing or still placeholder/dev", failures);
+  fail("apps/contracts/.env:WALLET_PRIVATE_KEY is missing or placeholder/dev");
 }
 
-if (apiProofMode !== webProofMode) {
-  fail(
-    `ZKPass proof mode mismatch: api=${apiProofMode}, web=${webProofMode}. Sync apps/api/.env and apps/web/.env`,
-    failures
-  );
+const assets = [
+  "apps/web/public/zkp/passwordless.wasm",
+  "apps/web/public/zkp/passwordless_final.zkey",
+  "apps/web/public/zkp/zkauth.wasm",
+  "apps/web/public/zkp/zkauth_final.zkey",
+];
+for (const asset of assets) {
+  requireNonempty(asset, "browser proving artifact");
+  requireTracked(asset);
 }
 
-if (apiProofMode !== "real") {
-  fail("ZKPASS_PROOF_MODE must be real for production release rehearsal", failures);
+requireVerificationKey("zkp/verification_key.json", 4);
+requireVerificationKey("zkp/zkauth_verification_key.json", 4);
+requireTracked("zkp/verification_key.json");
+requireTracked("zkp/zkauth_verification_key.json");
+
+const zkpassSource = fs.readFileSync(fromRoot("apps/web/src/zkp/index.ts"), "utf8");
+const zkauthSource = fs.readFileSync(fromRoot("apps/web/src/zkp/zkauth.ts"), "utf8");
+if (!zkpassSource.includes("generateRealZKPassProof") || !zkpassSource.includes("groth16.fullProve")) {
+  fail("Web ZKPass real Groth16 generator is missing");
+}
+if (!zkauthSource.includes("generateZkAuthProofFromTree") || !zkauthSource.includes("groth16.fullProve")) {
+  fail("Web zkAuth real Groth16 generator is missing");
 }
 
-if (apiProofMode === "real" && !fs.existsSync(verificationKeyPath)) {
-  fail("Missing zkp/build/verification_key.json for ZKPass real proof mode", failures);
-}
-
-if (apiProofMode === "real") {
-  if (!fs.existsSync(webWasmPath)) {
-    fail("Missing apps/web/public/zkp/passwordless.wasm for browser-side real proof generation", failures);
+const activeWebFiles = [
+  "apps/web/src/pages/EnrollWalletMfaPage.tsx",
+  "apps/web/src/pages/LoginPage.tsx",
+  "apps/web/src/wallet/mfaFlow.ts",
+  "apps/web/src/zkp/index.ts",
+  "apps/web/src/zkp/zkauth.ts",
+];
+const forbidden = [/pbkdf2/i, /passphrase/i, /VITE_ZKPASS_REAL_PROOFS/, /useRealProofs\s*\(/, /stubProof/i];
+for (const relativePath of activeWebFiles) {
+  const source = fs.readFileSync(fromRoot(relativePath), "utf8");
+  for (const pattern of forbidden) {
+    if (pattern.test(source)) fail(`${relativePath} still contains obsolete active-path token ${pattern}`);
   }
-  if (!fs.existsSync(webZkeyPath)) {
-    fail("Missing apps/web/public/zkp/passwordless_final.zkey for browser-side real proof generation", failures);
-  }
-  if (fs.existsSync(webZkpSourcePath)) {
-    const webZkpSource = fs.readFileSync(webZkpSourcePath, "utf8");
-    const hasRealCommitmentPath =
-      webZkpSource.includes("if (useRealProofs()) {") &&
-      webZkpSource.includes("const result = await fullProveZKPass(uid, \"0\", privateKey);");
-    if (!hasRealCommitmentPath) {
-      fail(
-        "apps/web/src/zkp/index.ts is missing a real-proof commitment path for ZKPass enrollment; rollout would mismatch server verification",
-        failures
-      );
-    }
-  }
 }
 
-if (failures.length > 0) {
+function abiSignatures(relativePath) {
+  const artifact = JSON.parse(fs.readFileSync(fromRoot(relativePath), "utf8"));
+  return new Set(artifact.abi.filter((item) => item.type === "function").map((item) =>
+    `${item.name}(${item.inputs.map((input) => input.type).join(",")})`
+  ));
+}
+
+try {
+  const commitments = abiSignatures("apps/contracts/artifacts/contracts/CommitmentRegistry.sol/CommitmentRegistry.json");
+  const roots = abiSignatures("apps/contracts/artifacts/contracts/MerkleRootRegistry.sol/MerkleRootRegistry.json");
+  for (const signature of ["register(bytes32,bytes32)", "verify(address,bytes32)", "revoke(address,bytes32)"]) {
+    if (!commitments.has(signature)) fail(`CommitmentRegistry artifact lacks wallet-scoped ${signature}`);
+  }
+  for (const signature of ["setRoot(bytes32)", "verify(address,bytes32[],bytes32,bytes32)", "revokeRoot(address,bytes32)"]) {
+    if (!roots.has(signature)) fail(`MerkleRootRegistry artifact lacks wallet-scoped ${signature}`);
+  }
+  const commitmentContract = fs.readFileSync(fromRoot("apps/contracts/contracts/CommitmentRegistry.sol"), "utf8");
+  const rootContract = fs.readFileSync(fromRoot("apps/contracts/contracts/MerkleRootRegistry.sol"), "utf8");
+  if (!/msg\.sender\s*==\s*user\s*\|\|\s*msg\.sender\s*==\s*owner/.test(commitmentContract)) {
+    fail("CommitmentRegistry source lacks wallet-or-owner revoke authorization");
+  }
+  if (!/msg\.sender\s*==\s*user\s*\|\|\s*msg\.sender\s*==\s*owner/.test(rootContract)) {
+    fail("MerkleRootRegistry source lacks wallet-or-owner authorization");
+  }
+} catch (error) {
+  fail(`Unable to validate wallet-scoped contract artifacts: ${error.message}`);
+}
+
+if (failures.length) {
   console.error("release preflight: FAIL");
   for (const failure of failures) console.error(`- ${failure}`);
   process.exit(1);
 }
 
-notes.push(`api proof mode: ${apiProofMode}`);
-notes.push(`web proof mode: ${webProofMode}`);
-notes.push(`verification key: ${verificationKeyPath}`);
-
+notes.push("wallet MFA: real Groth16 only");
+notes.push("network: zkSync Era Sepolia (chainId 300)");
+notes.push("proving assets: 4 tracked, nonempty");
+notes.push("verification keys: ZKPass nPublic=4, zkAuth nPublic=4");
+notes.push("contracts: wallet-scoped ABI and revoke authorization checked");
 console.log("release preflight: PASS");
 for (const note of notes) console.log(`- ${note}`);

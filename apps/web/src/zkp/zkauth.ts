@@ -12,11 +12,6 @@ import { generateTotp, currentTimestep } from "../crypto/totp";
 
 const MERKLE_TREE_DEPTH = 8;
 const MERKLE_TREE_LEAF_COUNT = 1 << MERKLE_TREE_DEPTH; // 256
-const ZKAUTH_TREE_KEY = "zkauth:tree";
-const ZKAUTH_ROOT_KEY = "zkauth:root";
-const ZKAUTH_TREE_VERSION = 1;
-const ZKAUTH_TREE_KDF = "PBKDF2-SHA256";
-const ZKAUTH_TREE_KDF_ITERATIONS = 310_000;
 
 // ─── Types ──────────────────────────────────────────
 
@@ -45,7 +40,7 @@ export interface ZkAuthEnrollmentResult {
   otpauthUri: string;        // otpauth:// URI to display/scan
   merkleRoot: string;
   baseStep: number;
-  treeJson: string;          // full Poseidon tree for encrypted localStorage (no secret)
+  treeJson: string;          // full Poseidon tree for the MetaMask-encrypted bundle
 }
 
 export interface ZkAuthChallengeData {
@@ -63,138 +58,6 @@ interface StoredZkAuthTree extends MerkleTreeData {
   baseStep?: number;
 }
 
-interface StoredZkAuthTreeEnvelope {
-  version: typeof ZKAUTH_TREE_VERSION;
-  kdf: typeof ZKAUTH_TREE_KDF;
-  salt: string;
-  iv: string;
-  ciphertext: string;
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
-}
-
-function base64ToBytes(value: string): Uint8Array {
-  const binary = atob(value);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
-
-function parseStoredZkAuthTreeEnvelope(raw: string | null): StoredZkAuthTreeEnvelope | null {
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as Partial<StoredZkAuthTreeEnvelope>;
-    if (
-      parsed.version !== ZKAUTH_TREE_VERSION ||
-      parsed.kdf !== ZKAUTH_TREE_KDF ||
-      typeof parsed.salt !== "string" ||
-      typeof parsed.iv !== "string" ||
-      typeof parsed.ciphertext !== "string"
-    ) {
-      return null;
-    }
-    return parsed as StoredZkAuthTreeEnvelope;
-  } catch {
-    return null;
-  }
-}
-
-async function deriveZkAuthTreeKey(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
-  if (passphrase.length < 12) throw new Error("zkAuth passphrase must be at least 12 characters");
-  const material = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(passphrase),
-    "PBKDF2",
-    false,
-    ["deriveKey"]
-  );
-  return crypto.subtle.deriveKey(
-    {
-      name: "PBKDF2",
-      salt: salt as BufferSource,
-      iterations: ZKAUTH_TREE_KDF_ITERATIONS,
-      hash: "SHA-256",
-    },
-    material,
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt", "decrypt"]
-  );
-}
-
-export async function getStoredZkAuthTree(passphrase: string): Promise<string | null> {
-  if (typeof window === "undefined") return null;
-  const raw = window.localStorage.getItem(ZKAUTH_TREE_KEY);
-  const envelope = parseStoredZkAuthTreeEnvelope(raw);
-  if (!envelope) {
-    if (raw) clearStoredZkAuthTree();
-    return null;
-  }
-
-  try {
-    const key = await deriveZkAuthTreeKey(passphrase, base64ToBytes(envelope.salt));
-    const plaintext = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: base64ToBytes(envelope.iv) as BufferSource },
-      key,
-      base64ToBytes(envelope.ciphertext) as BufferSource
-    );
-    const treeJson = new TextDecoder().decode(plaintext);
-    const tree = JSON.parse(treeJson) as Partial<StoredZkAuthTree>;
-    return tree.root && tree.leaves && tree.layers ? treeJson : null;
-  } catch {
-    return null;
-  }
-}
-
-export function getStoredZkAuthRoot(): string | null {
-  return null;
-}
-
-export async function storeZkAuthTree(
-  treeJson: string,
-  merkleRoot: string,
-  passphrase: string
-): Promise<void> {
-  if (typeof window === "undefined") return;
-  const tree = JSON.parse(treeJson) as Partial<StoredZkAuthTree>;
-  if (tree.root !== merkleRoot) throw new Error("zkAuth tree root mismatch");
-
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveZkAuthTreeKey(passphrase, salt);
-  const ciphertext = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv },
-    key,
-    new TextEncoder().encode(treeJson)
-  );
-  const envelope: StoredZkAuthTreeEnvelope = {
-    version: ZKAUTH_TREE_VERSION,
-    kdf: ZKAUTH_TREE_KDF,
-    salt: bytesToBase64(salt),
-    iv: bytesToBase64(iv),
-    ciphertext: bytesToBase64(new Uint8Array(ciphertext)),
-  };
-  window.localStorage.setItem(ZKAUTH_TREE_KEY, JSON.stringify(envelope));
-  window.localStorage.removeItem(ZKAUTH_ROOT_KEY);
-}
-
-export function clearStoredZkAuthTree() {
-  if (typeof window === "undefined") return;
-  window.localStorage.removeItem(ZKAUTH_TREE_KEY);
-  window.localStorage.removeItem(ZKAUTH_ROOT_KEY);
-}
-
-export function hasStoredZkAuthTree(): boolean {
-  if (typeof window === "undefined") return false;
-  const raw = window.localStorage.getItem(ZKAUTH_TREE_KEY);
-  const hasEncryptedTree = Boolean(parseStoredZkAuthTreeEnvelope(raw));
-  if (raw && !hasEncryptedTree) clearStoredZkAuthTree();
-  return hasEncryptedTree;
-}
 
 // ─── Poseidon Hashing ───────────────────────────────
 
