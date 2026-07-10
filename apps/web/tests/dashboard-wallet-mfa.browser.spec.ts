@@ -208,6 +208,11 @@ test("active wallet MFA users cannot reopen enrollment routes", async ({ page })
 test("attention enrollment goes to security instead of reopening the wizard", async ({ page }) => {
   await mountApp(page, "/enroll/wallet-mfa", [activePair[0]]);
   await expect(page).toHaveURL(/\/security$/);
+  await expect(page.getByRole("button", {
+    name: /recover and rebind wallet|khôi phục và liên kết lại ví/i,
+  })).toBeVisible();
+  await expect(page.getByRole("button", { name: /re-enroll|đăng ký lại/i })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /add factor|thêm yếu tố/i })).toHaveCount(0);
 });
 
 test("failed wallet MFA ends the enrollment loop with recovery and rebind", async ({ page }) => {
