@@ -441,3 +441,57 @@ test("older delayed factor reload cannot overwrite a newer result", async ({ pag
   await expect(probe).toHaveText("active");
   await expect(probe).toHaveAttribute("data-factor-ids", "wallet-passwordless,wallet-totp");
 });
+
+test("dashboard shows and transiently focuses one verified wallet MFA status card", async ({ page }) => {
+  await mountApp(page, "/?focus=wallet-mfa", activePair);
+
+  const card = page.getByTestId("wallet-mfa-status-card");
+  await expect(card).toHaveCount(1);
+  await expect(card).toHaveAttribute("data-state", "active");
+  await expect(card).toHaveAttribute("data-focused", "true");
+  await expect(card).toContainText(/Verified|\u0110\u00e3 x\u00e1c th\u1ef1c/i);
+  await expect(card).toContainText("ZKPass");
+  await expect(card).toContainText(/zkAuth|Google Authenticator/i);
+  await expect(page.getByText("zk_passwordless", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("zk_totp", { exact: true })).toHaveCount(0);
+  await expect(card).toHaveAttribute("data-focused", "false", { timeout: 3500 });
+});
+
+test("dashboard presents a partial wallet MFA pair as needing attention", async ({ page }) => {
+  await mountApp(page, "/", [activePair[0]]);
+
+  const card = page.getByTestId("wallet-mfa-status-card");
+  await expect(card).toHaveAttribute("data-state", "attention");
+  await expect(card).toContainText(/Needs attention|C\u1ea7n x\u1eed l\u00fd/i);
+  await expect(card.getByText(/Verified|\u0110\u00e3 x\u00e1c th\u1ef1c/i)).toHaveCount(0);
+});
+
+test("dashboard Add resolves wallet MFA state to the correct destination", async ({ page }) => {
+  const cases: Array<[FactorInfo[], RegExp]> = [
+    [activePair, /\/?focus=wallet-mfa$/],
+    [[], /\/enroll\/wallet-mfa$/],
+    [[activePair[0]], /\/security$/],
+  ];
+  for (const [factors, destination] of cases) {
+    await mountApp(page, "/", factors);
+    await page.getByRole("button", { name: /Add|Th\u00eam/i, exact: true }).click();
+    await expect(page).toHaveURL(destination);
+  }
+});
+
+test("dashboard factor error takes precedence and retry restores the status card", async ({ page }) => {
+  const controller = await mountApp(page, "/", "error");
+
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole("alert")).toContainText(
+    /Unable to load Wallet MFA status|Kh\u00f4ng th\u1ec3 t\u1ea3i tr\u1ea1ng th\u00e1i MFA v\u00ed/i,
+  );
+  await expect(page.getByRole("button", { name: /Enroll factor|\u0110\u0103ng k\u00fd y\u1ebfu t\u1ed1/i })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Retry|Th\u1eed l\u1ea1i/i })).toBeVisible();
+
+  controller.factors.current = activePair;
+  await page.getByRole("button", { name: /Retry|Th\u1eed l\u1ea1i/i }).click();
+
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByTestId("wallet-mfa-status-card")).toHaveAttribute("data-state", "active");
+});

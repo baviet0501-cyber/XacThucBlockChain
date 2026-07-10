@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   ShieldCheck,
   CheckCircle2,
@@ -17,11 +17,14 @@ import { StatCard } from "../components/ui/StatCard";
 import { EmptyState } from "../components/ui/EmptyState";
 import { Skeleton } from "../components/ui/Skeleton";
 import { Button } from "../components/ui/Button";
-import { auditApi, factorApi } from "../api";
-import type { FactorInfo, AuditEventResponse } from "@blockchain-mfa/shared";
+import { auditApi } from "../api";
+import type { AuditEventResponse } from "@blockchain-mfa/shared";
 import { useI18n } from "../hooks/useI18n";
 import type { LocaleKey } from "../i18n/en";
 import { cn } from "../lib/cn";
+import { useWalletMfaFactorState } from "../hooks/useWalletMfaFactorState";
+import { nonWalletMfaFactors, walletMfaFactors } from "../wallet/factorState";
+import { WalletMfaStatusCard } from "../components/wallet/WalletMfaStatusCard";
 
 interface DashboardProps {
   userEmail?: string;
@@ -77,28 +80,46 @@ export function DashboardPage({
   userName,
 }: DashboardProps) {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const focusWalletMfa = searchParams.get("focus") === "wallet-mfa";
   const { t } = useI18n();
-  const [factors, setFactors] = useState<FactorInfo[]>([]);
+  const {
+    factors,
+    state: walletMfaState,
+    loading: factorLoading,
+    error: factorError,
+    reload: reloadFactors,
+  } = useWalletMfaFactorState();
   const [recentEvents, setRecentEvents] = useState<AuditEventResponse[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [auditLoading, setAuditLoading] = useState(true);
+  const [walletMfaFocused, setWalletMfaFocused] = useState(false);
+  const walletMfaRef = useRef<HTMLDivElement>(null);
+  const boundFactors = useMemo(() => walletMfaFactors(factors), [factors]);
+  const otherFactors = useMemo(() => nonWalletMfaFactors(factors), [factors]);
 
   useEffect(() => {
-    async function fetch() {
+    async function fetchAudit() {
       try {
-        const [factorData, eventData] = await Promise.all([
-          factorApi.list(),
-          auditApi.events({ page: 1, limit: 5 }),
-        ]);
-        setFactors(factorData.factors);
+        const eventData = await auditApi.events({ page: 1, limit: 5 });
         setRecentEvents(eventData.events);
       } catch {
         // ignore
       } finally {
-        setLoading(false);
+        setAuditLoading(false);
       }
     }
-    fetch();
+    void fetchAudit();
   }, []);
+
+  useEffect(() => {
+    if (factorLoading || factorError || walletMfaState === "absent" || !focusWalletMfa) return;
+
+    walletMfaRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    walletMfaRef.current?.focus({ preventScroll: true });
+    setWalletMfaFocused(true);
+    const timer = window.setTimeout(() => setWalletMfaFocused(false), 2500);
+    return () => window.clearTimeout(timer);
+  }, [factorError, factorLoading, focusWalletMfa, walletMfaState]);
 
   const activeFactors = factors.filter((f) => f.status === "active");
   const successCount = recentEvents.filter(
@@ -126,7 +147,7 @@ export function DashboardPage({
         <Button
           variant="subtle"
           size="sm"
-          onClick={() => navigate("/enroll/totp")}
+          onClick={() => navigate("/wallet-mfa")}
         >
           <KeyRound className="h-3.5 w-3.5" />
           {t("dashboard.enrollMfa")}
@@ -153,31 +174,31 @@ export function DashboardPage({
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
           label={t("dashboard.stat.activeFactors")}
-          value={loading ? "—" : activeFactors.length}
+          value={factorLoading ? "—" : activeFactors.length}
           icon={ShieldCheck}
           tone="primary"
-          loading={loading}
+          loading={factorLoading}
         />
         <StatCard
           label={t("dashboard.stat.totalFactors")}
-          value={loading ? "—" : factors.length}
+          value={factorLoading ? "—" : factors.length}
           icon={Fingerprint}
           tone="purple"
-          loading={loading}
+          loading={factorLoading}
         />
         <StatCard
           label={t("dashboard.stat.recentSuccess")}
-          value={loading ? "—" : successCount}
+          value={auditLoading ? "—" : successCount}
           icon={CheckCircle2}
           tone="green"
-          loading={loading}
+          loading={auditLoading}
         />
         <StatCard
           label={t("dashboard.stat.recentEvents")}
-          value={loading ? "—" : recentEvents.length}
+          value={auditLoading ? "—" : recentEvents.length}
           icon={Activity}
           tone="yellow"
-          loading={loading}
+          loading={auditLoading}
         />
       </div>
 
@@ -187,29 +208,34 @@ export function DashboardPage({
         <Card>
           <CardHeader>
             <CardTitle>{t("dashboard.factors")}</CardTitle>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => navigate("/enroll/totp")}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {t("dashboard.add")}
-            </Button>
+            {!factorLoading && !factorError && (
+              <Button size="sm" variant="secondary" onClick={() => navigate("/wallet-mfa")}>
+                <Plus className="h-3.5 w-3.5" />
+                {t("dashboard.add")}
+              </Button>
+            )}
           </CardHeader>
 
-          {loading ? (
+          {factorLoading ? (
             <div className="space-y-3">
               {[1, 2, 3].map((i) => (
                 <Skeleton key={i} className="h-14 w-full rounded-lg" />
               ))}
             </div>
-          ) : factors.length === 0 ? (
+          ) : factorError ? (
+            <div role="alert" className="rounded-lg border border-accent-red-200 bg-accent-red-50 p-4 text-sm text-accent-red-700 dark:border-accent-red-500/30 dark:bg-accent-red-500/10 dark:text-accent-red-300">
+              <p>{t("walletMfa.statusLoadFailed")}</p>
+              <Button className="mt-3" size="sm" variant="secondary" onClick={() => void reloadFactors()}>
+                {t("walletMfa.statusRetry")}
+              </Button>
+            </div>
+          ) : walletMfaState === "absent" && otherFactors.length === 0 ? (
             <EmptyState
               icon={ShieldCheck}
               title={t("dashboard.noFactors")}
               description={t("dashboard.noFactorsDesc")}
               action={
-                <Button size="sm" onClick={() => navigate("/enroll/totp")}>
+                <Button size="sm" onClick={() => navigate("/wallet-mfa")}>
                   <Plus className="h-3.5 w-3.5" />
                   {t("dashboard.enrollFactor")}
                 </Button>
@@ -217,7 +243,16 @@ export function DashboardPage({
             />
           ) : (
             <div className="space-y-2 stagger-children">
-              {factors.map((f) => (
+              {walletMfaState !== "absent" && (
+                <WalletMfaStatusCard
+                  ref={walletMfaRef}
+                  factors={boundFactors}
+                  state={walletMfaState}
+                  focused={walletMfaFocused}
+                  onManage={() => navigate("/security")}
+                />
+              )}
+              {otherFactors.map((f) => (
                 <div
                   key={f.id}
                   className="flex items-center justify-between rounded-lg border border-border-default bg-surface-card-hover px-3 py-3 transition-all duration-150 hover:border-border-strong hover:bg-surface-card-active"
@@ -268,7 +303,7 @@ export function DashboardPage({
             </button>
           </CardHeader>
 
-          {loading ? (
+          {auditLoading ? (
             <div className="space-y-3">
               {[1, 2, 3].map((i) => (
                 <Skeleton key={i} className="h-12 w-full rounded-lg" />
