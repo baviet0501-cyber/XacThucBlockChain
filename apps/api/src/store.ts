@@ -5,6 +5,7 @@ interface Store {
   get(key: string): Promise<string | null>;
   take(key: string): Promise<string | null>;
   set(key: string, value: string, ttlMs?: number): Promise<void>;
+  compareAndSet(key: string, expected: string, value: string, ttlMs?: number): Promise<boolean>;
   del(key: string): Promise<void>;
   incr(key: string): Promise<number>;
   expire(key: string, ttlMs: number): Promise<void>;
@@ -34,6 +35,18 @@ class RedisStore implements Store {
     } else {
       await this.redis.set(key, value);
     }
+  }
+
+  async compareAndSet(key: string, expected: string, value: string, ttlMs?: number): Promise<boolean> {
+    const result = await this.redis.eval(
+      "if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3]); return 1 else return 0 end",
+      1,
+      key,
+      expected,
+      value,
+      String(ttlMs ?? 600_000)
+    );
+    return result === 1;
   }
 
   async del(key: string): Promise<void> {
@@ -93,6 +106,16 @@ class MemoryStore implements Store {
       value,
       expiresAt: ttlMs ? Date.now() + ttlMs : null,
     });
+  }
+
+  async compareAndSet(key: string, expected: string, value: string, ttlMs?: number): Promise<boolean> {
+    if (this.isExpired(key)) this.data.delete(key);
+    if (this.data.get(key)?.value !== expected) return false;
+    this.data.set(key, {
+      value,
+      expiresAt: ttlMs ? Date.now() + ttlMs : null,
+    });
+    return true;
   }
 
   async del(key: string): Promise<void> {

@@ -140,6 +140,10 @@ model WalletBinding {
   recoveryWalletProofJti String?            @unique
   commitmentRevokeTxHash String?
   rootRevokeTxHash String?
+  commitmentRevokeAttemptedAt DateTime?
+  rootRevokeAttemptedAt DateTime?
+  commitmentRevokeAttempts Int @default(0)
+  rootRevokeAttempts Int @default(0)
   recoveryChainConfirmedAt DateTime?
   createdAt        DateTime                @default(now())
   updatedAt        DateTime                @updatedAt

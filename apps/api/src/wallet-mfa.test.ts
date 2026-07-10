@@ -88,6 +88,29 @@ const proof = {
   pub_signals: ["11", "12", "13", "14"],
 };
 
+function enrollmentPayload(challenge: any, walletProofToken: string, overrides: Record<string, unknown> = {}) {
+  const nextProof = { ...proof, pub_signals: ["444", "222", "334", challenge.zkauthNonce] };
+  return {
+    enrollmentId: challenge.enrollmentId,
+    walletProofToken,
+    ciphertext: JSON.stringify({
+      version: "x25519-xsalsa20-poly1305",
+      nonce: Buffer.alloc(24).toString("base64"),
+      ephemPublicKey: Buffer.alloc(32).toString("base64"),
+      ciphertext: Buffer.from("opaque-wallet-bundle").toString("base64"),
+    }),
+    commitment: "111",
+    merkleRoot: "222",
+    baseStep: 333,
+    zkauthTimestep: 334,
+    zkpassProof: nextProof,
+    zkauthProof: nextProof,
+    zkpassCircuitVersion: "v1.0.0",
+    zkauthCircuitVersion: "v1.0.0",
+    ...overrides,
+  };
+}
+
 function makeApp() {
   const app = express();
   app.use(express.json({ limit: "1mb" }));
@@ -98,11 +121,11 @@ function makeApp() {
   return app;
 }
 
-async function activeWalletProof(purpose: "bind" | "login" | "rebind") {
+async function activeWalletProof(purpose: "bind" | "login" | "rebind", walletAddress = address) {
   const token = mintWalletProof({
     purpose,
     userId: "user-1",
-    address,
+    address: walletAddress,
     challengeId: crypto.randomUUID(),
     ipHash: sha256Hex("::ffff:127.0.0.1"),
     userAgentHash: sha256Hex(""),
@@ -201,6 +224,143 @@ describe("wallet MFA enrollment and ordered login", () => {
     }));
     expect(JSON.stringify(prismaMock.walletCredentialBundle.upsert.mock.calls)).not.toContain("zkPassSecret");
     expect(prepared.body).toMatchObject({ enrollmentId: "binding-1", chainId: 300, walletAddress: address });
+  });
+
+  it("atomically binds a registration setup token to one wallet and reuses only the same enrollment", async () => {
+    const app = makeApp();
+    const setupToken = mintWalletEnrollmentToken({ userId: "user-1" });
+    const { verifyWalletEnrollmentToken } = await import("./wallet-tokens.js");
+    const setup = verifyWalletEnrollmentToken(setupToken);
+    await getStore().set(walletEnrollmentStoreKey(setup.jti), JSON.stringify({ userId: "user-1" }), 300_000);
+
+    const first = await request(app).post("/v1/factors/wallet-mfa/enroll/challenge").send({
+      walletProofToken: await activeWalletProof("bind"), recoveryToken: setupToken,
+    });
+    const retry = await request(app).post("/v1/factors/wallet-mfa/enroll/challenge").send({
+      walletProofToken: await activeWalletProof("bind"), recoveryToken: setupToken,
+    });
+    const otherAddress = "0x00000000000000000000000000000000000000ff";
+    const differentWallet = await request(app).post("/v1/factors/wallet-mfa/enroll/challenge").send({
+      walletProofToken: await activeWalletProof("bind", otherAddress), recoveryToken: setupToken,
+    });
+
+    expect(first.status).toBe(201);
+    expect(retry.status).toBe(201);
+    expect(retry.body.enrollmentId).toBe(first.body.enrollmentId);
+    expect(differentWallet.status).toBe(409);
+  });
+
+  it("rejects a setup-token wallet swap before any enrollment DB mutation", async () => {
+    const app = makeApp();
+    const setupToken = mintWalletEnrollmentToken({ userId: "user-1" });
+    const { verifyWalletEnrollmentToken } = await import("./wallet-tokens.js");
+    const setup = verifyWalletEnrollmentToken(setupToken);
+    await getStore().set(walletEnrollmentStoreKey(setup.jti), JSON.stringify({ userId: "user-1" }), 300_000);
+    const walletProofToken = await activeWalletProof("bind");
+    const challenge = await request(app).post("/v1/factors/wallet-mfa/enroll/challenge")
+      .send({ walletProofToken, recoveryToken: setupToken });
+    const otherAddress = "0x00000000000000000000000000000000000000ff";
+    prismaMock.$transaction.mockClear();
+    prismaMock.factor.upsert.mockClear();
+
+    const response = await request(app).post("/v1/factors/wallet-mfa/enroll/prepare").send(enrollmentPayload(
+      challenge.body,
+      await activeWalletProof("bind", otherAddress),
+      { recoveryToken: setupToken }
+    ));
+    expect(response.status).toBe(409);
+    expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    expect(prismaMock.factor.upsert).not.toHaveBeenCalled();
+  });
+
+  it("keeps a registration setup grant valid from challenge through prepare and complete", async () => {
+    const app = makeApp();
+    const setupToken = mintWalletEnrollmentToken({ userId: "user-1" });
+    const { verifyWalletEnrollmentToken } = await import("./wallet-tokens.js");
+    const setup = verifyWalletEnrollmentToken(setupToken);
+    await getStore().set(walletEnrollmentStoreKey(setup.jti), JSON.stringify({ userId: "user-1" }), 300_000);
+    const walletProofToken = await activeWalletProof("bind");
+    const challenge = await request(app).post("/v1/factors/wallet-mfa/enroll/challenge")
+      .send({ walletProofToken, recoveryToken: setupToken });
+    prismaMock.walletBinding.upsert.mockImplementation(async (args: any) => ({
+      id: args.create.id, userId: "user-1", address, status: "pending",
+    }));
+    const prepared = await request(app).post("/v1/factors/wallet-mfa/enroll/prepare").send(enrollmentPayload(
+      challenge.body,
+      walletProofToken,
+      { recoveryToken: setupToken }
+    ));
+    expect(prepared.status).toBe(201);
+    prismaMock.walletBinding.findUnique.mockResolvedValue({
+      id: prepared.body.enrollmentId, userId: "user-1", address, status: "active", recoveryCodesIssuedAt: null,
+      factors: [
+        { id: "factor-zkp", type: "zk_passwordless", status: "active", commitment: "111" },
+        { id: "factor-zkauth", type: "zk_totp", status: "active", merkleRoot: "222" },
+      ],
+    });
+
+    const completed = await request(app).post("/v1/factors/wallet-mfa/enroll/complete")
+      .send({ enrollmentId: prepared.body.enrollmentId, recoveryToken: setupToken });
+    expect(completed.status).toBe(200);
+    expect(completed.body.recoveryCodes).toHaveLength(8);
+    expect(await getStore().get(walletEnrollmentStoreKey(setup.jti))).toBeNull();
+  });
+
+  it("requires explicit legacy factor migration before wallet prepare can overwrite values", async () => {
+    const app = makeApp();
+    const walletProofToken = await activeWalletProof("bind");
+    const challenge = await request(app).post("/v1/factors/wallet-mfa/enroll/challenge")
+      .set("Authorization", `Bearer ${accessToken}`).send({ walletProofToken });
+    prismaMock.factor.findMany.mockResolvedValue([
+      { id: "legacy-zkp", userId: "user-1", type: "zk_passwordless", status: "active", walletBindingId: null, commitment: "999" },
+    ]);
+    prismaMock.$transaction.mockClear();
+
+    const response = await request(app).post("/v1/factors/wallet-mfa/enroll/prepare")
+      .set("Authorization", `Bearer ${accessToken}`).send(enrollmentPayload(challenge.body, walletProofToken));
+    expect(response.status).toBe(409);
+    expect(response.body.error).toContain("migration_required");
+    expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    expect(prismaMock.factor.upsert).not.toHaveBeenCalled();
+  });
+
+  it("does not accept a DB-revoked legacy factor when strict chain ownership cannot be proven", async () => {
+    const app = makeApp();
+    chainMock.enabled = true;
+    const walletProofToken = await activeWalletProof("bind");
+    const challenge = await request(app).post("/v1/factors/wallet-mfa/enroll/challenge")
+      .set("Authorization", `Bearer ${accessToken}`).send({ walletProofToken });
+    prismaMock.factor.findMany.mockResolvedValue([
+      { id: "legacy-zkp", userId: "user-1", type: "zk_passwordless", status: "revoked", walletBindingId: null, commitment: "999" },
+    ]);
+    const response = await request(app).post("/v1/factors/wallet-mfa/enroll/prepare")
+      .set("Authorization", `Bearer ${accessToken}`).send(enrollmentPayload(challenge.body, walletProofToken));
+    expect(response.status).toBe(409);
+    expect(response.body.error).toContain("ownership cannot be proven");
+    expect(prismaMock.factor.upsert).not.toHaveBeenCalled();
+  });
+
+  it("allows migration only after the bound old value is DB-revoked and exactly inactive on-chain", async () => {
+    const app = makeApp();
+    chainMock.enabled = true;
+    const currentBinding = { id: "binding-1", userId: "user-1", address, status: "active" };
+    prismaMock.walletBinding.findUnique.mockResolvedValue(currentBinding);
+    prismaMock.factor.findMany.mockResolvedValue([
+      {
+        id: "old-zkp", userId: "user-1", type: "zk_passwordless", status: "revoked",
+        walletBindingId: "binding-1", commitment: "999",
+      },
+    ]);
+    chainMock.commitmentRegistry.verify.mockResolvedValue(false);
+    const walletProofToken = await activeWalletProof("bind");
+    const challenge = await request(app).post("/v1/factors/wallet-mfa/enroll/challenge")
+      .set("Authorization", `Bearer ${accessToken}`).send({ walletProofToken });
+
+    const response = await request(app).post("/v1/factors/wallet-mfa/enroll/prepare")
+      .set("Authorization", `Bearer ${accessToken}`).send(enrollmentPayload(challenge.body, walletProofToken));
+    expect(response.status).toBe(201);
+    expect(chainMock.commitmentRegistry.verify).toHaveBeenCalledWith("999", address);
+    expect(prismaMock.factor.upsert).toHaveBeenCalled();
   });
 
   it("rejects an enrollment zkAuth timestep outside the generated tree window", async () => {
@@ -702,13 +862,54 @@ describe("wallet MFA enrollment and ordered login", () => {
     expect(response.status).toBe(409);
     expect(chainMock.commitmentRegistry.revoke).toHaveBeenCalledTimes(1);
     expect(chainMock.merkleRootRegistry.revokeRoot).toHaveBeenCalledTimes(1);
-    expect(prismaMock.walletBinding.update).toHaveBeenCalledWith({
-      where: { id: "binding-1" }, data: { commitmentRevokeTxHash: `0x${"55".repeat(32)}` },
-    });
-    expect(prismaMock.walletBinding.update).toHaveBeenCalledWith({
-      where: { id: "binding-1" }, data: { rootRevokeTxHash: `0x${"66".repeat(32)}` },
-    });
+    expect(prismaMock.walletBinding.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: "binding-1" }, data: expect.objectContaining({ commitmentRevokeTxHash: `0x${"55".repeat(32)}` }),
+    }));
+    expect(prismaMock.walletBinding.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: "binding-1" }, data: expect.objectContaining({ rootRevokeTxHash: `0x${"66".repeat(32)}` }),
+    }));
     expect(prismaMock.walletCredentialBundle.delete).not.toHaveBeenCalled();
+  });
+
+  it("resubmits a dropped recovery revoke only after the retry delay", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const startedAt = new Date("2026-07-10T00:00:00.000Z");
+      vi.setSystemTime(new Date(startedAt.getTime() + 61_000));
+      const app = makeApp();
+      chainMock.enabled = true;
+      const recoveryToken = mintRecoveryToken({ userId: "user-1" });
+      const recovery = verifyRecoveryToken(recoveryToken);
+      await getStore().set(walletRecoveryStoreKey(recovery.jti, "rebind"), "1", 300_000);
+      const walletProofToken = await activeWalletProof("rebind");
+      const walletProof = verifyWalletProof(walletProofToken, "rebind");
+      prismaMock.walletBinding.findUnique.mockResolvedValue({
+        id: "binding-1", userId: "user-1", address: "0x1111111111111111111111111111111111111111", status: "recovery_pending",
+        pendingAddress: address, recoveryJti: recovery.jti, recoveryWalletProofJti: walletProof.jti,
+        commitmentRevokeTxHash: `0x${"33".repeat(32)}`, rootRevokeTxHash: `0x${"44".repeat(32)}`,
+        commitmentRevokeAttemptedAt: startedAt, rootRevokeAttemptedAt: startedAt,
+        factors: [
+          { id: "factor-zkp", type: "zk_passwordless", status: "active", commitment: "111" },
+          { id: "factor-zkauth", type: "zk_totp", status: "active", merkleRoot: "222" },
+        ],
+      });
+      chainMock.commitmentRegistry.verify.mockResolvedValue(true);
+      chainMock.merkleRootRegistry.verifyActiveRoot.mockResolvedValue(true);
+      chainMock.waitForTx.mockResolvedValue(null);
+      chainMock.commitmentRegistry.revoke.mockResolvedValue(`0x${"55".repeat(32)}`);
+      chainMock.merkleRootRegistry.revokeRoot.mockResolvedValue(`0x${"66".repeat(32)}`);
+
+      const response = await request(app).post("/v1/auth/recovery/rebind").send({ recoveryToken, walletProofToken });
+      expect(response.status).toBe(409);
+      expect(chainMock.commitmentRegistry.revoke).toHaveBeenCalledTimes(1);
+      expect(chainMock.merkleRootRegistry.revokeRoot).toHaveBeenCalledTimes(1);
+      expect(prismaMock.walletBinding.update).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ commitmentRevokeAttempts: { increment: 1 } }),
+      }));
+      expect(await getStore().get(walletRecoveryStoreKey(recovery.jti, "rebind"))).toBe("1");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("allows only a setup token bound to the same enrollment to complete recovery", async () => {
@@ -754,7 +955,7 @@ describe("wallet MFA enrollment and ordered login", () => {
 
     const wrong = await request(app).post("/v1/factors/wallet-mfa/enroll/complete")
       .send({ enrollmentId: "550e8400-e29b-41d4-a716-446655440001", recoveryToken: setupToken });
-    expect(wrong.status).toBe(401);
+    expect(wrong.status).toBe(409);
     expect(await getStore().get(walletEnrollmentStoreKey(setup.jti))).not.toBeNull();
 
     const response = await request(app).post("/v1/factors/wallet-mfa/enroll/complete")

@@ -23,3 +23,19 @@ describe("Store.take", () => {
     expect(await store.take(key)).toBeNull();
   });
 });
+
+describe("Store.compareAndSet", () => {
+  it("allows only one concurrent claimant for an expected marker", async () => {
+    const store = getStore();
+    const key = `cas:${crypto.randomUUID()}`;
+    await store.set(key, "unclaimed", 60_000);
+
+    const results = await Promise.all([
+      store.compareAndSet(key, "unclaimed", "wallet-a", 60_000),
+      store.compareAndSet(key, "unclaimed", "wallet-b", 60_000),
+    ]);
+
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(["wallet-a", "wallet-b"]).toContain(await store.get(key));
+  });
+});
