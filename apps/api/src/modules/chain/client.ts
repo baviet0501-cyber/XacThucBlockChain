@@ -300,14 +300,14 @@ export const chainClient = {
     },
 
     /** Revoke a ZKPass commitment on-chain. Returns tx hash or null. */
-    async revoke(commitment: string): Promise<`0x${string}` | null> {
+    async revoke(commitment: string, user: string = getAccount().address): Promise<`0x${string}` | null> {
       const address = getCommitmentRegistryAddress();
       if (!address) return null;
       return getWalletClient().writeContract({
         address: address as `0x${string}`,
         abi: COMMITMENT_REGISTRY_ABI,
         functionName: "revoke",
-        args: [getAccount().address, padBytes32(commitment)],
+        args: [user as `0x${string}`, padBytes32(commitment)],
         account: getAccount(),
         chain: configuredChain,
       });
@@ -348,14 +348,14 @@ export const chainClient = {
     },
 
     /** Revoke a Merkle root. Returns tx hash or null. */
-    async revokeRoot(root: string): Promise<`0x${string}` | null> {
+    async revokeRoot(root: string, user: string = getAccount().address): Promise<`0x${string}` | null> {
       const address = getMerkleRootRegistryAddress();
       if (!address) return null;
       return getWalletClient().writeContract({
         address: address as `0x${string}`,
         abi: MERKLE_ROOT_REGISTRY_ABI,
         functionName: "revokeRoot",
-        args: [getAccount().address, padBytes32(root)],
+        args: [user as `0x${string}`, padBytes32(root)],
         account: getAccount(),
         chain: configuredChain,
       });

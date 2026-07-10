@@ -11,6 +11,7 @@ import {
   mintWalletProof,
   verifyWalletProof,
   walletProofStoreKey,
+  walletRecoveryStoreKey,
   verifyRecoveryToken,
   type WalletChallengePurpose,
 } from "../wallet-tokens.js";
@@ -120,11 +121,24 @@ async function resolveChallengeUser(
   mfaChallengeId?: string,
   recoveryToken?: string
 ): Promise<string> {
-  if (purpose === "bind") return accessSessionUser(req);
+  if (purpose === "bind") {
+    if (recoveryToken) {
+      try {
+        const recovery = verifyRecoveryToken(recoveryToken);
+        if (!await getStore().get(walletRecoveryStoreKey(recovery.jti, "setup"))) throw new Error("setup expired");
+        return recovery.userId;
+      } catch {
+        throw new AppError("AUTH_001", 401, "Invalid wallet setup token");
+      }
+    }
+    return accessSessionUser(req);
+  }
   if (purpose === "rebind") {
     if (!recoveryToken) throw new AppError("AUTH_001", 401, "Wallet recovery token required");
     try {
-      return verifyRecoveryToken(recoveryToken).userId;
+      const recovery = verifyRecoveryToken(recoveryToken);
+      if (!await getStore().get(walletRecoveryStoreKey(recovery.jti, "rebind"))) throw new Error("recovery expired");
+      return recovery.userId;
     } catch {
       throw new AppError("AUTH_001", 401, "Invalid wallet recovery token");
     }

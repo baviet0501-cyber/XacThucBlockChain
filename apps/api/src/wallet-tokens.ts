@@ -26,6 +26,10 @@ export function walletProofStoreKey(jti: string): string {
   return `wallet:proof:${jti}`;
 }
 
+export function walletRecoveryStoreKey(jti: string, phase: "rebind" | "setup"): string {
+  return `wallet:recovery:${phase}:${jti}`;
+}
+
 const tokenOptions = (expiresIn: string): SignOptions => ({
   algorithm: "HS256",
   expiresIn: expiresIn as SignOptions["expiresIn"],

@@ -29,7 +29,9 @@ import { getStore } from "./store.js";
 import { sha256Hex, signAccessToken } from "./security.js";
 import {
   mintRecoveryToken,
+  verifyRecoveryToken,
   verifyWalletProof,
+  walletRecoveryStoreKey,
 } from "./wallet-tokens.js";
 
 const account = privateKeyToAccount(
@@ -163,13 +165,16 @@ describe("wallet challenges", () => {
       .send({ address: account.address, purpose: "rebind", recoveryToken: wrongScope });
     expect(rejected.status).toBe(401);
 
+    const recoveryToken = mintRecoveryToken({ userId: "user-1" });
+    const recovery = verifyRecoveryToken(recoveryToken);
+    await getStore().set(walletRecoveryStoreKey(recovery.jti, "rebind"), "1", 60_000);
     const accepted = await request(app)
       .post("/v1/wallet/challenges")
       .set("User-Agent", userAgent)
       .send({
         address: account.address,
         purpose: "rebind",
-        recoveryToken: mintRecoveryToken({ userId: "user-1" }),
+        recoveryToken,
       });
     expect(accepted.status).toBe(201);
   });

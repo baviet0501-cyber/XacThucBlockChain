@@ -13,9 +13,18 @@ import {
   sha256Hex,
   signAccessToken,
   signRefreshToken,
+  verifyAccessToken,
+  verifyPassword,
+  verifyRecoveryCode,
 } from "../security.js";
 import { getStore } from "../store.js";
-import { verifyWalletProof, walletProofStoreKey } from "../wallet-tokens.js";
+import {
+  mintRecoveryToken,
+  verifyRecoveryToken,
+  verifyWalletProof,
+  walletProofStoreKey,
+  walletRecoveryStoreKey,
+} from "../wallet-tokens.js";
 import { verifyZKPassProof } from "../zkp/passwordless.js";
 import {
   normalizeZkAuthPublicSignals,
@@ -36,7 +45,10 @@ const proofSchema = z.object({
   pub_signals: z.array(z.string()).min(2).max(8),
 }).strict();
 
-const proofTokenSchema = z.object({ walletProofToken: z.string().min(1).max(4096) }).strict();
+const proofTokenSchema = z.object({
+  walletProofToken: z.string().min(1).max(4096),
+  recoveryToken: z.string().min(1).max(4096).optional(),
+}).strict();
 const prepareSchema = z.object({
   enrollmentId: z.string().uuid(),
   walletProofToken: z.string().min(1).max(4096),
@@ -48,6 +60,7 @@ const prepareSchema = z.object({
   zkauthProof: proofSchema,
   zkpassCircuitVersion: z.literal("v1.0.0"),
   zkauthCircuitVersion: z.literal("v1.0.0"),
+  recoveryToken: z.string().min(1).max(4096).optional(),
 }).strict();
 const completeSchema = z.object({
   enrollmentId: z.string().uuid(),
@@ -55,6 +68,15 @@ const completeSchema = z.object({
   rootTxHash: z.string().regex(TX_HASH_PATTERN).optional(),
 }).strict();
 const flowProofSchema = z.object({ flowId: z.string().uuid(), proof: proofSchema }).strict();
+const recoveryStartSchema = z.object({
+  email: z.string().email().max(320),
+  password: z.string().min(1).max(256),
+  recoveryCode: z.string().min(8).max(64),
+}).strict();
+const recoveryRebindSchema = z.object({
+  recoveryToken: z.string().min(1).max(4096),
+  walletProofToken: z.string().min(1).max(4096),
+}).strict();
 
 interface EnrollmentChallenge {
   enrollmentId: string;
@@ -117,7 +139,7 @@ function requestContext(req: { ip?: string; get(name: string): string | undefine
   };
 }
 
-function requireWalletProof(token: string, purpose: "bind" | "login", req?: { ip?: string; get(name: string): string | undefined }) {
+function requireWalletProof(token: string, purpose: "bind" | "login" | "rebind", req?: { ip?: string; get(name: string): string | undefined }) {
   try {
     const proof = verifyWalletProof(token, purpose);
     if (req) {
@@ -133,11 +155,35 @@ function requireWalletProof(token: string, purpose: "bind" | "login", req?: { ip
   }
 }
 
-async function consumeWalletProof(token: string, purpose: "bind" | "login", req: { ip?: string; get(name: string): string | undefined }) {
+async function consumeWalletProof(token: string, purpose: "bind" | "login" | "rebind", req: { ip?: string; get(name: string): string | undefined }) {
   const proof = requireWalletProof(token, purpose, req);
   const active = await getStore().take(walletProofStoreKey(proof.jti));
   if (!active) throw new AppError("AUTH_001", 401, "Wallet proof expired or consumed");
   return proof;
+}
+
+async function enrollmentUser(req: any, recoveryToken?: string): Promise<string> {
+  if (recoveryToken) {
+    try {
+      const recovery = verifyRecoveryToken(recoveryToken);
+      if (!await getStore().get(walletRecoveryStoreKey(recovery.jti, "setup"))) throw new Error("setup expired");
+      return recovery.userId;
+    } catch {
+      throw new AppError("AUTH_001", 401, "Valid wallet setup token required");
+    }
+  }
+  const header = req.get("authorization");
+  if (!header?.startsWith("Bearer ")) throw new AppError("AUTH_001", 401, "Valid access session required");
+  try {
+    const payload = verifyAccessToken(header.slice(7));
+    const session = await prisma.session.findFirst({
+      where: { id: payload.sessionId, userId: payload.userId, revokedAt: null, expiresAt: { gt: new Date() } },
+    });
+    if (!session) throw new Error("session unavailable");
+    return payload.userId;
+  } catch {
+    throw new AppError("AUTH_001", 401, "Valid access session required");
+  }
 }
 
 async function issueSession(user: any, ip: string, userAgent: string) {
@@ -164,12 +210,12 @@ async function issueSession(user: any, ip: string, userAgent: string) {
 export function registerWalletMfaRoutes(router: Router): Router {
   router.post(
     "/factors/wallet-mfa/enroll/challenge",
-    authGuard,
     wrap(async (req, res) => {
-      const { walletProofToken } = proofTokenSchema.parse(req.body);
+      const { walletProofToken, recoveryToken } = proofTokenSchema.parse(req.body);
+      const userId = await enrollmentUser(req, recoveryToken);
       const wallet = await consumeWalletProof(walletProofToken, "bind", req);
-      if (wallet.userId !== req.user!.userId) throw new AppError("AUTH_001", 401, "Wallet proof user mismatch");
-      const user = await prisma.user.findUnique({ where: { id: req.user!.userId } });
+      if (wallet.userId !== userId) throw new AppError("AUTH_001", 401, "Wallet proof user mismatch");
+      const user = await prisma.user.findUnique({ where: { id: userId } });
       if (!user) throw new AppError("AUTH_002", 404, "User not found");
       const enrollment: EnrollmentChallenge = {
         enrollmentId: randomId(),
@@ -187,15 +233,15 @@ export function registerWalletMfaRoutes(router: Router): Router {
 
   router.post(
     "/factors/wallet-mfa/enroll/prepare",
-    authGuard,
     wrap(async (req, res) => {
       const input = prepareSchema.parse(req.body);
+      const userId = await enrollmentUser(req, input.recoveryToken);
       const wallet = requireWalletProof(input.walletProofToken, "bind", req);
-      if (wallet.userId !== req.user!.userId) throw new AppError("AUTH_001", 401, "Wallet proof user mismatch");
+      if (wallet.userId !== userId) throw new AppError("AUTH_001", 401, "Wallet proof user mismatch");
       const raw = await getStore().take(enrollmentKey(input.enrollmentId));
       if (!raw) throw new AppError("AUTH_007", 410, "Wallet enrollment challenge expired or consumed");
       const enrollment = JSON.parse(raw) as EnrollmentChallenge;
-      if (enrollment.userId !== req.user!.userId || enrollment.address !== wallet.address) {
+      if (enrollment.userId !== userId || enrollment.address !== wallet.address) {
         throw new AppError("AUTH_004", 403, "Wallet enrollment context mismatch");
       }
       parseCiphertextEnvelope(input.ciphertext);
@@ -215,16 +261,16 @@ export function registerWalletMfaRoutes(router: Router): Router {
       }
 
       const existingByAddress = await prisma.walletBinding.findUnique({ where: { address: wallet.address } });
-      if (existingByAddress && existingByAddress.userId !== req.user!.userId) {
+      if (existingByAddress && existingByAddress.userId !== userId) {
         throw new AppError("AUTH_004", 409, "Wallet is already bound to another account");
       }
       const uidHash = sha256Hex(enrollment.uid);
       const initialStatus = chainClient.enabled ? FactorStatus.PendingChainConfirm : FactorStatus.Pending;
       const binding = await prisma.$transaction(async (tx) => {
         const nextBinding = await tx.walletBinding.upsert({
-          where: { userId: req.user!.userId },
+          where: { userId },
           update: { address: wallet.address, chainId: 300, status: "pending", confirmedAt: null, revokedAt: null },
-          create: { userId: req.user!.userId, address: wallet.address, chainId: 300, status: "pending" },
+          create: { userId, address: wallet.address, chainId: 300, status: "pending" },
         });
         await tx.walletCredentialBundle.upsert({
           where: { bindingId: nextBinding.id },
@@ -232,17 +278,21 @@ export function registerWalletMfaRoutes(router: Router): Router {
           create: { bindingId: nextBinding.id, ciphertext: input.ciphertext, scheme: "x25519-xsalsa20-poly1305", version: 1 },
         });
         await tx.factor.upsert({
-          where: { userId_type: { userId: req.user!.userId, type: FactorType.ZkPasswordless } },
+          where: { userId_type: { userId, type: FactorType.ZkPasswordless } },
           update: { status: initialStatus, commitment: input.commitment, label: enrollment.uid, circuitVersion: input.zkpassCircuitVersion, walletBindingId: nextBinding.id, chainTxHash: null, revokedAt: null, confirmedAt: null },
-          create: { userId: req.user!.userId, type: FactorType.ZkPasswordless, status: initialStatus, commitment: input.commitment, label: enrollment.uid, circuitVersion: input.zkpassCircuitVersion, walletBindingId: nextBinding.id },
+          create: { userId, type: FactorType.ZkPasswordless, status: initialStatus, commitment: input.commitment, label: enrollment.uid, circuitVersion: input.zkpassCircuitVersion, walletBindingId: nextBinding.id },
         });
         await tx.factor.upsert({
-          where: { userId_type: { userId: req.user!.userId, type: FactorType.ZkTotp } },
+          where: { userId_type: { userId, type: FactorType.ZkTotp } },
           update: { status: initialStatus, merkleRoot: input.merkleRoot, label: "zkAuth-300", circuitVersion: input.zkauthCircuitVersion, walletBindingId: nextBinding.id, chainTxHash: null, revokedAt: null, confirmedAt: null, lastUsedStep: null },
-          create: { userId: req.user!.userId, type: FactorType.ZkTotp, status: initialStatus, merkleRoot: input.merkleRoot, label: "zkAuth-300", circuitVersion: input.zkauthCircuitVersion, walletBindingId: nextBinding.id },
+          create: { userId, type: FactorType.ZkTotp, status: initialStatus, merkleRoot: input.merkleRoot, label: "zkAuth-300", circuitVersion: input.zkauthCircuitVersion, walletBindingId: nextBinding.id },
         });
         return nextBinding;
       });
+      if (input.recoveryToken) {
+        const recovery = verifyRecoveryToken(input.recoveryToken);
+        await getStore().del(walletRecoveryStoreKey(recovery.jti, "setup"));
+      }
       res.status(201).json({
         enrollmentId: binding.id,
         walletAddress: wallet.address,
@@ -377,6 +427,85 @@ export function registerWalletMfaRoutes(router: Router): Router {
     const tokens = await issueSession(user, req.ip ?? "unknown", req.get("user-agent") ?? "unknown");
     res.setHeader("Set-Cookie", `refreshToken=${tokens.refreshToken}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`);
     res.json({ accessToken: tokens.accessToken, user: { id: user.id, email: user.email, displayName: user.displayName, roles: user.roles } });
+  }));
+
+  router.post("/auth/recovery/start", wrap(async (req, res) => {
+    const input = recoveryStartSchema.parse(req.body);
+    const email = input.email.trim().toLowerCase();
+    const user = await prisma.user.findUnique({ where: { email } });
+    if (!user) throw new AppError("AUTH_001", 401, "Invalid recovery credentials");
+    const credential = await prisma.credential.findFirst({ where: { userId: user.id, type: "password" } });
+    if (!credential?.passwordHash || !(await verifyPassword(input.password, credential.passwordHash))) {
+      throw new AppError("AUTH_001", 401, "Invalid recovery credentials");
+    }
+    const codes = await prisma.recoveryCode.findMany({ where: { userId: user.id, factorId: null, usedAt: null } });
+    let matched: { id: string } | null = null;
+    for (const code of codes) {
+      if (await verifyRecoveryCode(input.recoveryCode.toUpperCase(), code.codeHash)) {
+        matched = code;
+        break;
+      }
+    }
+    if (!matched) throw new AppError("AUTH_001", 401, "Invalid recovery credentials");
+    const consumed = await prisma.recoveryCode.updateMany({
+      where: { id: matched.id, usedAt: null },
+      data: { usedAt: new Date() },
+    });
+    if (consumed.count !== 1) throw new AppError("AUTH_001", 401, "Recovery code already used");
+    await prisma.walletBinding.update({ where: { userId: user.id }, data: { status: "recovery_pending" } });
+    const recoveryToken = mintRecoveryToken({ userId: user.id });
+    const recovery = verifyRecoveryToken(recoveryToken);
+    await getStore().set(walletRecoveryStoreKey(recovery.jti, "rebind"), "1", FLOW_TTL_MS);
+    res.json({ recoveryToken, scope: "wallet:rebind" });
+  }));
+
+  router.post("/auth/recovery/rebind", wrap(async (req, res) => {
+    const input = recoveryRebindSchema.parse(req.body);
+    let recovery;
+    try {
+      recovery = verifyRecoveryToken(input.recoveryToken);
+    } catch {
+      throw new AppError("AUTH_001", 401, "Invalid wallet recovery token");
+    }
+    if (!await getStore().take(walletRecoveryStoreKey(recovery.jti, "rebind"))) {
+      throw new AppError("AUTH_001", 401, "Wallet recovery token expired or consumed");
+    }
+    const wallet = await consumeWalletProof(input.walletProofToken, "rebind", req);
+    if (wallet.userId !== recovery.userId) throw new AppError("AUTH_004", 403, "Recovery wallet user mismatch");
+    const binding = await prisma.walletBinding.findUnique({
+      where: { userId: recovery.userId },
+      include: { factors: true },
+    });
+    if (!binding || binding.status !== "recovery_pending") throw new AppError("AUTH_004", 409, "Wallet binding is not recoverable");
+    const zkp = binding.factors.find((factor: any) => factor.type === FactorType.ZkPasswordless);
+    const zkauth = binding.factors.find((factor: any) => factor.type === FactorType.ZkTotp);
+    if (chainClient.enabled) {
+      if (zkp?.commitment && await chainClient.commitmentRegistry.verify(zkp.commitment, binding.address) === true) {
+        await chainClient.commitmentRegistry.revoke(zkp.commitment, binding.address);
+      }
+      if (zkauth?.merkleRoot && await chainClient.merkleRootRegistry.verifyActiveRoot(zkauth.merkleRoot, binding.address) === true) {
+        await chainClient.merkleRootRegistry.revokeRoot(zkauth.merkleRoot, binding.address);
+      }
+      if (
+        (zkp?.commitment && await chainClient.commitmentRegistry.verify(zkp.commitment, binding.address) !== false) ||
+        (zkauth?.merkleRoot && await chainClient.merkleRootRegistry.verifyActiveRoot(zkauth.merkleRoot, binding.address) !== false)
+      ) throw new AppError("BLOCKCHAIN_002", 409, "Old wallet factors are still active on-chain");
+    }
+    await prisma.$transaction(async (tx) => {
+      await tx.walletCredentialBundle.delete({ where: { bindingId: binding.id } });
+      await tx.factor.updateMany({
+        where: { walletBindingId: binding.id, type: { in: [FactorType.ZkPasswordless, FactorType.ZkTotp] } },
+        data: { status: FactorStatus.Revoked, revokedAt: new Date(), confirmedAt: null },
+      });
+      await tx.walletBinding.update({
+        where: { id: binding.id },
+        data: { address: wallet.address, status: "pending", confirmedAt: null, revokedAt: null },
+      });
+    });
+    const setupToken = mintRecoveryToken({ userId: recovery.userId });
+    const setup = verifyRecoveryToken(setupToken);
+    await getStore().set(walletRecoveryStoreKey(setup.jti, "setup"), "1", FLOW_TTL_MS);
+    res.json({ status: "requires_enrollment", setupToken, walletAddress: wallet.address });
   }));
 
   return router;

@@ -24,7 +24,8 @@ const { prismaMock, verifyZkPass, verifyZkAuth, chainMock } = vi.hoisted(() => {
     walletBinding: { findUnique: vi.fn(), upsert: vi.fn(), update: vi.fn() },
     walletCredentialBundle: { upsert: vi.fn() },
     factor: { findMany: vi.fn(), upsert: vi.fn(), updateMany: vi.fn() },
-    recoveryCode: { deleteMany: vi.fn(), createMany: vi.fn() },
+    credential: { findFirst: vi.fn() },
+    recoveryCode: { findMany: vi.fn(), updateMany: vi.fn(), deleteMany: vi.fn(), createMany: vi.fn() },
     mfaChallenge: { updateMany: vi.fn() },
   };
   prismaMock.$transaction = vi.fn(async (callback: (tx: any) => unknown) => callback(prismaMock));
@@ -34,8 +35,8 @@ const { prismaMock, verifyZkPass, verifyZkAuth, chainMock } = vi.hoisted(() => {
     verifyZkAuth: vi.fn(),
     chainMock: {
       enabled: false,
-      commitmentRegistry: { verify: vi.fn() },
-      merkleRootRegistry: { verifyActiveRoot: vi.fn() },
+      commitmentRegistry: { verify: vi.fn(), revoke: vi.fn() },
+      merkleRootRegistry: { verifyActiveRoot: vi.fn(), revokeRoot: vi.fn() },
     },
   };
 });
@@ -57,6 +58,7 @@ import request from "supertest";
 import { errorMiddleware } from "./middleware/error.js";
 import { registerWalletMfaRoutes } from "./modules/wallet-mfa.js";
 import { sha256Hex, signAccessToken } from "./security.js";
+import { createRecoveryCodeHash, hashPassword } from "./security.js";
 import { getStore } from "./store.js";
 import { mintWalletProof, verifyWalletProof, walletProofStoreKey } from "./wallet-tokens.js";
 
@@ -81,7 +83,7 @@ function makeApp() {
   return app;
 }
 
-async function activeWalletProof(purpose: "bind" | "login") {
+async function activeWalletProof(purpose: "bind" | "login" | "rebind") {
   const token = mintWalletProof({
     purpose,
     userId: "user-1",
@@ -110,6 +112,8 @@ describe("wallet MFA enrollment and ordered login", () => {
     prismaMock.factor.updateMany.mockResolvedValue({ count: 2 });
     prismaMock.recoveryCode.deleteMany.mockResolvedValue({ count: 0 });
     prismaMock.recoveryCode.createMany.mockResolvedValue({ count: 8 });
+    prismaMock.recoveryCode.findMany.mockResolvedValue([]);
+    prismaMock.recoveryCode.updateMany.mockResolvedValue({ count: 1 });
     prismaMock.mfaChallenge.updateMany.mockResolvedValue({ count: 1 });
     prismaMock.session.create.mockResolvedValue({ id: "new-session" });
     prismaMock.user.update.mockResolvedValue({});
@@ -280,5 +284,56 @@ describe("wallet MFA enrollment and ordered login", () => {
       .set("User-Agent", "changed-after-signature")
       .send({ walletProofToken });
     expect(response.status).toBe(403);
+  });
+
+  it("uses password plus a one-time account recovery code without issuing an app session", async () => {
+    const app = makeApp();
+    prismaMock.user.findUnique.mockResolvedValue({ id: "user-1", email: "user@example.com" });
+    prismaMock.credential.findFirst.mockResolvedValue({ passwordHash: await hashPassword("CorrectPassword1!") });
+    prismaMock.recoveryCode.findMany.mockResolvedValue([
+      { id: "recovery-1", codeHash: await createRecoveryCodeHash("ABCD1234"), usedAt: null },
+    ]);
+    const response = await request(app)
+      .post("/v1/auth/recovery/start")
+      .send({ email: "user@example.com", password: "CorrectPassword1!", recoveryCode: "ABCD1234" });
+    expect(response.status).toBe(200);
+    expect(response.body.recoveryToken).toEqual(expect.any(String));
+    expect(response.body.accessToken).toBeUndefined();
+    expect(prismaMock.recoveryCode.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: "recovery-1", usedAt: null },
+      data: expect.objectContaining({ usedAt: expect.any(Date) }),
+    }));
+    expect(prismaMock.session.create).not.toHaveBeenCalled();
+  });
+
+  it("rebinds only with matching recovery and wallet proofs and returns a setup token", async () => {
+    const app = makeApp();
+    const { mintRecoveryToken, verifyRecoveryToken, walletRecoveryStoreKey } = await import("./wallet-tokens.js");
+    const recoveryToken = mintRecoveryToken({ userId: "user-1" });
+    const recovery = verifyRecoveryToken(recoveryToken);
+    await getStore().set(walletRecoveryStoreKey(recovery.jti, "rebind"), "1", 300_000);
+    const walletProofToken = await activeWalletProof("rebind");
+    prismaMock.walletBinding.findUnique.mockResolvedValue({
+      id: "binding-1", userId: "user-1", address: "0x1111111111111111111111111111111111111111", status: "recovery_pending",
+      factors: [
+        { id: "factor-zkp", type: "zk_passwordless", commitment: "111" },
+        { id: "factor-zkauth", type: "zk_totp", merkleRoot: "222" },
+      ],
+    });
+    prismaMock.walletCredentialBundle.delete = vi.fn().mockResolvedValue({});
+    const response = await request(app)
+      .post("/v1/auth/recovery/rebind")
+      .send({ recoveryToken, walletProofToken });
+    expect(response.status).toBe(200);
+    expect(response.body.setupToken).toEqual(expect.any(String));
+    expect(response.body.accessToken).toBeUndefined();
+    expect(prismaMock.walletCredentialBundle.delete).toHaveBeenCalledWith({ where: { bindingId: "binding-1" } });
+    expect(prismaMock.walletBinding.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ address, status: "pending" }),
+    }));
+    const enrollChallenge = await request(app)
+      .post("/v1/factors/wallet-mfa/enroll/challenge")
+      .send({ walletProofToken: await activeWalletProof("bind"), recoveryToken: response.body.setupToken });
+    expect(enrollChallenge.status).toBe(201);
   });
 });
