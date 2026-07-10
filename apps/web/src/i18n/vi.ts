@@ -272,6 +272,8 @@ export const vi: Dict = {
   "walletMfa.retryTransactions": "Thử lại giao dịch đang chờ",
   "walletMfa.continueApp": "Tiếp tục vào ứng dụng",
   "walletMfa.continueLogin": "Tiếp tục đăng nhập",
+  "walletMfa.statusLoadFailed": "Không thể tải trạng thái MFA ví.",
+  "walletMfa.statusRetry": "Thử lại",
   "enroll.totp.googleAuth": "Google Authenticator",
   "enroll.totp.googleAuthDesc": "Mật khẩu một lần theo thời gian để đăng nhập an toàn",
   "enroll.totp.generate": "Tạo mã QR",

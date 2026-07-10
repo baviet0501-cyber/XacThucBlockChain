@@ -30,6 +30,11 @@ test.beforeEach(async ({ page }) => {
     contentType: "application/json",
     body: JSON.stringify({ status: "ok" }),
   }));
+  await page.route("**/v1/factors", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ factors: [], mfaRequired: false }),
+  }));
 });
 
 test("wallet MFA API client uses the ordered enrollment and login endpoints", async ({ page }) => {
@@ -93,7 +98,7 @@ test("wallet MFA API client uses the ordered enrollment and login endpoints", as
 });
 
 test("legacy ZK enrollment routes redirect to the unified wallet wizard", async ({ page }) => {
-  for (const legacyPath of ["/enroll/zkpass", "/enroll/zkauth", "/zkpass"]) {
+  for (const legacyPath of ["/enroll/totp", "/enroll/zkpass", "/enroll/zkauth", "/zkpass"]) {
     await page.goto(legacyPath);
     await expect(page).toHaveURL(/\/enroll\/wallet-mfa$/);
     await expect(page.getByRole("heading", { name: /wallet-bound mfa/i })).toBeVisible();

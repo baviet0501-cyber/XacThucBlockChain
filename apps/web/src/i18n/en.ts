@@ -269,6 +269,8 @@ export const en = {
   "walletMfa.retryTransactions": "Retry pending transaction",
   "walletMfa.continueApp": "Continue to app",
   "walletMfa.continueLogin": "Continue to sign in",
+  "walletMfa.statusLoadFailed": "Unable to load Wallet MFA status.",
+  "walletMfa.statusRetry": "Retry",
   "enroll.totp.googleAuth": "Google Authenticator",
   "enroll.totp.googleAuthDesc": "Time-based one-time passwords for secure login",
   "enroll.totp.generate": "Generate QR code",
