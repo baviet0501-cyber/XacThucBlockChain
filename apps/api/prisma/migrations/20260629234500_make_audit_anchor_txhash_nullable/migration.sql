@@ -1,0 +1,2 @@
+ALTER TABLE "AuditAnchor"
+ALTER COLUMN "txHash" DROP NOT NULL;

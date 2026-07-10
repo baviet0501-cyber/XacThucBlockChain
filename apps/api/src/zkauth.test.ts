@@ -89,6 +89,28 @@ describe("zkAuth Service", () => {
       );
       expect(valid).toBe(false);
     });
+
+    it("should reject a valid proof when expected root does not match challenge root", () => {
+      const code = "123456";
+      const timestep = Math.floor(Date.now() / 30000);
+      const expectedLeaf = sha256Hex(code + ":" + timestep);
+      const leaves = [expectedLeaf];
+      for (let i = 1; i < 8; i++) {
+        leaves.push(sha256Hex(`tree-leaf-${i}`));
+      }
+
+      const tree = buildMerkleTree(leaves);
+      const proof = generateMerkleProof(tree, 0);
+      const otherTree = buildMerkleTree([
+        sha256Hex("other-1"),
+        sha256Hex("other-2"),
+      ]);
+
+      expect(verifyMerkleProof(proof)).toBe(true);
+      expect(
+        verifyZkAuthProof(proof, otherTree.root, code, timestep)
+      ).toBe(false);
+    });
   });
 
   describe("generateStubMerkleProof", () => {

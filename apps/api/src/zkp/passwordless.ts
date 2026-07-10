@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256Hex, randomToken } from "../security.js";
+import { config } from "../config.js";
 import { AppError } from "@blockchain-mfa/shared";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -23,6 +24,10 @@ export interface ZKPassPublicSignals {
   nonce: string;
 }
 
+const FIELD_PRIME = BigInt(
+  "21888242871839275222246405745257275088548364400416034343698204186575808495617"
+);
+
 // ─── Verification Key ───────────────────────────────
 
 let _vKey: any = null;
@@ -33,8 +38,11 @@ function getVerificationKey(): any {
   // Look for verification_key.json in multiple locations
   const possiblePaths = [
     path.join(__dirname, "../../../zkp/build/verification_key.json"),
+    path.join(__dirname, "../../../zkp/verification_key.json"),
     path.join(process.cwd(), "zkp/build/verification_key.json"),
+    path.join(process.cwd(), "zkp/verification_key.json"),
     path.join(process.cwd(), "../../zkp/build/verification_key.json"),
+    path.join(process.cwd(), "../../zkp/verification_key.json"),
   ];
 
   for (const p of possiblePaths) {
@@ -44,9 +52,14 @@ function getVerificationKey(): any {
     }
   }
 
-  // No verification key found — return null (will use stub verification)
-  console.warn("⚠️  ZK verification key not found. Using stub verification.");
+  // No verification key found. Dev may still use stub verification; every
+  // non-dev path must fail closed.
+  console.warn("⚠️  ZK verification key not found.");
   return null;
+}
+
+export function hasVerificationKey(): boolean {
+  return Boolean(getVerificationKey());
 }
 
 // ─── Key Derivation ─────────────────────────────────
@@ -58,9 +71,27 @@ function getVerificationKey(): any {
 export function derivePrivateKey(uid: string, masterSecret: string): string {
   const hash = sha256Hex(uid + ":" + masterSecret);
   // Convert to field element (mod BN128 field prime)
-  const fieldPrime = BigInt("21888242871839275222246405745257275088548364400416034343698204186575808495617");
-  const keyBigInt = BigInt("0x" + hash) % fieldPrime;
+  const keyBigInt = BigInt("0x" + hash) % FIELD_PRIME;
   return keyBigInt.toString();
+}
+
+function canonicalizeUid(uid: string): string {
+  return uid.trim().toLowerCase();
+}
+
+export function normalizeUidToField(uid: string): string {
+  const digest = sha256Hex(canonicalizeUid(uid));
+  return (BigInt("0x" + digest) % FIELD_PRIME).toString();
+}
+
+export function isDecimalFieldElement(value: string): boolean {
+  if (!/^(0|[1-9]\d*)$/.test(value)) return false;
+  try {
+    const asBigInt = BigInt(value);
+    return asBigInt >= 0n && asBigInt < FIELD_PRIME;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -94,18 +125,45 @@ export async function verifyZKPassProof(
   nonce: string,
   expectedCommitment: string
 ): Promise<boolean> {
+  const stubProof = isStubProof(proof);
+
+  if (config.isRealZkPassProofMode && stubProof) {
+    return false;
+  }
+
+  if (config.allowDevStubs && !config.isStrictBlockchainMode && stubProof) {
+    return stubVerify(proof, uid, nonce, expectedCommitment);
+  }
+
   const vKey = getVerificationKey();
 
-  // If no verification key, use stub (for development)
+  // If no verification key, allow stub only in explicit development mode.
   if (!vKey) {
+    if (!config.allowDevStubs) {
+      throw new AppError("ZK_001", 503, "ZK verification key is required outside development");
+    }
+    if (config.isStrictBlockchainMode) {
+      throw new AppError("ZK_001", 503, "ZK verification key is required in strict blockchain mode");
+    }
     return stubVerify(proof, uid, nonce, expectedCommitment);
   }
 
   try {
     const publicSignals = proof.pub_signals;
 
-    // The public signals are [commitment, authHash] (outputs of the circuit)
-    if (publicSignals.length < 2) {
+    if (publicSignals.length < 4) {
+      return false;
+    }
+
+    if (!isDecimalFieldElement(expectedCommitment) || publicSignals[0] !== expectedCommitment) {
+      return false;
+    }
+
+    if (publicSignals[2] !== normalizeUidToField(uid)) {
+      return false;
+    }
+
+    if (!isDecimalFieldElement(nonce) || publicSignals[3] !== nonce) {
       return false;
     }
 
@@ -121,6 +179,19 @@ export async function verifyZKPassProof(
     console.error("ZK proof verification error:", err);
     return false;
   }
+}
+
+function isStubProof(proof: ZKPassProof): boolean {
+  return (
+    proof.pi_a[0] === "0" &&
+    proof.pi_a[1] === "0" &&
+    proof.pi_b[0][0] === "0" &&
+    proof.pi_b[0][1] === "0" &&
+    proof.pi_b[1][0] === "0" &&
+    proof.pi_b[1][1] === "0" &&
+    proof.pi_c[0] === "0" &&
+    proof.pi_c[1] === "0"
+  );
 }
 
 // ─── Stub Verification (Development) ────────────────

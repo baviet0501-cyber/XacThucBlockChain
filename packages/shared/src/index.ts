@@ -16,6 +16,9 @@ export enum FactorType {
 
 export enum FactorStatus {
   Pending = "pending",
+  PendingChainConfirm = "pending_chain_confirm",
+  PendingRevoke = "pending_revoke",
+  ChainFailed = "chain_failed",
   Active = "active",
   Revoked = "revoked",
 }
@@ -117,7 +120,8 @@ export interface ZkProofData {
 export interface MerkleProofData {
   leafHash: string;
   branchHashes: string[];
-  path: number[];
+  pathIndices: number[];
+  root: string;
 }
 
 export interface AuthTokens {
@@ -154,6 +158,9 @@ export interface AuditStatsResponse {
   anchoredCount: number;
   simulatedCount: number;
   failedCount: number;
+  retryDueCount: number;
+  retryScheduledCount: number;
+  queuedCount: number;
   eventsByType: Record<string, number>;
   eventsByDay: Array<{ date: string; count: number }>;
 }
@@ -192,7 +199,7 @@ export interface VerifyChallengeRequest {
 }
 
 export interface RefreshRequest {
-  refreshToken: string;
+  refreshToken?: string;
 }
 
 export interface TotpEnrollRequest {
@@ -214,17 +221,27 @@ export interface ZkPassEnrollRequest {
 
 export interface ZkAuthEnrollRequest {
   merkleRoot: string;
-  treeStorageUri: string;
+  baseStep: number;
   circuitVersion: string;
   verifierAddress?: string;
-  totpSecret?: string;
-  otpauthUri?: string;
-  chainId: number;
+}
+
+export interface ZkAuthEnrollResponse {
+  factorId: string;
+  status: FactorStatus;
+  confirmationNonce: string;
+}
+
+export interface ZkAuthTreeResponse {
+  factorId: string;
+  merkleRoot: string | null;
+  storageUri: string | null;
 }
 
 export interface ZkAuthConfirmRequest {
   factorId: string;
-  token: string;
+  timestep: number;
+  proof: ZkProofData;
 }
 
 export interface ZkPassChallengeRequest {
@@ -249,7 +266,6 @@ export type LoginResponse =
   | {
       status: "authenticated";
       accessToken: string;
-      refreshToken: string;
       user: PublicUser;
     };
 
@@ -259,7 +275,10 @@ export interface RegisterResponse {
   // Tokens issued immediately so the freshly registered user can call
   // authenticated routes (e.g. /factors/totp/confirm) without re-logging in.
   accessToken?: string;
-  refreshToken?: string;
+}
+
+export interface RefreshResponse {
+  accessToken: string;
 }
 
 export interface HealthResponse {
@@ -278,6 +297,10 @@ export const TOTP_WINDOW = 1;
 export const RECOVERY_CODES_COUNT = 8;
 export const CHALLENGE_TTL_MINUTES = 5;
 export const SESSION_TTL_DAYS = 30;
+
+export function normalizeZkPassUid(uid: string): string {
+  return uid.trim().toLowerCase();
+}
 export const MAX_MFA_ATTEMPTS = 5;
 export const RATE_LIMIT_WINDOW_MS = 60_000;
 export const RATE_LIMIT_MAX_REQUESTS = 300;

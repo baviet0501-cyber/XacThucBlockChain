@@ -23,6 +23,9 @@ enum FactorType {
 
 enum FactorStatus {
   pending
+  pending_chain_confirm
+  pending_revoke
+  chain_failed
   active
   revoked
 }
@@ -179,6 +182,9 @@ model AuthEvent {
 
   // Blockchain
   anchorStatus      AuditAnchorStatus @default(queued)
+  anchorAttempts    Int               @default(0)
+  lastAnchorAttemptAt DateTime?
+  nextAnchorAttemptAt DateTime?
   txHash            String?
   blockNumber       Int?
   chainId           Int?
@@ -195,6 +201,7 @@ model AuthEvent {
   @@index([actorUserId])
   @@index([createdAt])
   @@index([anchorStatus])
+  @@index([anchorStatus, nextAnchorAttemptAt])
   @@index([eventType])
 }
 
@@ -202,7 +209,7 @@ model AuditAnchor {
   id              String    @id @default(uuid())
   authEventId     String    @unique
   mode            String
-  txHash          String
+  txHash          String?
   blockNumber     Int?
   chainId         Int?
   contractAddress String?

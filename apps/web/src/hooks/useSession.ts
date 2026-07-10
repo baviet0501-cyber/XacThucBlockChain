@@ -1,11 +1,30 @@
 import { useState, useEffect, useCallback } from "react";
 import { PublicUser, UserRole } from "@blockchain-mfa/shared";
-import { authApi } from "../api";
+import { authApi, setAccessToken } from "../api";
 
 interface AuthState {
   user: PublicUser | null;
   loading: boolean;
   error: string | null;
+}
+
+let refreshPromise: Promise<string | null> | null = null;
+
+function refreshAccessToken() {
+  refreshPromise ??= authApi
+    .refresh()
+    .then(({ accessToken }) => {
+      setAccessToken(accessToken);
+      return accessToken;
+    })
+    .catch(() => {
+      setAccessToken(null);
+      return null;
+    })
+    .finally(() => {
+      refreshPromise = null;
+    });
+  return refreshPromise;
 }
 
 export function useSession() {
@@ -15,44 +34,44 @@ export function useSession() {
     error: null,
   });
 
-  const token = localStorage.getItem("accessToken");
-
   const fetchUser = useCallback(async () => {
-    if (!token) {
-      setState({ user: null, loading: false, error: null });
-      return;
-    }
-
     try {
       const data = await authApi.me();
       setState({ user: data.user, loading: false, error: null });
     } catch {
-      localStorage.removeItem("accessToken");
-      localStorage.removeItem("refreshToken");
+      setAccessToken(null);
       setState({ user: null, loading: false, error: null });
     }
-  }, [token]);
+  }, []);
 
   useEffect(() => {
-    fetchUser();
+    let active = true;
+    refreshAccessToken()
+      .then((accessToken) => {
+        if (!active) return;
+        if (!accessToken) {
+          setState({ user: null, loading: false, error: null });
+          return;
+        }
+        return fetchUser();
+      });
+    return () => {
+      active = false;
+    };
   }, [fetchUser]);
 
-  const setTokens = (accessToken: string, refreshToken: string) => {
-    localStorage.setItem("accessToken", accessToken);
-    localStorage.setItem("refreshToken", refreshToken);
-    // Re-fetch user
-    setState((prev) => ({ ...prev, loading: true }));
+  const setTokens = (accessToken: string, user: PublicUser) => {
+    setAccessToken(accessToken);
+    setState({ user, loading: false, error: null });
   };
 
   const logout = async () => {
-    const refreshToken = localStorage.getItem("refreshToken");
     try {
-      await authApi.logout(refreshToken ?? undefined);
+      await authApi.logout();
     } catch {
       // Ignore errors on logout
     }
-    localStorage.removeItem("accessToken");
-    localStorage.removeItem("refreshToken");
+    setAccessToken(null);
     setState({ user: null, loading: false, error: null });
   };
 

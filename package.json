@@ -14,12 +14,16 @@
     "dev:contracts": "npm run dev -w apps/contracts",
     "build": "npm run build -w packages/shared && npm run build -w apps/api && npm run build -w apps/web",
     "build:contracts": "npm run build -w apps/contracts",
+    "release:preflight": "node scripts/release-preflight.mjs",
     "db:generate": "npm run db:generate -w apps/api",
     "db:migrate": "npm run db:migrate -w apps/api",
     "db:seed": "npm run db:seed -w apps/api",
     "test": "npm run test -w apps/api",
+    "test:browser": "npm run test:browser -w apps/web",
     "test:contracts": "npm run test -w apps/contracts",
-    "lint": "tsc --noEmit",
+    "zk:setup:zkauth": "npm --prefix zkp run setup:zkauth",
+    "zk:test:zkauth": "npm --prefix zkp run test:zkauth",
+    "lint": "npm run build -w packages/shared && npm run lint --workspaces --if-present",
     "postinstall": "node scripts/patch-zksync-solc.cjs"
   },
   "devDependencies": {
@@ -28,6 +32,7 @@
   },
   "dependencies": {
     "circomlib": "^2.0.5",
+    "circomlibjs": "^0.1.7",
     "snarkjs": "^0.7.6"
   }
 }

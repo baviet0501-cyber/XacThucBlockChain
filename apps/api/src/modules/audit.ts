@@ -1,15 +1,12 @@
-import { Router, Request, Response, NextFunction } from "express";
+import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../db/prisma.js";
 import { authGuard } from "../middleware/auth.js";
+import { wrap } from "../middleware/async.js";
+import { reconcileAuditAnchors } from "./audit-anchor.js";
 import {
   AppError,
 } from "@blockchain-mfa/shared";
-
-const wrap =
-  (fn: (req: Request, res: Response, next: NextFunction) => Promise<void>) =>
-  (req: Request, res: Response, next: NextFunction) =>
-    fn(req, res, next).catch(next);
 
 const eventsQuerySchema = z.object({
   page: z.coerce.number().int().positive().default(1),
@@ -22,6 +19,9 @@ const eventsQuerySchema = z.object({
 });
 
 export function registerAuditRoutes(router: Router): Router {
+  const isAdminRequest = (req: { user?: { roles?: string[] } }) =>
+    req.user?.roles?.includes("admin") || req.user?.roles?.includes("owner");
+
   // ── Latest events (paginated) ────────────────────
   router.get(
     "/audit/events",
@@ -42,7 +42,7 @@ export function registerAuditRoutes(router: Router): Router {
       }
 
       // Admin can see all events, regular users see only their own
-      const isAdmin = req.user?.roles?.includes("admin") || req.user?.roles?.includes("owner");
+      const isAdmin = isAdminRequest(req);
       if (!isAdmin) {
         where.actorUserId = req.user!.userId;
       }
@@ -99,6 +99,11 @@ export function registerAuditRoutes(router: Router): Router {
         throw new AppError("AUTH_001", 404, "Event not found");
       }
 
+      const isAdmin = isAdminRequest(req);
+      if (!isAdmin && event.actorUserId !== req.user!.userId) {
+        throw new AppError("AUTH_001", 404, "Event not found");
+      }
+
       res.json({
         event: {
           id: event.id,
@@ -134,10 +139,11 @@ export function registerAuditRoutes(router: Router): Router {
     "/audit/stats",
     authGuard,
     wrap(async (req, res) => {
-      const isAdmin = req.user?.roles?.includes("admin") || req.user?.roles?.includes("owner");
+      const isAdmin = isAdminRequest(req);
       const userFilter = isAdmin ? {} : { actorUserId: req.user!.userId };
+      const now = new Date();
 
-      const [totalEvents, successCount, failureCount, anchoredCount, simulatedCount, failedAnchor] =
+      const [totalEvents, successCount, failureCount, anchoredCount, simulatedCount, failedAnchor, retryDueCount, retryScheduledCount, queuedCount] =
         await Promise.all([
           prisma.authEvent.count({ where: userFilter }),
           prisma.authEvent.count({
@@ -154,6 +160,26 @@ export function registerAuditRoutes(router: Router): Router {
           }),
           prisma.authEvent.count({
             where: { ...userFilter, anchorStatus: "failed" },
+          }),
+          prisma.authEvent.count({
+            where: {
+              ...userFilter,
+              anchorStatus: { in: ["queued", "failed"] },
+              OR: [
+                { nextAnchorAttemptAt: null },
+                { nextAnchorAttemptAt: { lte: now } },
+              ],
+            },
+          }),
+          prisma.authEvent.count({
+            where: {
+              ...userFilter,
+              anchorStatus: { in: ["queued", "failed"] },
+              nextAnchorAttemptAt: { gt: now },
+            },
+          }),
+          prisma.authEvent.count({
+            where: { ...userFilter, anchorStatus: "queued" },
           }),
         ]);
 
@@ -195,9 +221,29 @@ export function registerAuditRoutes(router: Router): Router {
         anchoredCount,
         simulatedCount,
         failedCount: failedAnchor,
+        retryDueCount,
+        retryScheduledCount,
+        queuedCount,
         eventsByType,
         eventsByDay,
       });
+    })
+  );
+
+  router.post(
+    "/audit/reconcile",
+    authGuard,
+    wrap(async (req, res) => {
+      if (!isAdminRequest(req)) {
+        throw new AppError("AUTH_001", 403, "Admin access required");
+      }
+
+      const limit = Math.min(
+        Math.max(Number((req.body as { limit?: number } | undefined)?.limit ?? 25), 1),
+        100
+      );
+      const summary = await reconcileAuditAnchors(limit);
+      res.json({ status: "ok", ...summary });
     })
   );
 

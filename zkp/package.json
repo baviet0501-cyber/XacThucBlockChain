@@ -4,12 +4,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "setup": "bash scripts/setup-zkpass.sh",
-    "build": "bash scripts/compile-circuit.sh",
-    "test": "node scripts/test-circuit.js"
+    "setup": "node scripts/setup.mjs",
+    "test": "node scripts/test-circuit.mjs",
+    "setup:zkauth": "node scripts/setup-zkauth.mjs",
+    "test:zkauth": "node scripts/test-zkauth-circuit.mjs"
   },
   "dependencies": {
     "circomlib": "^2.0.5",
+    "circomlibjs": "^0.1.7",
     "snarkjs": "^0.7.5"
   }
 }

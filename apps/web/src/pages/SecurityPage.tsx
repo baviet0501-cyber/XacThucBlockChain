@@ -21,18 +21,29 @@ import { Badge } from "../components/ui/Badge";
 import { EmptyState } from "../components/ui/EmptyState";
 import { Skeleton } from "../components/ui/Skeleton";
 import { toast } from "../components/ui/Toast";
-import { factorApi } from "../api";
+import { blockchainApi, factorApi } from "../api";
 import type { FactorInfo } from "@blockchain-mfa/shared";
 import { useI18n } from "../hooks/useI18n";
 import type { LocaleKey } from "../i18n/en";
 import { cn } from "../lib/cn";
+import type { BlockchainStatusResponse } from "@blockchain-mfa/shared";
+
+const KNOWN_TESTNET_CHAIN_IDS = new Set([300, 11155111, 11155420, 17000, 80002, 421614, 84532]);
+
+function isKnownTestnetChain(chainId: number | null) {
+  return chainId !== null && KNOWN_TESTNET_CHAIN_IDS.has(chainId);
+}
 
 export function SecurityPage() {
+  const POLL_INTERVAL_MS = 4000;
   const navigate = useNavigate();
   const { t } = useI18n();
   const [factors, setFactors] = useState<FactorInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [revoking, setRevoking] = useState<string | null>(null);
+  const [blockchainStatus, setBlockchainStatus] = useState<BlockchainStatusResponse | null>(null);
+  const [zkauthTreeMissing, setZkauthTreeMissing] = useState(false);
+  const zkpassRealProofs = import.meta.env.VITE_ZKPASS_REAL_PROOFS === "true";
 
   const fetchFactors = async () => {
     try {
@@ -48,6 +59,48 @@ export function SecurityPage() {
   useEffect(() => {
     fetchFactors();
   }, []);
+
+  useEffect(() => {
+    blockchainApi
+      .status()
+      .then(setBlockchainStatus)
+      .catch(() => {
+        setBlockchainStatus(null);
+      });
+  }, []);
+
+  useEffect(() => {
+    const hasPendingBlockchainFactor = factors.some(
+      (factor) =>
+        factor.status === "pending_chain_confirm" ||
+        factor.status === "pending_revoke"
+    );
+    if (!hasPendingBlockchainFactor) return;
+    const timer = window.setInterval(() => {
+      void fetchFactors();
+    }, POLL_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [factors]);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const hasActiveZkAuth = factors.some(
+        (factor) => factor.type === "zk_totp" && factor.status === "active"
+      );
+      if (!hasActiveZkAuth) {
+        if (active) setZkauthTreeMissing(false);
+        return;
+      }
+      const { hasStoredZkAuthTree } = await import("../zkp/zkauth");
+      if (active) {
+        setZkauthTreeMissing(!hasStoredZkAuthTree());
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [factors]);
 
   const handleRevoke = async (id: string) => {
     setRevoking(id);
@@ -101,7 +154,68 @@ export function SecurityPage() {
     }
   };
 
+  const getStatusLabelKey = (status: FactorInfo["status"]): LocaleKey => {
+    switch (status) {
+      case "active":
+        return "security.statusActive";
+      case "pending":
+        return "security.statusPending";
+      case "pending_chain_confirm":
+        return "security.statusPendingChainConfirm";
+      case "pending_revoke":
+        return "security.statusPendingRevoke";
+      case "chain_failed":
+        return "security.statusChainFailed";
+      default:
+        return "security.statusRevoked";
+    }
+  };
+
+  const getStatusVariant = (status: FactorInfo["status"]) => {
+    switch (status) {
+      case "active":
+        return "success";
+      case "pending":
+      case "pending_chain_confirm":
+      case "pending_revoke":
+        return "warning";
+      default:
+        return "danger";
+    }
+  };
+
+  const getStatusHintKey = (status: FactorInfo["status"]): LocaleKey | null => {
+    switch (status) {
+      case "pending_chain_confirm":
+        return "security.statusHint.pending_chain_confirm";
+      case "pending_revoke":
+        return "security.statusHint.pending_revoke";
+      case "chain_failed":
+        return "security.statusHint.chain_failed";
+      default:
+        return null;
+    }
+  };
+
   const activeCount = factors.filter((f) => f.status === "active").length;
+  const failedFactors = factors.filter((f) => f.status === "chain_failed");
+  const chainBadgeKey: LocaleKey = blockchainStatus?.connected && isKnownTestnetChain(blockchainStatus.chainId)
+    ? "demo.badge.testnet"
+    : blockchainStatus?.anchorMode === "evm"
+      ? "demo.badge.evm"
+      : "demo.badge.blockchain";
+  const getEnrollRoute = (type: string) => {
+    switch (type) {
+      case "totp":
+        return "/enroll/totp";
+      case "zk_passwordless":
+        return "/enroll/zkpass";
+      case "zk_totp":
+        return "/enroll/zkauth";
+      default:
+        return "/enroll/totp";
+    }
+  };
 
   return (
     <div className="space-y-8 animate-fade-in">
@@ -110,6 +224,124 @@ export function SecurityPage() {
         <h1 className="text-title text-text">{t("security.title")}</h1>
         <p className="mt-1 text-sm text-text-muted">{t("security.subtitle")}</p>
       </div>
+
+      {blockchainStatus && (
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>{t("security.blockchainStatus")}</CardTitle>
+              <CardDescription>
+                {t("security.blockchainStatusDesc")}
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Badge
+                variant={blockchainStatus.connected ? "success" : "warning"}
+                dot
+                size="sm"
+              >
+                {blockchainStatus.connected
+                  ? t("security.chainConnected")
+                  : blockchainStatus.anchorMode === "simulated"
+                    ? t("security.chainSimulated")
+                    : t("security.chainOffline")}
+              </Badge>
+              <Badge
+                variant={chainBadgeKey === "demo.badge.testnet" ? "info" : "neutral"}
+                size="sm"
+              >
+                {t(chainBadgeKey)}
+              </Badge>
+            </div>
+          </CardHeader>
+          <div className="mb-3 flex flex-wrap gap-2">
+            <Badge variant={zkpassRealProofs ? "success" : "warning"} size="sm">
+              {zkpassRealProofs
+                ? t("demo.badge.zkpassRealProof")
+                : t("demo.badge.zkpassSimulatedProof")}
+            </Badge>
+            {zkpassRealProofs && <Badge variant="neutral" size="sm">{t("demo.badge.zkpassStubDisabled")}</Badge>}
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <StatusStat
+              label={t("security.blockchainMode")}
+              value={blockchainStatus.anchorMode}
+            />
+            <StatusStat
+              label={t("security.blockchainContracts")}
+              value={String(blockchainStatus.contracts.length)}
+            />
+            <StatusStat
+              label={t("security.blockchainHeight")}
+              value={blockchainStatus.blockNumber?.toString() ?? "—"}
+            />
+          </div>
+        </Card>
+      )}
+
+      {failedFactors.length > 0 && (
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>{t("security.failedFactors")}</CardTitle>
+              <CardDescription>
+                {t("security.failedFactorsDesc")}
+              </CardDescription>
+            </div>
+            <Badge variant="danger" dot size="sm">
+              {failedFactors.length}
+            </Badge>
+          </CardHeader>
+          <div className="space-y-3">
+            {failedFactors.map((factor) => (
+              <div
+                key={`failed-${factor.id}`}
+                className="flex items-start justify-between rounded-xl border border-danger-200 bg-danger-50/60 p-4 dark:border-danger-500/20 dark:bg-danger-500/5"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-text">
+                    {factor.label || factor.type}
+                  </p>
+                  <p className="mt-1 text-caption text-text-muted">
+                    {t(getFactorDescKey(factor.type))}
+                  </p>
+                  <p className="mt-2 text-micro text-text-subtle">
+                    {t("security.statusHint.chain_failed")}
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => navigate(getEnrollRoute(factor.type))}
+                >
+                  {t("security.retryEnroll")}
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      {zkauthTreeMissing && (
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>{t("security.zkauthRecoveryTitle")}</CardTitle>
+              <CardDescription>
+                {t("security.zkauthRecoveryDesc")}
+              </CardDescription>
+            </div>
+            <Badge variant="warning" dot size="sm">
+              {t("security.statusPending")}
+            </Badge>
+          </CardHeader>
+          <div className="flex flex-col gap-3 rounded-xl border border-accent-yellow-200 bg-accent-yellow-50/60 p-4 dark:border-accent-yellow-500/20 dark:bg-accent-yellow-500/10 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-text-muted">
+              {t("security.zkauthRecoveryHint")}
+            </p>
+          </div>
+        </Card>
+      )}
 
       {/* Factors */}
       <Card>
@@ -166,26 +398,21 @@ export function SecurityPage() {
                         {f.label || f.type}
                       </p>
                       <Badge
-                        variant={
-                          f.status === "active"
-                            ? "success"
-                            : f.status === "pending"
-                              ? "warning"
-                              : "danger"
-                        }
+                        variant={getStatusVariant(f.status)}
                         dot
                         size="sm"
                       >
-                        {f.status === "active"
-                          ? t("security.statusActive")
-                          : f.status === "pending"
-                            ? t("security.statusPending")
-                            : f.status}
+                        {t(getStatusLabelKey(f.status))}
                       </Badge>
                     </div>
                     <p className="mt-0.5 text-caption text-text-muted">
                       {t(getFactorDescKey(f.type))}
                     </p>
+                    {getStatusHintKey(f.status) && (
+                      <p className="mt-1 text-micro text-text-subtle">
+                        {t(getStatusHintKey(f.status)!)}
+                      </p>
+                    )}
                     {f.confirmedAt && (
                       <p className="mt-1 text-micro text-text-subtle">
                         {t("security.confirmedOn", {
@@ -245,6 +472,17 @@ export function SecurityPage() {
           />
         </div>
       </Card>
+    </div>
+  );
+}
+
+function StatusStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-xl border border-border-default bg-surface-card-hover p-4">
+      <p className="text-micro uppercase tracking-wide text-text-subtle">
+        {label}
+      </p>
+      <p className="mt-1 text-sm font-semibold text-text">{value}</p>
     </div>
   );
 }

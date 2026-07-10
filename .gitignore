@@ -3,6 +3,8 @@ dist/
 build/
 .vite/
 coverage/
+test-results/
+playwright-report/
 *.tsbuildinfo
 
 # Local environment and secrets
@@ -33,6 +35,7 @@ apps/contracts/cache-zk/
 apps/contracts/typechain-types/
 apps/contracts/ignition/deployments/
 apps/contracts/deployments-zk/
+apps/contracts/deployments/*.api.env
 
 # ZK circuits
 zkp/**/*.ptau
@@ -40,6 +43,10 @@ zkp/**/*.zkey
 zkp/**/*.wasm
 zkp/**/*.r1cs
 zkp/**/*.sym
+zkp/build/
+
+# Local CLI binaries (circom 2.x download)
+scripts/bin/
 
 # IDE
 .codegraph/

@@ -25,7 +25,7 @@ import type { FactorInfo } from "@blockchain-mfa/shared";
 import { cn } from "../lib/cn";
 
 interface LoginPageProps {
-  onLogin: (accessToken: string, refreshToken: string) => void;
+  onLogin: (accessToken: string, user: import("@blockchain-mfa/shared").PublicUser) => void;
 }
 
 /** 6-box OTP input that auto-advances. */
@@ -149,10 +149,12 @@ export function LoginPage({ onLogin }: LoginPageProps) {
   const [factors, setFactors] = useState<FactorInfo[]>([]);
   const [mfaToken, setMfaToken] = useState("");
   const [zkpassInput, setZkpassInput] = useState("");
+  const [zkauthPassphrase, setZkauthPassphrase] = useState("");
   const [showZkpass, setShowZkpass] = useState(false);
   const [selectedFactor, setSelectedFactor] = useState<string>("");
   const [mfaLoading, setMfaLoading] = useState(false);
   const [selectedFactorType, setSelectedFactorType] = useState<string>("");
+  const [mfaError, setMfaError] = useState("");
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -163,13 +165,14 @@ export function LoginPage({ onLogin }: LoginPageProps) {
       const result = await authApi.login({ email, password });
 
       if (result.status === "requires_mfa") {
-        setChallengeId(result.challengeId);
-        setFactors(result.factors);
-        setSelectedFactor(result.factors[0]?.id || "");
-        setSelectedFactorType(result.factors[0]?.type || "");
-        setLoading(false);
+          setChallengeId(result.challengeId);
+          setFactors(result.factors);
+          setSelectedFactor(result.factors[0]?.id || "");
+          setSelectedFactorType(result.factors[0]?.type || "");
+          setMfaError("");
+          setLoading(false);
       } else if (result.status === "authenticated") {
-        onLogin(result.accessToken, result.refreshToken);
+        onLogin(result.accessToken, result.user);
         toast(t("login.success"), "success");
         navigate("/");
       }
@@ -183,34 +186,65 @@ export function LoginPage({ onLogin }: LoginPageProps) {
   const handleMfaVerify = async (e: React.FormEvent) => {
     e.preventDefault();
     setMfaLoading(true);
+    setMfaError("");
 
     try {
-      let merkleProof: any = undefined;
       let proofData: any = undefined;
       let token = mfaToken;
 
       if (selectedFactorType === "zk_totp") {
-        const { generateMerkleProofFromTree } = await import("../zkp/zkauth");
-        const treeJson = localStorage.getItem("zkauth:tree");
-        if (treeJson) {
-          merkleProof = await generateMerkleProofFromTree(treeJson, mfaToken);
-          if (!merkleProof) {
-            toast(t("login.verifyFailed"), "error");
-            setMfaLoading(false);
-            return;
-          }
+        if (zkauthPassphrase.length < 12) {
+          setMfaError(t("login.zkauthPassphraseRequired"));
+          setMfaLoading(false);
+          return;
         }
+        const { generateZkAuthProofFromTree, getStoredZkAuthTree } = await import("../zkp/zkauth");
+        const treeJson = await getStoredZkAuthTree(zkauthPassphrase);
+        if (!treeJson) {
+          setMfaError(t("login.zkauthTreeMissing"));
+          setMfaLoading(false);
+          return;
+        }
+        const challengeRes = await fetch(`/v1/zkauth/challenge`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ challengeId, factorId: selectedFactor }),
+        });
+        if (!challengeRes.ok) {
+          toast(t("login.verifyFailed"), "error");
+          setMfaLoading(false);
+          return;
+        }
+        const challenge = await challengeRes.json();
+        const zkAuthProof = await generateZkAuthProofFromTree(treeJson, mfaToken, challenge);
+        if (!zkAuthProof) {
+          toast(t("login.verifyFailed"), "error");
+          setMfaLoading(false);
+          return;
+        }
+        const verifyRes = await fetch(`/v1/zkauth/verify`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            challengeId,
+            factorId: selectedFactor,
+            timestep: zkAuthProof.timestep,
+            proof: zkAuthProof.proof,
+          }),
+        });
+        if (!verifyRes.ok) {
+          toast(t("login.verifyFailed"), "error");
+          setMfaLoading(false);
+          return;
+        }
+        token = "zkauth";
       } else if (selectedFactorType === "zk_passwordless") {
-        // UID is fixed to the account email; derive the key from the passphrase.
-        const { deriveKey } = await import("../zkp");
+        // Server returns canonical UID for this enrolled factor.
         if (zkpassInput.length < 8) {
           toast(t("login.verifyFailed"), "error");
           setMfaLoading(false);
           return;
         }
-        const privateKey = await deriveKey(email, zkpassInput);
-        const { generateZKPassProof } = await import("../zkp");
-        // The challenge nonce is minted server-side; fetch it before proving.
         const challengeRes = await fetch(`/v1/zkpass/challenge`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -221,8 +255,10 @@ export function LoginPage({ onLogin }: LoginPageProps) {
           setMfaLoading(false);
           return;
         }
-        const { nonce } = await challengeRes.json();
-        proofData = await generateZKPassProof(email, nonce, privateKey);
+        const { nonce, uid } = await challengeRes.json();
+        const { deriveKey, generateZKPassProof } = await import("../zkp");
+        const privateKey = await deriveKey(uid, zkpassInput);
+        proofData = await generateZKPassProof(uid, nonce, privateKey);
         // token is unused for zk_passwordless but the schema requires the field.
         token = "zkpass";
       }
@@ -232,10 +268,9 @@ export function LoginPage({ onLogin }: LoginPageProps) {
         factorId: selectedFactor,
         token,
         proofData,
-        merkleProof,
       });
 
-      onLogin(result.accessToken, result.refreshToken);
+      onLogin(result.accessToken, result.user);
       toast(t("login.authSuccess"), "success");
       navigate("/");
     } catch (err: any) {
@@ -255,6 +290,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
               setChallengeId(null);
               setMfaToken("");
               setZkpassInput("");
+              setZkauthPassphrase("");
             }}
             className="mb-6 flex items-center gap-1.5 text-sm font-medium text-text-subtle transition-colors hover:text-text"
           >
@@ -285,10 +321,13 @@ export function LoginPage({ onLogin }: LoginPageProps) {
                       <button
                         key={f.id}
                         type="button"
-                        onClick={() => {
-                          setSelectedFactor(f.id);
-                          setSelectedFactorType(f.type);
-                        }}
+                          onClick={() => {
+                            setSelectedFactor(f.id);
+                            setSelectedFactorType(f.type);
+                            setMfaError("");
+                            setMfaToken("");
+                            setZkauthPassphrase("");
+                          }}
                         aria-pressed={selected}
                         className={cn(
                           "group flex w-full items-center gap-3 rounded-xl border p-3 text-left transition-all duration-150",
@@ -382,10 +421,29 @@ export function LoginPage({ onLogin }: LoginPageProps) {
                     </button>
                   }
                 />
+              ) : selectedFactorType === "zk_totp" ? (
+                <div className="space-y-4">
+                  <OtpInput value={mfaToken} onChange={setMfaToken} />
+                  <Input
+                    type="password"
+                    label={t("login.zkauthPassphrase")}
+                    placeholder={t("login.zkauthPassphrasePlaceholder")}
+                    value={zkauthPassphrase}
+                    onChange={(e) => setZkauthPassphrase(e.target.value)}
+                    minLength={12}
+                    required
+                  />
+                </div>
               ) : (
                 <OtpInput value={mfaToken} onChange={setMfaToken} />
               )}
             </div>
+
+            {mfaError && (
+              <div className="rounded-lg border border-accent-yellow-200 bg-accent-yellow-50 px-3.5 py-2.5 text-sm text-accent-yellow-800 dark:border-accent-yellow-500/20 dark:bg-accent-yellow-500/10 dark:text-accent-yellow-300">
+                {mfaError}
+              </div>
+            )}
 
             <Button
               type="submit"

@@ -58,6 +58,16 @@ export default async function (hre: HardhatRuntimeEnvironment) {
   const deploymentsDir = path.join(__dirname, "..", "deployments");
   fs.mkdirSync(deploymentsDir, { recursive: true });
   const recordPath = path.join(deploymentsDir, `${hre.network.name}.json`);
+  const apiEnvPath = path.join(deploymentsDir, `${hre.network.name}.api.env`);
+  const apiEnv = [
+    `CHAIN_ID=${chainId}`,
+    `AUDIT_CONTRACT_ADDRESS=${auditAddr}`,
+    `COMMITMENT_REGISTRY_ADDRESS=${commitmentAddr}`,
+    `MERKLE_ROOT_REGISTRY_ADDRESS=${merkleAddr}`,
+    "BLOCKCHAIN_MODE=strict",
+    "ZKPASS_PROOF_MODE=real",
+    "",
+  ].join("\n");
 
   // ── Auto-verify on zkSync explorer (best-effort, non-fatal) ──
   // Wrap in Promise.race with a per-contract timeout so a hung explorer
@@ -104,6 +114,7 @@ export default async function (hre: HardhatRuntimeEnvironment) {
       2
     )
   );
+  fs.writeFileSync(apiEnvPath, apiEnv);
 
   // Now verify (will update record file at the end).
   for (const [name, address] of [
@@ -134,6 +145,7 @@ export default async function (hre: HardhatRuntimeEnvironment) {
       2
     )
   );
+  fs.writeFileSync(apiEnvPath, apiEnv);
 
   console.log("");
   console.log("─── Deployment summary ───");
@@ -142,11 +154,10 @@ export default async function (hre: HardhatRuntimeEnvironment) {
   console.log(`CommitmentReg:  ${commitmentAddr}`);
   console.log(`MerkleRootReg:  ${merkleAddr}`);
   console.log(`Record saved:   ${recordPath}`);
+  console.log(`API env saved:  ${apiEnvPath}`);
   console.log("");
-  console.log("→ Copy these addresses into apps/api/.env:");
-  console.log(`  AUDIT_CONTRACT_ADDRESS=${auditAddr}`);
-  console.log(`  COMMITMENT_REGISTRY_ADDRESS=${commitmentAddr}`);
-  console.log(`  MERKLE_ROOT_REGISTRY_ADDRESS=${merkleAddr}`);
+  console.log("→ Copy this snippet into apps/api/.env:");
+  console.log(apiEnv.trimEnd());
   console.log("");
   console.log("→ Explorer: https://sepolia.explorer.zksync.io/");
 }

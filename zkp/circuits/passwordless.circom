@@ -46,4 +46,4 @@ template Passwordless() {
     authHash <== hash2.out;
 }
 
-component main = Passwordless();
+component main { public [uid, nonce] } = Passwordless();

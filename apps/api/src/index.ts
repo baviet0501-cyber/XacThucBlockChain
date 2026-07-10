@@ -1,6 +1,7 @@
 import { config } from "./config.js";
 import { createApp } from "./app.js";
 import { checkDatabaseConnection } from "./db/prisma.js";
+import { startAuditReconcileWorker } from "./modules/audit-worker.js";
 
 async function main() {
   // Check database connection
@@ -12,6 +13,14 @@ async function main() {
   }
 
   const app = createApp();
+  const stopAuditWorker = startAuditReconcileWorker();
+
+  const shutdown = () => {
+    stopAuditWorker();
+    process.exit(0);
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
 
   app.listen(config.port, () => {
     console.log(`

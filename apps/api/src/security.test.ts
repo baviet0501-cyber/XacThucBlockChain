@@ -12,6 +12,8 @@ import {
   type EncryptedData,
   signAccessToken,
   signRefreshToken,
+  verifyAccessToken,
+  verifyRefreshToken,
   verifyToken,
   randomToken,
   sha256Hex,
@@ -140,7 +142,7 @@ describe("Security: JWT", () => {
     expect(token).toBeTruthy();
     expect(token.split(".").length).toBe(3);
 
-    const decoded = verifyToken(token);
+    const decoded = verifyAccessToken(token);
     expect(decoded.userId).toBe(payload.userId);
     expect(decoded.email).toBe(payload.email);
   });
@@ -149,8 +151,14 @@ describe("Security: JWT", () => {
     const token = signRefreshToken(payload);
     expect(token).toBeTruthy();
 
-    const decoded = verifyToken(token);
+    const decoded = verifyRefreshToken(token);
     expect(decoded.sessionId).toBe(payload.sessionId);
+  });
+
+  it("verifyToken should stay aliased to access-token verification", () => {
+    const token = signAccessToken(payload);
+    const decoded = verifyToken(token);
+    expect(decoded.userId).toBe(payload.userId);
   });
 });
 

@@ -2,27 +2,47 @@
   "network": "zkSyncTestnet",
   "chainId": 300,
   "contracts": {
-    "AuthAuditTrail": "0x9F0f504147a308a616DE4f89Cf82403a1c09a158",
-    "CommitmentRegistry": "0xCA40C9dFc20973d9797E069f54Cd04d13BFEbA17",
-    "MerkleRootRegistry": "0xcB2FEc5E4e8e36E0d5B1132E9B0Aa587e8f90dAa"
+    "AuthAuditTrail": "0x4350902ebA12DE31463914C9b86702DE52612dFe",
+    "CommitmentRegistry": "0x08530699f798Fdb3B7f9edaaE6c8A5AfDFa2626c",
+    "MerkleRootRegistry": "0x5e6c0633325a7159759B8D73b62Ac920eEF6A056"
+  },
+  "transactions": {
+    "AuthAuditTrail": {
+      "hash": "0xa37c7d0505183db3e42a2270191dd14c449e6cc82c722890172e3e43523f5b43",
+      "blockNumber": 7842664,
+      "gasUsed": "135146",
+      "feeEth": "0.00000337865"
+    },
+    "CommitmentRegistry": {
+      "hash": "0x09ef72dd6e153fa05a6ad562a839212f00c426754cec78e733cd7a141bc39741",
+      "blockNumber": 7842667,
+      "gasUsed": "118068",
+      "feeEth": "0.0000029517"
+    },
+    "MerkleRootRegistry": {
+      "hash": "0x6cef3d7a40f451bc82efcad357d1579ce21904153278def433d931809959d82a",
+      "blockNumber": 7842668,
+      "gasUsed": "118036",
+      "feeEth": "0.0000029509"
+    }
   },
   "verified": [
     {
       "name": "AuthAuditTrail",
-      "address": "0x9F0f504147a308a616DE4f89Cf82403a1c09a158",
-      "status": "verify_skipped: The address provided as argument contains a contract, but its bytecode doesn't match any of your loc"
+      "address": "0x4350902ebA12DE31463914C9b86702DE52612dFe",
+      "status": "verify_skipped: Command failed: C:\\Users\\ADMIN\\AppData\\Local\\hardhat-nodejs\\Cache\\compilers-v2\\zksolc\\zksolc-v1.5.16"
     },
     {
       "name": "CommitmentRegistry",
-      "address": "0xCA40C9dFc20973d9797E069f54Cd04d13BFEbA17",
-      "status": "verify_skipped: The address provided as argument contains a contract, but its bytecode doesn't match any of your loc"
+      "address": "0x08530699f798Fdb3B7f9edaaE6c8A5AfDFa2626c",
+      "status": "verify_skipped: Command failed: C:\\Users\\ADMIN\\AppData\\Local\\hardhat-nodejs\\Cache\\compilers-v2\\zksolc\\zksolc-v1.5.16"
     },
     {
       "name": "MerkleRootRegistry",
-      "address": "0xcB2FEc5E4e8e36E0d5B1132E9B0Aa587e8f90dAa",
-      "status": "verify_skipped: The address provided as argument contains a contract, but its bytecode doesn't match any of your loc"
+      "address": "0x5e6c0633325a7159759B8D73b62Ac920eEF6A056",
+      "status": "verify_skipped: Command failed: C:\\Users\\ADMIN\\AppData\\Local\\hardhat-nodejs\\Cache\\compilers-v2\\zksolc\\zksolc-v1.5.16"
     }
   ],
   "deployer": "0xaab70715D40403eb43842CCB813b805EFAc69496",
-  "timestamp": "2026-06-22T17:49:13.474Z"
+  "timestamp": "2026-07-10T05:23:04.570Z"
 }

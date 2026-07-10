@@ -1,12 +1,9 @@
-import { Router, Request, Response, NextFunction } from "express";
+import { Router } from "express";
 import { checkDatabaseConnection } from "../db/prisma.js";
-import { getStore, getStoreType } from "../store.js";
+import { wrap } from "../middleware/async.js";
+import { getStoreType } from "../store.js";
 import { config } from "../config.js";
-
-const wrap =
-  (fn: (req: Request, res: Response, next: NextFunction) => Promise<void>) =>
-  (req: Request, res: Response, next: NextFunction) =>
-    fn(req, res, next).catch(next);
+import { chainClient } from "./chain/client.js";
 
 export function registerHealthRoutes(router: Router): Router {
   router.get(
@@ -14,16 +11,26 @@ export function registerHealthRoutes(router: Router): Router {
     wrap(async (req, res) => {
       const dbConnected = await checkDatabaseConnection();
       const storeType = getStoreType();
-      const blockchainConfigured = !!(config.rpcUrl && config.auditContractAddress);
+      let blockchain: "connected" | "simulated" | "disconnected";
 
-      const status = dbConnected ? "ok" : "degraded";
+      if (!chainClient.enabled) {
+        blockchain = config.isStrictBlockchainMode ? "disconnected" : "simulated";
+      } else {
+        const [chainId, blockNumber] = await Promise.all([
+          chainClient.getChainId(),
+          chainClient.getBlockNumber(),
+        ]);
+        blockchain = chainId === config.chainId && blockNumber !== null
+          ? "connected"
+          : "disconnected";
+      }
 
       res.json({
-        status,
+        status: dbConnected && blockchain !== "disconnected" ? "ok" : "degraded",
         timestamp: new Date().toISOString(),
         database: dbConnected ? "connected" : "disconnected",
         redis: storeType === "redis" ? "connected" : "memory",
-        blockchain: blockchainConfigured ? "connected" : "simulated",
+        blockchain,
       });
     })
   );

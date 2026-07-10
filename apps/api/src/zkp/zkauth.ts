@@ -43,6 +43,10 @@ export function verifyZkAuthProof(
   code: string,
   timestep: number
 ): boolean {
+  if (proof.root !== expectedRoot) {
+    return false;
+  }
+
   // Verify leaf hash consistency
   const expectedLeaf = sha256Hex(code + ":" + timestep);
   if (proof.leafHash !== expectedLeaf) {
