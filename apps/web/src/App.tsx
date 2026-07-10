@@ -15,8 +15,15 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { SecurityPage } from "./pages/SecurityPage";
 import { AuditPage } from "./pages/AuditPage";
 import { OnboardingPage } from "./pages/OnboardingPage";
-import { EnrollTotpPage } from "./pages/EnrollTotpPage";
 import { EnrollWalletMfaPage } from "./pages/EnrollWalletMfaPage";
+import { RecoverWalletPage } from "./pages/RecoverWalletPage";
+import { getWalletSetupContext } from "./wallet/setupContext";
+
+export function WalletEnrollmentRoute({ isAuthenticated }: { isAuthenticated: boolean }) {
+  const setup = getWalletSetupContext();
+  if (!isAuthenticated && !setup) return <Navigate to="/login" replace />;
+  return <EnrollWalletMfaPage setupToken={setup?.setupToken} />;
+}
 
 function AppRoutes() {
   const { user, loading, isAuthenticated, setTokens, logout } = useSession();
@@ -57,6 +64,14 @@ function AppRoutes() {
             )
           }
         />
+        <Route
+          path="/recover-wallet"
+          element={isAuthenticated ? <Navigate to="/" replace /> : <RecoverWalletPage />}
+        />
+        <Route
+          path="/enroll/wallet-mfa"
+          element={<WalletEnrollmentRoute isAuthenticated={isAuthenticated} />}
+        />
 
         {/* App routes — wrapped in Shell */}
         <Route
@@ -82,33 +97,11 @@ function AppRoutes() {
                 />
                 <Route
                   path="/enroll"
-                  element={
-                    isAuthenticated ? (
-                      <Navigate to="/enroll/totp" replace />
-                    ) : (
-                      <Navigate to="/login" replace />
-                    )
-                  }
+                  element={<Navigate to="/enroll/wallet-mfa" replace />}
                 />
                 <Route
                   path="/enroll/totp"
-                  element={
-                    isAuthenticated ? (
-                      <EnrollTotpPage />
-                    ) : (
-                      <Navigate to="/login" replace />
-                    )
-                  }
-                />
-                <Route
-                  path="/enroll/wallet-mfa"
-                  element={
-                    isAuthenticated ? (
-                      <EnrollWalletMfaPage />
-                    ) : (
-                      <Navigate to="/login" replace />
-                    )
-                  }
+                  element={<Navigate to="/enroll/wallet-mfa" replace />}
                 />
                 <Route
                   path="/enroll/zkpass"

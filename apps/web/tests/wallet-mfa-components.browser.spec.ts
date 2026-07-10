@@ -2,10 +2,11 @@ import { expect, test } from "@playwright/test";
 
 const ADDRESS = "0x1234567890abcdef1234567890abcdef12345678";
 
-async function installApi(page: import("@playwright/test").Page, calls: string[]) {
+async function installApi(page: import("@playwright/test").Page, calls: string[], bodies: unknown[] = []) {
   await page.route("**/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     calls.push(path);
+    if (route.request().method() === "POST") bodies.push(route.request().postDataJSON());
     const responses: Record<string, unknown> = {
       "/v1/auth/refresh": {},
       "/v1/auth/login": {
@@ -205,4 +206,82 @@ test("unmount while wallet start is pending aborts before decrypt and verificati
   expect(apiCalls).not.toContain("/v1/auth/wallet/verify-zkpass");
   expect(apiCalls).not.toContain("/v1/auth/wallet/verify-zkauth");
   expect(await page.evaluate(() => window.__walletHarness!.provider.listeners.size)).toBe(0);
+});
+
+test("registration enters wallet-only enrollment without QR, TOTP, or app session", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).mountRegistration());
+  await page.getByLabel(/display name/i).fill("New User");
+  await page.getByLabel(/email/i).fill("new@example.test");
+  await page.getByLabel(/^password/i).fill("password123");
+  await page.getByRole("button", { name: /register.*set up/i }).click();
+  await expect(page.getByTestId("location")).toHaveText("/enroll/wallet-mfa");
+  expect(await page.evaluate(async () => (await import("/src/wallet/setupContext.ts")).getWalletSetupContext()?.setupToken)).toBe("setup-register");
+  await expect(page.getByAltText(/totp qr/i)).toHaveCount(0);
+  await expect(page.getByText(/recovery-/)).toHaveCount(0);
+});
+
+test("password login without an active binding enters setup and clears password", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).mountPasswordSetupLogin());
+  await page.getByLabel(/email/i).fill("new@example.test");
+  const password = page.getByLabel(/^password/i);
+  await password.fill("password123");
+  await page.getByRole("button", { name: /^sign in$/i }).click();
+  await expect(page.getByTestId("location")).toHaveText("/enroll/wallet-mfa");
+  expect(await page.evaluate(async () => (await import("/src/wallet/setupContext.ts")).getWalletSetupContext()?.setupToken)).toBe("setup-login");
+});
+
+test("wallet enrollment guard allows only authenticated or live setup context", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).mountEnrollmentGuard(false, false));
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(page.getByText(/connect metamask/i)).toHaveCount(0);
+
+  await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).mountEnrollmentGuard(true, false));
+  await expect(page.getByRole("button", { name: /connect metamask/i })).toBeVisible();
+  await expect(page.locator('input[type="password"]')).toHaveCount(0);
+  await expect(page.locator('input[placeholder*="passphrase" i]')).toHaveCount(0);
+});
+
+test("recovery clears credentials and supports retry before entering setup", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).mountRecovery(true));
+  await page.getByLabel(/email/i).fill("user@example.test");
+  await page.getByLabel(/^password/i).fill("password123");
+  await page.getByLabel(/recovery code/i).fill("recovery-code-1");
+  await page.getByRole("button", { name: /verify recovery/i }).click();
+  await expect(page.getByLabel(/^password/i)).toHaveCount(0);
+  await expect(page.getByLabel(/recovery code/i)).toHaveCount(0);
+  await page.getByRole("button", { name: /connect new wallet/i }).click();
+  await expect(page.getByRole("alert")).toContainText(/still active on-chain/i);
+  await page.getByRole("button", { name: /retry new wallet/i }).click();
+  await expect(page.getByTestId("location")).toHaveText("/enroll/wallet-mfa");
+  const state = await page.evaluate(() => window.__walletHarness!);
+  expect(state.recoveryPayload).toEqual({ email: "user@example.test", password: "password123", recoveryCode: "recovery-code-1" });
+  expect(state.calls).toEqual([
+    "authorize-rebind:recovery-token", "rebind:1",
+    "authorize-rebind:recovery-token", "rebind:2",
+  ]);
+});
+
+test("setup wizard forwards its scoped token through bind and every enrollment request", async ({ page }) => {
+  const apiCalls: string[] = [];
+  const bodies: any[] = [];
+  await installApi(page, apiCalls, bodies);
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/wallet-mfa-harness.tsx")).mountEnrollment(false, undefined, "setup-scoped"));
+  await page.getByRole("button", { name: /connect metamask/i }).click();
+  await page.locator('input[inputmode="numeric"]').fill("123456");
+  await page.getByRole("button", { name: /create proofs/i }).click();
+  await expect(page.getByText(/recovery-7/)).toBeVisible();
+  const relevantBodies = bodies.filter((body) => body?.enrollmentId || body?.walletProofToken);
+  expect(relevantBodies).toHaveLength(3);
+  expect(relevantBodies.every((body) => body.recoveryToken === "setup-scoped")).toBe(true);
+  expect(await page.evaluate(() => window.__walletHarness!.authorizedSetupToken)).toBe("setup-scoped");
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain("setup-scoped");
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain("setup-scoped");
+  await page.getByRole("button", { name: /continue to sign in/i }).click();
+  await expect(page.getByTestId("location")).toHaveText("/login");
+  expect(await page.evaluate(async () => (await import("/src/wallet/setupContext.ts")).getWalletSetupContext())).toBeNull();
 });

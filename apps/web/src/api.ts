@@ -168,7 +168,7 @@ export const walletMfaApi = {
       body: JSON.stringify(data),
     }),
 
-  complete: (data: WalletMfaCompleteRequest) =>
+  complete: (data: WalletMfaCompleteRequest & { recoveryToken?: string }) =>
     request<{ status: "active"; recoveryCodes: string[] }>("/factors/wallet-mfa/enroll/complete", {
       method: "POST",
       body: JSON.stringify(data),

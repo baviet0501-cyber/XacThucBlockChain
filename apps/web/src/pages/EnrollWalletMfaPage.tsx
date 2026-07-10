@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ShieldCheck, WalletCards } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import { walletMfaApi } from "../api";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
@@ -12,6 +13,7 @@ import { authorizeWallet, injectedMetaMask, registerWalletFactors, type WalletOp
 import type { Eip1193Provider } from "../wallet/metamask";
 import { generateZkSecret } from "../wallet/zkSecret";
 import type { ZkProofData } from "@blockchain-mfa/shared";
+import { clearWalletSetupContext } from "../wallet/setupContext";
 
 export interface PendingEnrollment {
   provider: Eip1193Provider;
@@ -34,6 +36,7 @@ export interface EnrollWalletMfaServices {
   getProvider(): Eip1193Provider;
   authorize(
     provider: Eip1193Provider,
+    setupToken: string | undefined,
     onAbort: (error: Error) => void,
     onOperation: (operation: WalletOperation) => void
   ): ReturnType<typeof authorizeWallet>;
@@ -50,7 +53,11 @@ export interface EnrollWalletMfaServices {
 
 const defaultServices: EnrollWalletMfaServices = {
   getProvider: injectedMetaMask,
-  authorize: (provider, onAbort, onOperation) => authorizeWallet(provider, "bind", { onAbort, onOperation }),
+  authorize: (provider, setupToken, onAbort, onOperation) => authorizeWallet(provider, "bind", {
+    recoveryToken: setupToken,
+    onAbort,
+    onOperation,
+  }),
   async createArtifacts(operation) {
     const zkauthModule = await import("../zkp/zkauth");
     await operation.checkpoint();
@@ -93,8 +100,12 @@ const defaultServices: EnrollWalletMfaServices = {
   register: registerWalletFactors,
 };
 
-export function EnrollWalletMfaPage({ services = defaultServices }: { services?: EnrollWalletMfaServices } = {}) {
+export function EnrollWalletMfaPage({
+  services = defaultServices,
+  setupToken,
+}: { services?: EnrollWalletMfaServices; setupToken?: string } = {}) {
   const { t } = useI18n();
+  const navigate = useNavigate();
   const [pending, setPending] = useState<PendingEnrollment | null>(null);
   const [totp, setTotp] = useState("");
   const [loading, setLoading] = useState(false);
@@ -124,7 +135,7 @@ export function EnrollWalletMfaPage({ services = defaultServices }: { services?:
     let retained = false;
     try {
       const provider = services.getProvider();
-      const authorized = await services.authorize(provider, (abortError) => {
+      const authorized = await services.authorize(provider, setupToken, (abortError) => {
           setPending(null);
           setTotp("");
           setError(abortError.message);
@@ -135,6 +146,7 @@ export function EnrollWalletMfaPage({ services = defaultServices }: { services?:
       operation = authorized.operation;
       const enrollment = await operation.run(() => walletMfaApi.enrollChallenge({
         walletProofToken: authorized.walletProofToken,
+        recoveryToken: setupToken,
       }));
       const zkAuth = await operation.run(() => services.createArtifacts(operation!));
       await operation.checkpoint();
@@ -186,6 +198,7 @@ export function EnrollWalletMfaPage({ services = defaultServices }: { services?:
         zkauthProof: preparation.zkauthProof,
         zkpassCircuitVersion: "v1.0.0",
         zkauthCircuitVersion: "v1.0.0",
+        recoveryToken: setupToken,
       }));
       const transactions = await services.register(
         pending.provider,
@@ -197,11 +210,13 @@ export function EnrollWalletMfaPage({ services = defaultServices }: { services?:
       const completed = await operation.run(() => walletMfaApi.complete({
         enrollmentId: prepared.enrollmentId,
         ...transactions,
+        recoveryToken: setupToken,
       }));
       await operation.checkpoint();
       setRecoveryCodes(completed.recoveryCodes);
       setPending(null);
       setTotp("");
+      if (setupToken) clearWalletSetupContext();
       toast(t("walletMfa.complete"), "success");
       succeeded = true;
     } catch (cause) {
@@ -227,6 +242,11 @@ export function EnrollWalletMfaPage({ services = defaultServices }: { services?:
             <ShieldCheck className="mx-auto h-10 w-10 text-accent-green-500" />
             <h2 className="text-subtitle text-text">{t("walletMfa.complete")}</h2>
             <CodeBlock value={recoveryCodes.join("\n")} label={t("walletMfa.recoveryCodes")} />
+            {setupToken && (
+              <Button className="w-full" size="lg" onClick={() => navigate("/login", { replace: true })}>
+                Continue to sign in
+              </Button>
+            )}
           </div>
         ) : !pending ? (
           <div className="space-y-5 text-center">

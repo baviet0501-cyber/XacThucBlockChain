@@ -1,9 +1,13 @@
 import React from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { I18nProvider } from "../src/hooks/useI18n";
 import { EnrollWalletMfaPage, type EnrollWalletMfaServices } from "../src/pages/EnrollWalletMfaPage";
 import { LoginPage, type WalletLoginServices } from "../src/pages/LoginPage";
+import { RegisterPage } from "../src/pages/RegisterPage";
+import { RecoverWalletPage, type RecoverWalletServices } from "../src/pages/RecoverWalletPage";
+import { WalletEnrollmentRoute } from "../src/App";
+import { clearWalletSetupContext, setWalletSetupContext } from "../src/wallet/setupContext";
 import { createWalletOperation } from "../src/wallet/mfaFlow";
 import type { Eip1193Provider } from "../src/wallet/metamask";
 
@@ -42,9 +46,17 @@ declare global {
       decryptCount: number;
       loggedIn: boolean;
       authorizedChallenge?: string;
+      authorizedSetupToken?: string;
+      setupToken?: string;
+      recoveryPayload?: { email: string; password: string; recoveryCode: string };
       release?: () => void;
     };
   }
+}
+
+function LocationProbe() {
+  const location = useLocation();
+  return <div data-testid="location">{location.pathname}</div>;
 }
 
 let root: Root | null = null;
@@ -72,13 +84,15 @@ function state() {
 
 export function mountEnrollment(
   abortDuringPreparation = false,
-  pauseAt?: "authorize" | "proving"
+  pauseAt?: "authorize" | "proving",
+  setupToken?: string
 ) {
   const harness = state();
   const services: EnrollWalletMfaServices = {
     getProvider: () => harness.provider,
-    authorize: async (provider, onAbort, onOperation) => {
+    authorize: async (provider, receivedSetupToken, onAbort, onOperation) => {
       harness.calls.push("authorize-bind");
+      harness.authorizedSetupToken = receivedSetupToken;
       const operation = createWalletOperation(provider, ADDRESS, onAbort);
       onOperation(operation);
       if (pauseAt === "authorize") await new Promise<void>((resolve) => { harness.release = resolve; });
@@ -99,7 +113,16 @@ export function mountEnrollment(
       return {};
     },
   };
-  render(<EnrollWalletMfaPage services={services} />);
+  if (setupToken) {
+    render(
+      <Routes>
+        <Route path="/" element={<EnrollWalletMfaPage services={services} setupToken={setupToken} />} />
+        <Route path="/login" element={<LocationProbe />} />
+      </Routes>
+    );
+  } else {
+    render(<EnrollWalletMfaPage services={services} />);
+  }
 }
 
 export function mountLogin(
@@ -148,4 +171,74 @@ export function unmountAndRelease() {
   root?.unmount();
   root = null;
   window.__walletHarness?.release?.();
+}
+
+export function mountRegistration() {
+  const harness = state();
+  render(
+    <Routes>
+      <Route path="/" element={<RegisterPage services={{
+        register: async () => ({
+          user: { id: "user-1", email: "new@example.test", displayName: "New", roles: ["member"] },
+          status: "requires_wallet_enrollment",
+          setupToken: "setup-register",
+        }),
+      }} />} />
+      <Route path="/enroll/wallet-mfa" element={<LocationProbe />} />
+    </Routes>
+  );
+  return harness;
+}
+
+export function mountPasswordSetupLogin() {
+  const harness = state();
+  render(
+    <Routes>
+      <Route path="/" element={<LoginPage
+        onLogin={() => { harness.loggedIn = true; }}
+        authServices={{
+          login: async () => ({ status: "requires_wallet_enrollment", setupToken: "setup-login" }),
+        }}
+      />} />
+      <Route path="/enroll/wallet-mfa" element={<LocationProbe />} />
+    </Routes>
+  );
+  return harness;
+}
+
+export function mountRecovery(failFirstRebind = false) {
+  const harness = state();
+  let rebindAttempts = 0;
+  const services: RecoverWalletServices = {
+    getProvider: () => harness.provider,
+    recoveryStart: async (payload) => {
+      harness.recoveryPayload = { ...payload };
+      return { recoveryToken: "recovery-token", scope: "wallet:rebind" };
+    },
+    authorize: async (provider, recoveryToken, onAbort, onOperation) => {
+      harness.calls.push(`authorize-rebind:${recoveryToken}`);
+      const operation = createWalletOperation(provider, ADDRESS, onAbort);
+      onOperation(operation);
+      return { provider, account: ADDRESS, walletProofToken: `rebind-proof-${rebindAttempts + 1}`, operation };
+    },
+    recoveryRebind: async () => {
+      rebindAttempts++;
+      harness.calls.push(`rebind:${rebindAttempts}`);
+      if (failFirstRebind && rebindAttempts === 1) throw { error: "Old wallet factors are still active on-chain" };
+      return { status: "requires_enrollment", setupToken: "setup-recovery", walletAddress: ADDRESS };
+    },
+  };
+  render(
+    <Routes>
+      <Route path="/" element={<RecoverWalletPage services={services} />} />
+      <Route path="/enroll/wallet-mfa" element={<LocationProbe />} />
+    </Routes>
+  );
+  return harness;
+}
+
+export function mountEnrollmentGuard(hasSetupContext: boolean, authenticated = false) {
+  clearWalletSetupContext();
+  if (hasSetupContext) setWalletSetupContext("setup-guard");
+  render(<WalletEnrollmentRoute isAuthenticated={authenticated} />);
 }

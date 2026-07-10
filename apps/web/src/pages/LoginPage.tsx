@@ -23,15 +23,17 @@ import { LocaleToggle } from "../components/ui/LocaleToggle";
 import { useI18n } from "../hooks/useI18n";
 import { authApi, walletMfaApi } from "../api";
 import type { FactorInfo } from "@blockchain-mfa/shared";
-import type { WalletMfaStartResponse, ZkProofData } from "@blockchain-mfa/shared";
+import type { LoginRequest, LoginResponse, WalletMfaStartResponse, ZkProofData } from "@blockchain-mfa/shared";
 import { cn } from "../lib/cn";
 import { authorizeWallet, injectedMetaMask, type WalletOperation } from "../wallet/mfaFlow";
 import { decryptCredentialBundle, type CredentialBundleV1 } from "../wallet/credentialBundle";
 import type { Eip1193Provider } from "../wallet/metamask";
+import { setWalletSetupContext } from "../wallet/setupContext";
 
 interface LoginPageProps {
   onLogin: (accessToken: string, user: import("@blockchain-mfa/shared").PublicUser) => void;
   walletServices?: WalletLoginServices;
+  authServices?: { login(data: LoginRequest): Promise<LoginResponse> };
 }
 
 interface WalletLoginState {
@@ -193,7 +195,7 @@ function factorDescKey(type: string) {
   }
 }
 
-export function LoginPage({ onLogin, walletServices = defaultWalletServices }: LoginPageProps) {
+export function LoginPage({ onLogin, walletServices = defaultWalletServices, authServices = authApi }: LoginPageProps) {
   const navigate = useNavigate();
   const { t } = useI18n();
   const [email, setEmail] = useState("");
@@ -308,8 +310,10 @@ export function LoginPage({ onLogin, walletServices = defaultWalletServices }: L
     setLoading(true);
     setError("");
 
+    const submittedPassword = password;
+    setPassword("");
     try {
-      const result = await authApi.login({ email, password });
+      const result = await authServices.login({ email, password: submittedPassword });
 
       if (result.status === "requires_mfa") {
           setChallengeId(result.challengeId);
@@ -322,6 +326,9 @@ export function LoginPage({ onLogin, walletServices = defaultWalletServices }: L
         onLogin(result.accessToken, result.user);
         toast(t("login.success"), "success");
         navigate("/");
+      } else if (result.status === "requires_wallet_enrollment") {
+        setWalletSetupContext(result.setupToken);
+        navigate("/enroll/wallet-mfa", { replace: true });
       }
     } catch (err: any) {
       setError(err.error || t("login.loginFailed"));
@@ -500,9 +507,7 @@ export function LoginPage({ onLogin, walletServices = defaultWalletServices }: L
 
             <div>
               <label className="mb-2 block text-caption font-medium text-text">
-                {selectedFactorType === "zk_passwordless"
-                  ? t("login.zkpassEnter")
-                  : t("login.verifyCode")}
+                {t("login.verifyCode")}
               </label>
               {selectedFactorType === "zk_passwordless" || selectedFactorType === "zk_totp" ? (
                 <p className="rounded-lg border border-primary-200 bg-primary-50 p-3 text-sm text-primary-700 dark:border-primary-500/20 dark:bg-primary-500/10 dark:text-primary-300">
@@ -623,6 +628,11 @@ export function LoginPage({ onLogin, walletServices = defaultWalletServices }: L
             className="font-semibold text-primary-600 hover:underline dark:text-primary-400"
           >
             {t("login.createOne")}
+          </button>
+        </p>
+        <p className="mt-3 text-center text-sm">
+          <button onClick={() => navigate("/recover-wallet")} className="font-semibold text-primary-600 hover:underline dark:text-primary-400">
+            Recover a lost wallet
           </button>
         </p>
       </Card>
