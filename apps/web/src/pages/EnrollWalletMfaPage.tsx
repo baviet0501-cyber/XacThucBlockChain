@@ -8,12 +8,14 @@ import { Input } from "../components/ui/Input";
 import { toast } from "../components/ui/Toast";
 import { useI18n } from "../hooks/useI18n";
 import { encryptCredentialBundle, getEncryptionPublicKey, type CredentialBundleV1 } from "../wallet/credentialBundle";
-import { authorizeWallet, injectedMetaMask, registerWalletFactors } from "../wallet/mfaFlow";
-import { observeMetaMask, type Eip1193Provider } from "../wallet/metamask";
+import { authorizeWallet, injectedMetaMask, registerWalletFactors, type WalletOperation } from "../wallet/mfaFlow";
+import type { Eip1193Provider } from "../wallet/metamask";
 import { generateZkSecret } from "../wallet/zkSecret";
+import type { ZkProofData } from "@blockchain-mfa/shared";
 
-interface PendingEnrollment {
+export interface PendingEnrollment {
   provider: Eip1193Provider;
+  operation: WalletOperation;
   account: string;
   walletProofToken: string;
   enrollmentId: string;
@@ -28,7 +30,64 @@ interface PendingEnrollment {
   qrCode: string;
 }
 
-export function EnrollWalletMfaPage() {
+export interface EnrollWalletMfaServices {
+  getProvider(): Eip1193Provider;
+  authorize(provider: Eip1193Provider, onAbort: (error: Error) => void): ReturnType<typeof authorizeWallet>;
+  createArtifacts(operation: WalletOperation): Promise<{ treeJson: string; merkleRoot: string; baseStep: number; otpauthUri: string; qrCode: string }>;
+  buildPreparation(pending: PendingEnrollment, totp: string, operation: WalletOperation): Promise<{
+    commitment: string;
+    ciphertext: string;
+    zkpassProof: ZkProofData;
+    zkauthProof: ZkProofData;
+  }>;
+  register: typeof registerWalletFactors;
+}
+
+const defaultServices: EnrollWalletMfaServices = {
+  getProvider: injectedMetaMask,
+  authorize: (provider, onAbort) => authorizeWallet(provider, "bind", { onAbort }),
+  async createArtifacts(operation) {
+    const zkauthModule = await import("../zkp/zkauth");
+    await operation.checkpoint();
+    const zkAuth = await zkauthModule.createZkAuthEnrollment();
+    await operation.checkpoint();
+    const qrCode = await zkauthModule.createQrDataUrl(zkAuth.otpauthUri);
+    await operation.checkpoint();
+    return { ...zkAuth, qrCode };
+  },
+  async buildPreparation(pending, totp, operation) {
+    const [zkpModule, zkauthModule] = await Promise.all([import("../zkp"), import("../zkp/zkauth")]);
+    await operation.checkpoint();
+    const zkpassProof = await zkpModule.generateRealZKPassProof(pending.uid, pending.zkpassNonce, pending.zkSecret);
+    await operation.checkpoint();
+    const commitment = zkpassProof.pub_signals[0];
+    if (!commitment) throw new Error("ZKPass commitment is missing");
+    const zkauth = await zkauthModule.generateZkAuthProofFromTree(pending.treeJson, totp, {
+      merkleRoot: pending.merkleRoot,
+      nonce: pending.zkauthNonce,
+      timestep: pending.baseStep,
+    });
+    await operation.checkpoint();
+    if (!zkauth) throw new Error("The authenticator code is invalid for this enrollment");
+    const bundle: CredentialBundleV1 = {
+      version: 1,
+      walletAddress: pending.account,
+      zkPassSecret: pending.zkSecret,
+      zkAuth: { treeJson: pending.treeJson, root: pending.merkleRoot, baseStep: pending.baseStep },
+    };
+    const publicKey = await getEncryptionPublicKey(pending.provider, pending.account);
+    await operation.checkpoint();
+    return {
+      commitment,
+      zkpassProof,
+      zkauthProof: zkauth.proof,
+      ciphertext: encryptCredentialBundle(publicKey, bundle),
+    };
+  },
+  register: registerWalletFactors,
+};
+
+export function EnrollWalletMfaPage({ services = defaultServices }: { services?: EnrollWalletMfaServices } = {}) {
   const { t } = useI18n();
   const [pending, setPending] = useState<PendingEnrollment | null>(null);
   const [totp, setTotp] = useState("");
@@ -38,38 +97,30 @@ export function EnrollWalletMfaPage() {
 
   useEffect(() => {
     if (!pending) return;
-    return observeMetaMask(
-      pending.provider,
-      (change) => {
-        const invalid = change.type === "chainChanged"
-          ? !change.supported
-          : change.accounts[0]?.toLowerCase() !== pending.account;
-        if (invalid) {
-          setPending(null);
-          setTotp("");
-          setError(t("walletMfa.sessionChanged"));
-        }
-      },
-      (eventError) => setError(eventError.message)
-    );
-  }, [pending, t]);
+    return () => pending.operation.dispose();
+  }, [pending]);
 
   const begin = async () => {
     setLoading(true);
     setError("");
+    let operation: WalletOperation | undefined;
+    let retained = false;
     try {
-      const provider = injectedMetaMask();
-      const authorized = await authorizeWallet(provider, "bind");
-      const enrollment = await walletMfaApi.enrollChallenge({
-        walletProofToken: authorized.walletProofToken,
+      const provider = services.getProvider();
+      const authorized = await services.authorize(provider, (abortError) => {
+          setPending(null);
+          setTotp("");
+          setError(abortError.message);
       });
-      const [{ createZkAuthEnrollment, createQrDataUrl }] = await Promise.all([
-        import("../zkp/zkauth"),
-      ]);
-      const zkAuth = await createZkAuthEnrollment();
-      const qrCode = await createQrDataUrl(zkAuth.otpauthUri);
+      operation = authorized.operation;
+      const enrollment = await operation.run(() => walletMfaApi.enrollChallenge({
+        walletProofToken: authorized.walletProofToken,
+      }));
+      const zkAuth = await operation.run(() => services.createArtifacts(operation!));
+      await operation.checkpoint();
       setPending({
         provider,
+        operation,
         account: authorized.account,
         walletProofToken: authorized.walletProofToken,
         enrollmentId: enrollment.enrollmentId,
@@ -81,11 +132,13 @@ export function EnrollWalletMfaPage() {
         merkleRoot: zkAuth.merkleRoot,
         baseStep: zkAuth.baseStep,
         otpauthUri: zkAuth.otpauthUri,
-        qrCode,
+        qrCode: zkAuth.qrCode,
       });
+      retained = true;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("walletMfa.failed"));
     } finally {
+      if (!retained) operation?.dispose();
       setLoading(false);
     }
   };
@@ -94,64 +147,44 @@ export function EnrollWalletMfaPage() {
     if (!pending || !/^\d{6}$/.test(totp)) return;
     setLoading(true);
     setError("");
+    let succeeded = false;
+    const operation = pending.operation;
     try {
-      const [{ generateRealZKPassProof }, { generateZkAuthProofFromTree }] = await Promise.all([
-        import("../zkp"),
-        import("../zkp/zkauth"),
-      ]);
-      const zkpassProof = await generateRealZKPassProof(
-        pending.uid,
-        pending.zkpassNonce,
-        pending.zkSecret
-      );
-      const commitment = zkpassProof.pub_signals[0];
-      if (!commitment) throw new Error("ZKPass commitment is missing");
-      const zkauth = await generateZkAuthProofFromTree(pending.treeJson, totp, {
-        merkleRoot: pending.merkleRoot,
-        nonce: pending.zkauthNonce,
-        timestep: pending.baseStep,
-      });
-      if (!zkauth) throw new Error(t("walletMfa.invalidTotp"));
-      const bundle: CredentialBundleV1 = {
-        version: 1,
-        walletAddress: pending.account,
-        zkPassSecret: pending.zkSecret,
-        zkAuth: {
-          treeJson: pending.treeJson,
-          root: pending.merkleRoot,
-          baseStep: pending.baseStep,
-        },
-      };
-      const publicKey = await getEncryptionPublicKey(pending.provider, pending.account);
-      const ciphertext = encryptCredentialBundle(publicKey, bundle);
-      const prepared = await walletMfaApi.prepare({
+      const preparation = await operation.run(() => services.buildPreparation(pending, totp, operation));
+      const prepared = await operation.run(() => walletMfaApi.prepare({
         enrollmentId: pending.enrollmentId,
         walletProofToken: pending.walletProofToken,
-        ciphertext,
-        commitment,
+        ciphertext: preparation.ciphertext,
+        commitment: preparation.commitment,
         merkleRoot: pending.merkleRoot,
         baseStep: pending.baseStep,
-        zkpassProof,
-        zkauthProof: zkauth.proof,
+        zkpassProof: preparation.zkpassProof,
+        zkauthProof: preparation.zkauthProof,
         zkpassCircuitVersion: "v1.0.0",
         zkauthCircuitVersion: "v1.0.0",
-      });
-      const transactions = await registerWalletFactors(
+      }));
+      const transactions = await services.register(
         pending.provider,
         pending.account,
-        prepared
+        prepared,
+        operation
       );
-      const completed = await walletMfaApi.complete({
+      await operation.checkpoint();
+      const completed = await operation.run(() => walletMfaApi.complete({
         enrollmentId: prepared.enrollmentId,
         ...transactions,
-      });
+      }));
+      await operation.checkpoint();
       setRecoveryCodes(completed.recoveryCodes);
       setPending(null);
       setTotp("");
       toast(t("walletMfa.complete"), "success");
+      succeeded = true;
     } catch (cause) {
       setError((cause as { error?: string })?.error || (cause instanceof Error ? cause.message : t("walletMfa.failed")));
     } finally {
+      operation.dispose();
+      if (!succeeded) setPending(null);
       setLoading(false);
     }
   };

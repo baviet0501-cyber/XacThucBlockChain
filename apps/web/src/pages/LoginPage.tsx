@@ -23,17 +23,20 @@ import { LocaleToggle } from "../components/ui/LocaleToggle";
 import { useI18n } from "../hooks/useI18n";
 import { authApi, walletMfaApi } from "../api";
 import type { FactorInfo } from "@blockchain-mfa/shared";
+import type { WalletMfaStartResponse, ZkProofData } from "@blockchain-mfa/shared";
 import { cn } from "../lib/cn";
-import { authorizeWallet, injectedMetaMask } from "../wallet/mfaFlow";
+import { authorizeWallet, injectedMetaMask, type WalletOperation } from "../wallet/mfaFlow";
 import { decryptCredentialBundle, type CredentialBundleV1 } from "../wallet/credentialBundle";
-import { observeMetaMask, type Eip1193Provider } from "../wallet/metamask";
+import type { Eip1193Provider } from "../wallet/metamask";
 
 interface LoginPageProps {
   onLogin: (accessToken: string, user: import("@blockchain-mfa/shared").PublicUser) => void;
+  walletServices?: WalletLoginServices;
 }
 
 interface WalletLoginState {
   provider: Eip1193Provider;
+  operation: WalletOperation;
   account: string;
   flowId: string;
   bundle: CredentialBundleV1;
@@ -41,6 +44,38 @@ interface WalletLoginState {
   nonce: string;
   merkleRoot: string;
 }
+
+export interface WalletLoginServices {
+  getProvider(): Eip1193Provider;
+  authorize(provider: Eip1193Provider, mfaChallengeId: string | undefined, onAbort: (error: Error) => void): ReturnType<typeof authorizeWallet>;
+  decrypt(provider: Eip1193Provider, account: string, ciphertext: string): Promise<CredentialBundleV1>;
+  buildZkpass(flow: WalletMfaStartResponse, bundle: CredentialBundleV1, operation: WalletOperation): Promise<ZkProofData>;
+  buildZkauth(state: WalletLoginState, totp: string, operation: WalletOperation): Promise<ZkProofData | null>;
+}
+
+const defaultWalletServices: WalletLoginServices = {
+  getProvider: injectedMetaMask,
+  authorize: (provider, mfaChallengeId, onAbort) => authorizeWallet(provider, "login", { mfaChallengeId, onAbort }),
+  decrypt: decryptCredentialBundle,
+  async buildZkpass(flow, bundle, operation) {
+    const zkpModule = await import("../zkp");
+    await operation.checkpoint();
+    const proof = await zkpModule.generateRealZKPassProof(flow.zkpass.uid, flow.zkpass.nonce, bundle.zkPassSecret);
+    await operation.checkpoint();
+    return proof;
+  },
+  async buildZkauth(state, totp, operation) {
+    const zkauthModule = await import("../zkp/zkauth");
+    await operation.checkpoint();
+    const result = await zkauthModule.generateZkAuthProofFromTree(state.bundle.zkAuth.treeJson, totp, {
+      merkleRoot: state.merkleRoot,
+      nonce: state.nonce,
+      timestep: state.timestep,
+    });
+    await operation.checkpoint();
+    return result?.proof ?? null;
+  },
+};
 
 /** 6-box OTP input that auto-advances. */
 function OtpInput({
@@ -149,7 +184,7 @@ function factorDescKey(type: string) {
   }
 }
 
-export function LoginPage({ onLogin }: LoginPageProps) {
+export function LoginPage({ onLogin, walletServices = defaultWalletServices }: LoginPageProps) {
   const navigate = useNavigate();
   const { t } = useI18n();
   const [email, setEmail] = useState("");
@@ -171,36 +206,31 @@ export function LoginPage({ onLogin }: LoginPageProps) {
 
   useEffect(() => {
     if (!walletLogin) return;
-    return observeMetaMask(
-      walletLogin.provider,
-      (change) => {
-        const invalid = change.type === "chainChanged"
-          ? !change.supported
-          : change.accounts[0]?.toLowerCase() !== walletLogin.account;
-        if (invalid) {
-          setWalletLogin(null);
-          setWalletTotp("");
-          setError(t("login.walletSessionChanged"));
-        }
-      },
-      (eventError) => setError(eventError.message)
-    );
-  }, [walletLogin, t]);
+    return () => walletLogin.operation.dispose();
+  }, [walletLogin]);
 
   const handleWalletStart = async (mfaChallengeId?: string) => {
     setLoading(true);
     setError("");
     setMfaError("");
+    let operation: WalletOperation | undefined;
+    let retained = false;
     try {
-      const provider = injectedMetaMask();
-      const authorized = await authorizeWallet(provider, "login", { mfaChallengeId });
-      const flow = await walletMfaApi.start({ walletProofToken: authorized.walletProofToken });
-      const bundle = await decryptCredentialBundle(provider, authorized.account, flow.encryptedBundle);
-      const { generateRealZKPassProof } = await import("../zkp");
-      const proof = await generateRealZKPassProof(flow.zkpass.uid, flow.zkpass.nonce, bundle.zkPassSecret);
-      await walletMfaApi.verifyZkpass({ flowId: flow.flowId, proof });
+      const provider = walletServices.getProvider();
+      const authorized = await walletServices.authorize(provider, mfaChallengeId, (abortError) => {
+          setWalletLogin(null);
+          setWalletTotp("");
+          if (mfaChallengeId) setMfaError(abortError.message); else setError(abortError.message);
+      });
+      operation = authorized.operation;
+      const flow = await operation.run(() => walletMfaApi.start({ walletProofToken: authorized.walletProofToken }));
+      const bundle = await operation.run(() => walletServices.decrypt(provider, authorized.account, flow.encryptedBundle));
+      const proof = await operation.run(() => walletServices.buildZkpass(flow, bundle, operation!));
+      await operation.run(() => walletMfaApi.verifyZkpass({ flowId: flow.flowId, proof }));
+      await operation.checkpoint();
       setWalletLogin({
         provider,
+        operation,
         account: authorized.account,
         flowId: flow.flowId,
         bundle,
@@ -208,10 +238,12 @@ export function LoginPage({ onLogin }: LoginPageProps) {
         nonce: flow.zkauth.nonce,
         merkleRoot: flow.zkauth.merkleRoot,
       });
+      retained = true;
     } catch (cause) {
       const message = (cause as { error?: string })?.error || (cause instanceof Error ? cause.message : t("login.walletFailed"));
       if (mfaChallengeId) setMfaError(message); else setError(message);
     } finally {
+      if (!retained) operation?.dispose();
       setLoading(false);
     }
   };
@@ -221,23 +253,25 @@ export function LoginPage({ onLogin }: LoginPageProps) {
     if (!walletLogin || !/^\d{6}$/.test(walletTotp)) return;
     setMfaLoading(true);
     setMfaError("");
+    let succeeded = false;
+    const operation = walletLogin.operation;
     try {
-      const { generateZkAuthProofFromTree } = await import("../zkp/zkauth");
-      const result = await generateZkAuthProofFromTree(walletLogin.bundle.zkAuth.treeJson, walletTotp, {
-        merkleRoot: walletLogin.merkleRoot,
-        nonce: walletLogin.nonce,
-        timestep: walletLogin.timestep,
-      });
-      if (!result) throw new Error(t("login.walletInvalidTotp"));
-      const authenticated = await walletMfaApi.verifyZkauth({
+      const proof = await operation.run(() => walletServices.buildZkauth(walletLogin, walletTotp, operation));
+      if (!proof) throw new Error(t("login.walletInvalidTotp"));
+      const authenticated = await operation.run(() => walletMfaApi.verifyZkauth({
         flowId: walletLogin.flowId,
-        proof: result.proof,
-      });
+        proof,
+      }));
+      await operation.checkpoint();
       onLogin(authenticated.accessToken, authenticated.user);
+      await operation.checkpoint();
       navigate("/");
+      succeeded = true;
     } catch (cause) {
       setMfaError((cause as { error?: string })?.error || (cause instanceof Error ? cause.message : t("login.walletFailed")));
     } finally {
+      operation.dispose();
+      if (!succeeded) setWalletLogin(null);
       setMfaLoading(false);
     }
   };

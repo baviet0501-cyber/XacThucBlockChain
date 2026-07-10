@@ -166,3 +166,50 @@ test("submits and confirms both registry transactions only when required", async
     "eth_getTransactionReceipt",
   ]);
 });
+
+test("wallet operation generation aborts on provider events and fresh RPC mismatch", async ({ page }) => {
+  await page.goto("/login");
+
+  const result = await page.evaluate(async ({ address }) => {
+    const modulePath = "/src/wallet/mfaFlow.ts";
+    const { createWalletOperation } = await import(modulePath);
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    let account = address;
+    let chainId = "0x12c";
+    const provider = {
+      async request({ method }: { method: string }) {
+        if (method === "eth_accounts") return [account];
+        if (method === "eth_chainId") return chainId;
+        throw new Error(`unexpected method: ${method}`);
+      },
+      on: (event: string, listener: (...args: unknown[]) => void) => listeners.set(event, listener),
+      removeListener: (event: string) => listeners.delete(event),
+    };
+    const operation = createWalletOperation(provider, address);
+    await operation.checkpoint();
+    listeners.get("accountsChanged")?.([address]);
+    let eventError = "resolved";
+    try { await operation.checkpoint(); } catch (error) { eventError = (error as Error).message; }
+    operation.dispose();
+
+    const mismatchOperation = createWalletOperation(provider, address);
+    account = "0x0000000000000000000000000000000000000001";
+    chainId = "0x1";
+    let mismatchError = "resolved";
+    try { await mismatchOperation.checkpoint(); } catch (error) { mismatchError = (error as Error).message; }
+    mismatchOperation.dispose();
+    account = address;
+    chainId = "0x12c";
+    const malformedOperation = createWalletOperation(provider, address);
+    listeners.get("chainChanged")?.("not-hex");
+    let malformedError = "resolved";
+    try { await malformedOperation.checkpoint(); } catch (error) { malformedError = (error as Error).message; }
+    malformedOperation.dispose();
+    return { eventError, mismatchError, malformedError, remaining: listeners.size };
+  }, { address: ADDRESS });
+
+  expect(result.eventError).toMatch(/aborted/i);
+  expect(result.mismatchError).toMatch(/account|chain/i);
+  expect(result.malformedError).toMatch(/malformed|aborted/i);
+  expect(result.remaining).toBe(0);
+});
