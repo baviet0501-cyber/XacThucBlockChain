@@ -31,16 +31,22 @@ export interface SiweMessageInput {
 }
 
 const ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/;
+const RFC3339_UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const SIGNATURE_PATTERN = /^0x[0-9a-fA-F]{130}$/;
+
+function hasLineBreak(value: string): boolean {
+  return value.includes("\r") || value.includes("\n");
+}
 
 function requireAddress(value: unknown, label = "wallet account"): string {
-  if (typeof value !== "string" || !ADDRESS_PATTERN.test(value)) {
+  if (typeof value !== "string" || value.length !== 42 || !ADDRESS_PATTERN.test(value)) {
     throw new Error(`Invalid ${label}`);
   }
   return value.toLowerCase();
 }
 
 function parseChainId(value: unknown): number {
-  if (typeof value !== "string" || !/^0x[0-9a-fA-F]+$/.test(value)) {
+  if (typeof value !== "string" || value.length > 66 || !/^0x[0-9a-fA-F]+$/.test(value)) {
     throw new Error("Invalid wallet chain ID");
   }
   const chainId = Number.parseInt(value.slice(2), 16);
@@ -76,10 +82,32 @@ export async function connectMetaMask(provider: Eip1193Provider): Promise<MetaMa
 
 export function createSiweMessage(input: SiweMessageInput): string {
   const address = requireAddress(input.walletAddress);
-  if (!input.domain.trim()) throw new Error("SIWE domain is required");
-  if (!input.uri.trim()) throw new Error("SIWE URI is required");
-  if (!/^[a-zA-Z0-9]{8,}$/.test(input.nonce)) throw new Error("Invalid SIWE nonce");
-  if (Number.isNaN(Date.parse(input.issuedAt))) throw new Error("Invalid SIWE issued-at time");
+  if (!input.domain || input.domain.length > 255 || hasLineBreak(input.domain)) {
+    throw new Error("Invalid SIWE domain");
+  }
+  if (!input.uri || input.uri.length > 2_048 || hasLineBreak(input.uri)) {
+    throw new Error("Invalid SIWE URI");
+  }
+  let parsedUri: URL;
+  try {
+    parsedUri = new URL(input.uri);
+  } catch {
+    throw new Error("Invalid SIWE URI");
+  }
+  if (parsedUri.host !== input.domain) throw new Error("SIWE domain must match URI host");
+  if (input.nonce.length > 64 || !/^[a-zA-Z0-9]{8,}$/.test(input.nonce)) {
+    throw new Error("Invalid SIWE nonce");
+  }
+  if (
+    input.issuedAt.length !== 24 ||
+    !RFC3339_UTC_PATTERN.test(input.issuedAt) ||
+    new Date(input.issuedAt).toISOString() !== input.issuedAt
+  ) {
+    throw new Error("Invalid SIWE issued-at time");
+  }
+  if (input.statement && (input.statement.length > 1_024 || hasLineBreak(input.statement))) {
+    throw new Error("Invalid SIWE statement");
+  }
   const statement = input.statement?.trim() || "Sign in to Blockchain MFA with your wallet.";
 
   return `${input.domain} wants you to sign in with your Ethereum account:\n${address}\n\n${statement}\n\nURI: ${input.uri}\nVersion: 1\nChain ID: ${MFA_CHAIN_ID}\nNonce: ${input.nonce}\nIssued At: ${input.issuedAt}`;
@@ -96,7 +124,7 @@ export async function signSiweMessage(
   const chainId = parseChainId(await provider.request({ method: "eth_chainId" }));
   if (chainId !== MFA_CHAIN_ID) throw new Error("MetaMask must be connected to chain 300");
   const signature = await provider.request({ method: "personal_sign", params: [message, account] });
-  if (typeof signature !== "string" || !signature.startsWith("0x")) {
+  if (typeof signature !== "string" || signature.length !== 132 || !SIGNATURE_PATTERN.test(signature)) {
     throw new Error("MetaMask returned an invalid signature");
   }
   return signature;
@@ -104,18 +132,32 @@ export async function signSiweMessage(
 
 export function observeMetaMask(
   provider: Eip1193Provider,
-  onChange: (change: MetaMaskChange) => void
+  onChange: (change: MetaMaskChange) => void,
+  onError: (error: Error) => void
 ): () => void {
   if (!provider.on || !provider.removeListener) throw new Error("Wallet events are unavailable");
   const accountsChanged = (value: unknown) => {
-    onChange({ type: "accountsChanged", accounts: requireAccounts(value) });
+    try {
+      onChange({ type: "accountsChanged", accounts: requireAccounts(value) });
+    } catch (error) {
+      onError(error instanceof Error ? error : new Error(String(error)));
+    }
   };
   const chainChanged = (value: unknown) => {
-    const chainId = parseChainId(value);
-    onChange({ type: "chainChanged", chainId, supported: chainId === MFA_CHAIN_ID });
+    try {
+      const chainId = parseChainId(value);
+      onChange({ type: "chainChanged", chainId, supported: chainId === MFA_CHAIN_ID });
+    } catch (error) {
+      onError(error instanceof Error ? error : new Error(String(error)));
+    }
   };
   provider.on("accountsChanged", accountsChanged);
-  provider.on("chainChanged", chainChanged);
+  try {
+    provider.on("chainChanged", chainChanged);
+  } catch (error) {
+    provider.removeListener("accountsChanged", accountsChanged);
+    throw error;
+  }
   return () => {
     provider.removeListener?.("accountsChanged", accountsChanged);
     provider.removeListener?.("chainChanged", chainChanged);

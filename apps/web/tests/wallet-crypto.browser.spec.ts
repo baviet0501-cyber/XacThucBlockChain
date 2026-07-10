@@ -4,6 +4,7 @@ import nacl from "tweetnacl";
 const BN254_FIELD = BigInt("21888242871839275222246405745257275088548364400416034343698204186575808495617");
 const ADDRESS = "0x1234567890abcdef1234567890abcdef12345678";
 const BASE_STEP = 123456;
+const VALID_SIGNATURE = `0x${"ab".repeat(65)}`;
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/v1/**", (route) => route.fulfill({
@@ -65,7 +66,7 @@ test("connects MetaMask and switches to chain 300", async ({ page }) => {
 test("signs a human-readable chain-300 SIWE message with personal_sign", async ({ page }) => {
   await page.goto("/");
 
-  const result = await page.evaluate(async ({ address }) => {
+  const result = await page.evaluate(async ({ address, validSignature }) => {
     const modulePath = "/src/wallet/metamask.ts";
     const { createSiweMessage, signSiweMessage } = await import(modulePath);
     let signedParams: unknown;
@@ -75,7 +76,7 @@ test("signs a human-readable chain-300 SIWE message with personal_sign", async (
         if (args.method === "eth_chainId") return "0x12c";
         if (args.method === "personal_sign") {
           signedParams = args.params;
-          return "0xsigned";
+          return validSignature;
         }
         throw new Error(`unexpected method: ${args.method}`);
       },
@@ -89,13 +90,13 @@ test("signs a human-readable chain-300 SIWE message with personal_sign", async (
     });
     const signature = await signSiweMessage(provider, address, message);
     return { message, signature, signedParams };
-  }, { address: ADDRESS });
+  }, { address: ADDRESS, validSignature: VALID_SIGNATURE });
 
   expect(result.message).toContain("mfa.example wants you to sign in with your Ethereum account:");
   expect(result.message).toContain(`\n${ADDRESS}\n`);
   expect(result.message).toContain("Chain ID: 300");
   expect(result.message).toContain("Nonce: abcdefgh");
-  expect(result.signature).toBe("0xsigned");
+  expect(result.signature).toBe(VALID_SIGNATURE);
   expect(result.signedParams).toEqual([result.message, ADDRESS]);
 });
 
@@ -131,6 +132,52 @@ test("rejects signing when the active account or chain does not match", async ({
   expect(errors.chain).toMatch(/chain 300/i);
 });
 
+test("rejects unsafe SIWE fields, noncanonical timestamps, and malformed signatures", async ({ page }) => {
+  await page.goto("/");
+
+  const errors = await page.evaluate(async ({ address }) => {
+    const modulePath = "/src/wallet/metamask.ts";
+    const { createSiweMessage, signSiweMessage } = await import(modulePath);
+    const base = {
+      domain: "mfa.example",
+      uri: "https://mfa.example/login",
+      walletAddress: address,
+      nonce: "abcdefgh",
+      issuedAt: "2026-07-10T00:00:00.000Z",
+    };
+    const capture = async (fn: () => unknown | Promise<unknown>) => {
+      try {
+        await fn();
+        return "resolved";
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    };
+    const provider = {
+      async request({ method }: { method: string }) {
+        if (method === "eth_accounts") return [address];
+        if (method === "eth_chainId") return "0x12c";
+        if (method === "personal_sign") return "0x1234";
+        throw new Error(`unexpected method: ${method}`);
+      },
+    };
+    return {
+      domainNewline: await capture(() => createSiweMessage({ ...base, domain: "mfa.example\nURI: evil" })),
+      uriNewline: await capture(() => createSiweMessage({ ...base, uri: "https://mfa.example/\rmalicious" })),
+      statementNewline: await capture(() => createSiweMessage({ ...base, statement: "hello\nNonce: forged" })),
+      malformedUri: await capture(() => createSiweMessage({ ...base, uri: "not a uri" })),
+      hostMismatch: await capture(() => createSiweMessage({ ...base, uri: "https://evil.example/login" })),
+      noncanonicalTime: await capture(() => createSiweMessage({ ...base, issuedAt: "2026-07-10T00:00:00Z" })),
+      invalidNonce: await capture(() => createSiweMessage({ ...base, nonce: "abc-1234" })),
+      malformedSignature: await capture(() => signSiweMessage(provider, address, "message")),
+    };
+  }, { address: ADDRESS });
+
+  for (const result of Object.values(errors)) expect(result).not.toBe("resolved");
+  expect(errors.hostMismatch).toMatch(/domain|host/i);
+  expect(errors.malformedSignature).toMatch(/signature/i);
+});
+
 test("detects account and chain changes and can unsubscribe", async ({ page }) => {
   await page.goto("/");
 
@@ -148,7 +195,11 @@ test("detects account and chain changes and can unsubscribe", async ({ page }) =
         if (listeners.get(event) === listener) listeners.delete(event);
       },
     };
-    const unsubscribe = observeMetaMask(provider, (change: unknown) => detected.push(change));
+    const unsubscribe = observeMetaMask(
+      provider,
+      (change: unknown) => detected.push(change),
+      (error: Error) => { throw error; }
+    );
     listeners.get("accountsChanged")?.([address]);
     listeners.get("chainChanged")?.("0x1");
     unsubscribe();
@@ -160,6 +211,55 @@ test("detects account and chain changes and can unsubscribe", async ({ page }) =
     { type: "chainChanged", chainId: 1, supported: false },
   ]);
   expect(events.remainingListeners).toBe(0);
+});
+
+test("rolls back partial event registration and routes malformed events to onError", async ({ page }) => {
+  await page.goto("/");
+
+  const result = await page.evaluate(async () => {
+    const modulePath = "/src/wallet/metamask.ts";
+    const { observeMetaMask } = await import(modulePath);
+    const partialListeners = new Map<string, (...args: unknown[]) => void>();
+    const partialProvider = {
+      request: async () => null,
+      on(event: string, listener: (...args: unknown[]) => void) {
+        if (event === "chainChanged") throw new Error("chain listener unavailable");
+        partialListeners.set(event, listener);
+      },
+      removeListener(event: string, listener: (...args: unknown[]) => void) {
+        if (partialListeners.get(event) === listener) partialListeners.delete(event);
+      },
+    };
+    let registrationError = "resolved";
+    try {
+      observeMetaMask(partialProvider, () => undefined, () => undefined);
+    } catch (error) {
+      registrationError = error instanceof Error ? error.message : String(error);
+    }
+
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const detected: unknown[] = [];
+    const errors: string[] = [];
+    const provider = {
+      request: async () => null,
+      on: (event: string, listener: (...args: unknown[]) => void) => listeners.set(event, listener),
+      removeListener: (event: string) => listeners.delete(event),
+    };
+    const unsubscribe = observeMetaMask(
+      provider,
+      (change: unknown) => detected.push(change),
+      (error: Error) => errors.push(error.message)
+    );
+    listeners.get("accountsChanged")?.(["malformed"]);
+    listeners.get("chainChanged")?.("not-hex");
+    unsubscribe();
+    return { registrationError, partialCount: partialListeners.size, detected, errors };
+  });
+
+  expect(result.registrationError).toMatch(/chain listener/i);
+  expect(result.partialCount).toBe(0);
+  expect(result.detected).toEqual([]);
+  expect(result.errors).toHaveLength(2);
 });
 
 test("encrypts a validated bundle in MetaMask x25519-xsalsa20-poly1305 format", async ({ page }) => {
@@ -193,7 +293,13 @@ test("encrypts a validated bundle in MetaMask x25519-xsalsa20-poly1305 format", 
 test("gets the encryption key and decrypts only through eth_decrypt", async ({ page }) => {
   await page.goto("/");
 
-  const result = await page.evaluate(async ({ address, bundle }) => {
+  const encryptedEnvelope = JSON.stringify({
+    version: "x25519-xsalsa20-poly1305",
+    nonce: "bm9uY2U=",
+    ephemPublicKey: "ZXBoZW1lcmFs",
+    ciphertext: "Y2lwaGVydGV4dA==",
+  });
+  const result = await page.evaluate(async ({ address, bundle, encryptedEnvelope }) => {
     const modulePath = "/src/wallet/credentialBundle.ts";
     const { getEncryptionPublicKey, decryptCredentialBundle } = await import(modulePath);
     const calls: Array<{ method: string; params?: unknown }> = [];
@@ -206,14 +312,19 @@ test("gets the encryption key and decrypts only through eth_decrypt", async ({ p
       },
     };
     const publicKey = await getEncryptionPublicKey(provider, address);
-    const decrypted = await decryptCredentialBundle(provider, address, "{\"encrypted\":true}");
+    const decrypted = await decryptCredentialBundle(provider, address, encryptedEnvelope);
     return { publicKey, decrypted, calls };
-  }, { address: ADDRESS, bundle });
+  }, { address: ADDRESS, bundle, encryptedEnvelope });
 
   expect(result.publicKey).toBe(Buffer.from("x".repeat(32)).toString("base64"));
   expect(result.decrypted).toEqual(bundle);
   expect(result.calls).toContainEqual({ method: "eth_getEncryptionPublicKey", params: [ADDRESS] });
-  expect(result.calls).toContainEqual({ method: "eth_decrypt", params: ["{\"encrypted\":true}", ADDRESS] });
+  const decryptCall = result.calls.at(-1)!;
+  expect(decryptCall.method).toBe("eth_decrypt");
+  const [transport, account] = decryptCall.params as [string, string];
+  expect(transport).toBe(`0x${Buffer.from(encryptedEnvelope, "utf8").toString("hex")}`);
+  expect(Buffer.from(transport.slice(2), "hex").toString("utf8")).toBe(encryptedEnvelope);
+  expect(account).toBe(ADDRESS);
 });
 
 test("rejects malformed decryption results and bundles containing a TOTP generator secret", async ({ page }) => {
@@ -287,6 +398,65 @@ test("strictly validates the embedded depth-8 zkAuth tree schema", async ({ page
   for (const result of Object.values(errors)) {
     expect(result).toMatch(/credential bundle/i);
   }
+});
+
+test("rejects oversized wallet crypto inputs before expensive parsing or wallet RPC", async ({ page }) => {
+  await page.goto("/");
+
+  const result = await page.evaluate(async ({ address, bundle }) => {
+    const modulePath = "/src/wallet/credentialBundle.ts";
+    const { decryptCredentialBundle, getEncryptionPublicKey, parseCredentialBundle } = await import(modulePath);
+    const capture = async (fn: () => unknown | Promise<unknown>) => {
+      try {
+        await fn();
+        return "resolved";
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    };
+    let oversizedEnvelopeRpcCalls = 0;
+    const envelopeProvider = {
+      request: async () => {
+        oversizedEnvelopeRpcCalls++;
+        return JSON.stringify(bundle);
+      },
+    };
+    const oversizedPlaintextProvider = {
+      request: async () => "x".repeat(1024 * 1024 + 1),
+    };
+    const oversizedKeyProvider = {
+      request: async () => "A".repeat(1024),
+    };
+    const oversizedTree = {
+      ...bundle,
+      zkAuth: { ...bundle.zkAuth, treeJson: "x".repeat(1024 * 1024 + 1) },
+    };
+    const oversizedDecimal = { ...bundle, zkPassSecret: "1".repeat(78) };
+
+    return {
+      envelope: await capture(() => decryptCredentialBundle(
+        envelopeProvider,
+        address,
+        "x".repeat(2 * 1024 * 1024 + 1)
+      )),
+      plaintext: await capture(() => decryptCredentialBundle(
+        oversizedPlaintextProvider,
+        address,
+        "{}"
+      )),
+      publicKey: await capture(() => getEncryptionPublicKey(oversizedKeyProvider, address)),
+      tree: await capture(() => parseCredentialBundle(JSON.stringify(oversizedTree))),
+      decimal: await capture(() => parseCredentialBundle(JSON.stringify(oversizedDecimal))),
+      oversizedEnvelopeRpcCalls,
+    };
+  }, { address: ADDRESS, bundle });
+
+  expect(result.envelope).toMatch(/too large/i);
+  expect(result.plaintext).toMatch(/too large/i);
+  expect(result.publicKey).toMatch(/public key/i);
+  expect(result.tree).toMatch(/credential bundle/i);
+  expect(result.decimal).toMatch(/credential bundle/i);
+  expect(result.oversizedEnvelopeRpcCalls).toBe(0);
 });
 
 test("generates nonzero unbiased-domain BN254 field secrets", async ({ page }) => {
