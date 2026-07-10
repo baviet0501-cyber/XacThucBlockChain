@@ -495,6 +495,25 @@ test("dashboard presents a partial wallet MFA pair as needing attention", async 
   await expect(card.getByText(/Verified|\u0110\u00e3 x\u00e1c th\u1ef1c/i)).toHaveCount(0);
 });
 
+test("sidebar exposes one wallet MFA resolver navigation item", async ({ page }) => {
+  await mountApp(page, "/", activePair);
+
+  const walletMfaNav = page.getByTestId("wallet-mfa-nav");
+  await expect(walletMfaNav).toHaveCount(1);
+  await expect(walletMfaNav).toHaveAttribute("href", "/wallet-mfa");
+  await expect(page.getByRole("link", { name: "TOTP", exact: true })).toHaveCount(0);
+
+  await walletMfaNav.click();
+  await expect(page).toHaveURL((url) => (
+    url.pathname === "/" && url.search === "?focus=wallet-mfa"
+  ));
+
+  const card = page.getByTestId("wallet-mfa-status-card");
+  await expect(card).toBeVisible();
+  await expect(card).toHaveAttribute("data-focused", "true");
+  await expect(card).toBeFocused();
+});
+
 test("dashboard Add resolves wallet MFA state to the correct destination", async ({ page }) => {
   const cases: Array<[FactorInfo[], { pathname: string; search: string }]> = [
     [activePair, { pathname: "/", search: "?focus=wallet-mfa" }],

@@ -7,7 +7,6 @@ import {
   WalletCards,
   ChevronLeft,
   X,
-  Smartphone,
   Rocket,
 } from "lucide-react";
 import { cn } from "../../lib/cn";
@@ -20,6 +19,7 @@ interface NavItem {
   /** Locale dictionary key for the label. */
   labelKey: LocaleKey;
   icon: React.ComponentType<{ className?: string }>;
+  testId?: string;
 }
 
 interface NavGroup {
@@ -34,14 +34,13 @@ const mainNav: NavItem[] = [
   { to: "/audit", labelKey: "nav.audit", icon: ScrollText },
 ];
 
-const enrollNav: NavItem[] = [
-  { to: "/enroll/totp", labelKey: "nav.enrollTotp", icon: Smartphone },
-  { to: "/enroll/wallet-mfa", labelKey: "nav.walletMfa", icon: WalletCards },
+const walletMfaNav: NavItem[] = [
+  { to: "/wallet-mfa", labelKey: "nav.walletMfa", icon: WalletCards, testId: "wallet-mfa-nav" },
 ];
 
 const groups: NavGroup[] = [
   { labelKey: "sidebar.main", items: mainNav },
-  { labelKey: "sidebar.enrollFactors", items: enrollNav },
+  { labelKey: "sidebar.authentication", items: walletMfaNav },
 ];
 
 export interface SidebarProps {
@@ -91,6 +90,7 @@ function NavButton({
     <NavLink
       to={item.to}
       end={isHome}
+      data-testid={item.testId}
       onClick={onCloseMobile}
       title={collapsed ? label : undefined}
       className={({ isActive }) =>
