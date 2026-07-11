@@ -124,7 +124,7 @@ const authorization = { provider: {} as any, account: walletAddress, walletProof
 export function mountZkPassEnrollment(options: EnrollmentFactorScenario = {}) {
   const harness = state();
   let failuresRemaining = options.listFailures ?? 0;
-  const factorStatus = options.factorStatus ?? "none";
+  let factorStatus: FactorInfo["status"] | "none" = options.factorStatus ?? "none";
   let listCalls = 0;
   let resolveFirstList = () => {};
   const firstListReady = new Promise<void>((resolve) => {
@@ -169,7 +169,12 @@ export function mountZkPassEnrollment(options: EnrollmentFactorScenario = {}) {
     buildProof: async () => { harness.calls.push("zkpass.proof"); return { commitment: "1", proof }; },
     encrypt: async () => { harness.calls.push("wallet:encrypt-zkpass"); return credentialEnvelope; },
     registerOnChain: async () => { harness.calls.push("zkpass.transaction"); return `0x${"a".repeat(64)}`; },
-    enroll: async (data) => { harness.calls.push("zkpass.enroll"); harness.enrollments.push(data); return { factorId: "factor", status: "active" }; },
+    enroll: async (data) => {
+      harness.calls.push("zkpass.enroll");
+      harness.enrollments.push(data);
+      factorStatus = "active";
+      return { factorId: "factor", status: "active" };
+    },
   };
   render(<Routes>
     <Route path="/" element={<EnrollZkPassPage services={services} />} />
@@ -229,6 +234,7 @@ export function mountZkAuthEnrollment(options: EnrollmentFactorScenario & {
       confirmationAttempts++;
       harness.calls.push(`zkauth.confirm:${confirmationAttempts}`);
       if (options.confirmationMode === "retry" && confirmationAttempts === 1) throw new Error("invalid confirmation");
+      factorStatus = "active";
       return { status: "active" };
     },
   };

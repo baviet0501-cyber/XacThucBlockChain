@@ -1,5 +1,4 @@
 import React, { useState } from "react";
-import { Fingerprint } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import {
   FactorType,
@@ -80,11 +79,9 @@ export function EnrollZkPassPage({ services = defaultServices }: { services?: En
   const factorState = useEnrollmentFactor(FactorType.ZkPasswordless, services.listFactors);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [completed, setCompleted] = useState(false);
 
   const restartEnrollment = () => {
     setError("");
-    setCompleted(false);
     factorState.restart();
   };
 
@@ -115,7 +112,7 @@ export function EnrollZkPassPage({ services = defaultServices }: { services?: En
         credentialEnvelope,
         ...(chainTxHash ? { chainTxHash } : {}),
       });
-      setCompleted(true);
+      await factorState.reload();
     } catch (cause) {
       setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : "ZKPass enrollment failed"));
     } finally {
@@ -135,15 +132,11 @@ export function EnrollZkPassPage({ services = defaultServices }: { services?: En
         onManage={() => navigate("/security")}
       >
         <Card padding="lg">
-          {completed ? (
-            <div className="space-y-4 text-center"><Fingerprint className="mx-auto h-10 w-10 text-accent-green-500" /><h2 className="text-subtitle text-text">ZKPass is active</h2><p className="text-sm text-text-muted">The generated secret is encrypted for your MetaMask account and stored only as ciphertext.</p></div>
-          ) : (
-            <div className="space-y-4">
-              <p className="text-sm text-text-muted">A random UID and ZK secret will be generated locally. MetaMask encrypts the secret before the API stores it.</p>
-              {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
-              <Button type="button" className="w-full" size="lg" loading={loading} onClick={enroll}>Enroll ZKPass</Button>
-            </div>
-          )}
+          <div className="space-y-4">
+            <p className="text-sm text-text-muted">A random UID and ZK secret will be generated locally. MetaMask encrypts the secret before the API stores it.</p>
+            {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
+            <Button type="button" className="w-full" size="lg" loading={loading} onClick={enroll}>Enroll ZKPass</Button>
+          </div>
         </Card>
       </EnrollmentFactorGate>
     </div>

@@ -102,7 +102,6 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
   const [token, setToken] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [completed, setCompleted] = useState(false);
   const operationRef = useRef<WalletOperation | undefined>(undefined);
 
   const disposeOperation = () => {
@@ -120,7 +119,6 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
     setConfirmation(null);
     setToken("");
     setError("");
-    setCompleted(false);
     factorState.restart();
   };
 
@@ -169,7 +167,7 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
       if (!generated) throw new Error("The authenticator code is invalid for this zkAuth tree.");
       await services.confirm({ factorId: currentConfirmation.factorId, timestep: generated.timestep, proof: generated.proof });
       setToken("");
-      setCompleted(true);
+      await factorState.reload();
       disposeOperation();
     } catch (cause) {
       setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : "zkAuth enrollment failed"));
@@ -187,9 +185,7 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
         onManage={() => navigate("/security")}
       >
         <Card padding="lg">
-          {completed ? (
-            <div className="space-y-4 text-center"><Activity className="mx-auto h-10 w-10 text-accent-green-500" /><h2 className="text-subtitle text-text">zkAuth is active</h2><p className="text-sm text-text-muted">This browser keeps the local tree needed for future zkAuth proofs.</p></div>
-          ) : !artifacts ? (
+          {!artifacts ? (
             <div className="space-y-5 text-center"><Activity className="mx-auto h-10 w-10 text-primary-500" /><p className="text-sm text-text-muted">MetaMask signs an enrollment proof before this browser creates the local zkAuth tree.</p><Button className="w-full" size="lg" loading={loading} onClick={prepare}>Prepare zkAuth</Button>{error && <p role="alert" className="text-sm text-danger-600">{error}</p>}</div>
           ) : (
             <form className="space-y-5" onSubmit={confirm}>
