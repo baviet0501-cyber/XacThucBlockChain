@@ -229,6 +229,8 @@ export interface ZkPassEnrollRequest {
   publicKey?: string;
   circuitVersion: string;
   verifierAddress?: string;
+  walletProofToken: string;
+  chainTxHash?: string;
 }
 
 export interface ZkAuthEnrollRequest {
@@ -236,6 +238,8 @@ export interface ZkAuthEnrollRequest {
   baseStep: number;
   circuitVersion: string;
   verifierAddress?: string;
+  walletProofToken: string;
+  chainTxHash?: string;
 }
 
 export interface ZkAuthEnrollResponse {
@@ -306,26 +310,12 @@ export type LoginResponse =
       status: "authenticated";
       accessToken: string;
       user: PublicUser;
-    }
-  | {
-      /** @deprecated Task 2 removes wallet-setup behavior. */
-      status: "requires_wallet_enrollment";
-      setupToken: string;
     };
 
-export type RegisterResponse =
-  | {
-      user: PublicUser;
-      status: "registered";
-    }
-  | {
-      /** @deprecated Task 2 removes wallet-setup behavior. */
-      user: PublicUser;
-      status: "requires_wallet_enrollment";
-      setupToken: string;
-      accessToken?: string;
-      totpEnrollment?: TotpEnrollment;
-    };
+export interface RegisterResponse {
+  user: PublicUser;
+  status: "registered";
+}
 
 export interface PasswordResetRequestResponse {
   status: "accepted";
