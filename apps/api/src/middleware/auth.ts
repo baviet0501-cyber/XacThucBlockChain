@@ -51,7 +51,7 @@ export async function authGuard(
         expiresAt: { gt: new Date() },
       },
     });
-    if (!session) {
+    if (!session || session.factorsUsed < session.factorsRequired) {
       next(new AppError("AUTH_001", 401, "Session not found or revoked"));
       return;
     }

@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { Router } from "express";
 import { z } from "zod";
-import { AppError } from "@blockchain-mfa/shared";
+import { AppError, AuthEventOutcome } from "@blockchain-mfa/shared";
 import { config } from "../config.js";
 import { prisma } from "../db/prisma.js";
 import { wrap } from "../middleware/async.js";
@@ -10,9 +10,11 @@ import {
   passwordSchema,
   verifyPassword,
 } from "../security.js";
+import { createAuthEvent } from "./audit-anchor.js";
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const MAX_OTP_ATTEMPTS = 5;
+const DUMMY_OTP_HASH = "$2b$12$f5gh4FixSRHWIDYLbxu/LeSgjdhgdadkrF2GyUd0TCdUKUdJ0ErN6";
 
 const requestSchema = z.object({
   email: z.string().trim().toLowerCase().email().max(254),
@@ -32,6 +34,25 @@ function invalidResetCode(): AppError {
   return new AppError("AUTH_001", 401, "Invalid or expired reset code");
 }
 
+async function recordResetEvent(
+  userId: string | undefined,
+  eventType: string,
+  outcome: AuthEventOutcome,
+  reason: string | undefined,
+  req: { requestId?: string; ip?: string; headers: { [key: string]: string | string[] | undefined } }
+) {
+  const userAgent = req.headers["user-agent"];
+  await createAuthEvent(
+    userId,
+    eventType,
+    outcome,
+    reason,
+    req.requestId ?? "unknown",
+    req.ip ?? "unknown",
+    Array.isArray(userAgent) ? userAgent.join(" ") : userAgent ?? "unknown"
+  );
+}
+
 export function registerPasswordResetRoutes(router: Router): Router {
   router.post(
     "/auth/password-reset/request",
@@ -40,6 +61,14 @@ export function registerPasswordResetRoutes(router: Router): Router {
       const user = await prisma.user.findUnique({ where: { email } });
 
       if (!user) {
+        await hashPassword(createOtp());
+        await recordResetEvent(
+          undefined,
+          "auth.password_reset.request",
+          AuthEventOutcome.Success,
+          "user_not_found",
+          req
+        );
         res.status(202).json({ status: "accepted" });
         return;
       }
@@ -49,6 +78,10 @@ export function registerPasswordResetRoutes(router: Router): Router {
       const now = new Date();
 
       await prisma.$transaction(async (tx) => {
+        const previousOtp = await tx.passwordResetOtp.findFirst({
+          where: { userId: user.id, consumedAt: null },
+          orderBy: { createdAt: "desc" },
+        });
         await tx.passwordResetOtp.updateMany({
           where: { userId: user.id, consumedAt: null },
           data: { consumedAt: now },
@@ -58,9 +91,18 @@ export function registerPasswordResetRoutes(router: Router): Router {
             userId: user.id,
             otpHash,
             expiresAt: new Date(now.getTime() + OTP_TTL_MS),
+            attempts: previousOtp?.attempts ?? 0,
           },
         });
       });
+
+      await recordResetEvent(
+        user.id,
+        "auth.password_reset.request",
+        AuthEventOutcome.Success,
+        undefined,
+        req
+      );
 
       res.status(202).json(config.isDev ? { status: "accepted", devOtp: otp } : { status: "accepted" });
     })
@@ -71,7 +113,17 @@ export function registerPasswordResetRoutes(router: Router): Router {
     wrap(async (req, res) => {
       const input = confirmSchema.parse(req.body);
       const user = await prisma.user.findUnique({ where: { email: input.email } });
-      if (!user) throw invalidResetCode();
+      if (!user) {
+        await verifyPassword(input.otp, DUMMY_OTP_HASH);
+        await recordResetEvent(
+          undefined,
+          "auth.password_reset.failure",
+          AuthEventOutcome.Failure,
+          "invalid_otp",
+          req
+        );
+        throw invalidResetCode();
+      }
 
       const reset = await prisma.$transaction(async (tx) => {
         const now = new Date();
@@ -84,7 +136,10 @@ export function registerPasswordResetRoutes(router: Router): Router {
           },
           orderBy: { createdAt: "desc" },
         });
-        if (!otp) return false;
+        if (!otp) {
+          await verifyPassword(input.otp, DUMMY_OTP_HASH);
+          return false;
+        }
 
         if (!(await verifyPassword(input.otp, otp.otpHash))) {
           await tx.passwordResetOtp.updateMany({
@@ -121,7 +176,24 @@ export function registerPasswordResetRoutes(router: Router): Router {
         });
         return true;
       });
-      if (!reset) throw invalidResetCode();
+      if (!reset) {
+        await recordResetEvent(
+          user.id,
+          "auth.password_reset.failure",
+          AuthEventOutcome.Failure,
+          "invalid_otp",
+          req
+        );
+        throw invalidResetCode();
+      }
+
+      await recordResetEvent(
+        user.id,
+        "auth.password_reset.success",
+        AuthEventOutcome.Success,
+        undefined,
+        req
+      );
 
       res.json({ status: "password_reset" });
     })

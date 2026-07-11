@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import bcrypt from "bcryptjs";
 
 interface PasswordResetOtpRecord {
   id: string;
@@ -11,7 +12,9 @@ interface PasswordResetOtpRecord {
 }
 
 interface PasswordResetOtpCreateArgs {
-  data: Pick<PasswordResetOtpRecord, "userId" | "otpHash" | "expiresAt">;
+  data: Pick<PasswordResetOtpRecord, "userId" | "otpHash" | "expiresAt"> & {
+    attempts?: number;
+  };
 }
 
 interface PasswordResetOtpFindFirstArgs {
@@ -56,6 +59,10 @@ const { prismaMock } = vi.hoisted(() => {
 });
 
 vi.mock("./db/prisma.js", () => ({ prisma: prismaMock }));
+
+vi.mock("./modules/audit-anchor.js", () => ({
+  createAuthEvent: vi.fn(),
+}));
 
 vi.mock("./config.js", () => ({
   config: {
@@ -237,6 +244,40 @@ describe("Password reset API", () => {
     const locked = await confirmReset(member.email, fresh.body.devOtp);
     expect(locked.status).toBe(401);
     expect(prismaMock.session.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("preserves the attempt budget when issuing a replacement OTP", async () => {
+    const first = await requestReset();
+    expect(first.status).toBe(202);
+    if (!resetOtp) throw new Error("Expected reset request to persist an OTP");
+    resetOtp.attempts = 4;
+
+    const replacement = await requestReset();
+    expect(replacement.status).toBe(202);
+    if (!resetOtp) throw new Error("Expected replacement OTP to persist");
+    expect(resetOtp.attempts).toBe(4);
+
+    const wrongOtp = incorrectOtp(replacement.body.devOtp);
+    expect((await confirmReset(member.email, wrongOtp)).status).toBe(401);
+    expect((await confirmReset(member.email, replacement.body.devOtp)).status).toBe(401);
+  });
+
+  it("does bcrypt work for unknown reset requests and confirmations", async () => {
+    const hash = vi.spyOn(bcrypt, "hash");
+    const compare = vi.spyOn(bcrypt, "compare");
+    prismaMock.user.findUnique.mockResolvedValue(null);
+
+    expect((await requestReset("unknown@example.com")).status).toBe(202);
+    expect(hash).toHaveBeenCalled();
+    expect((await confirmReset("unknown@example.com", "000000")).status).toBe(401);
+    expect(compare).toHaveBeenCalled();
+  });
+
+  it("does bcrypt work when no active reset OTP exists", async () => {
+    const compare = vi.spyOn(bcrypt, "compare");
+
+    expect((await confirmReset(member.email, "000000")).status).toBe(401);
+    expect(compare).toHaveBeenCalled();
   });
 
   it("returns dev OTPs only for known accounts in development", async () => {

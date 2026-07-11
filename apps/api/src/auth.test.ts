@@ -761,5 +761,75 @@ describe("Auth API", () => {
       const res = await request(app).get("/v1/auth/me");
       expect(res.status).toBe(401);
     });
+
+    it("rejects an active session that has not met its required assurance", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      const { signAccessToken } = await import("./security.js");
+      const accessToken = signAccessToken({
+        userId: "user-1",
+        email: "test@test.com",
+        roles: ["member"],
+        sessionId: "session-1",
+      });
+      (prisma.session.findFirst as any).mockResolvedValue({
+        id: "session-1",
+        userId: "user-1",
+        revokedAt: null,
+        expiresAt: new Date(Date.now() + 60_000),
+        factorsUsed: 1,
+        factorsRequired: 2,
+      });
+      (prisma.user.findUnique as any).mockResolvedValue({
+        id: "user-1",
+        email: "test@test.com",
+        displayName: "Test User",
+        roles: ["member"],
+        createdAt: new Date(),
+        lastLoginAt: null,
+        factors: [],
+        sessions: [],
+      });
+
+      const res = await request(app)
+        .get("/v1/auth/me")
+        .set("Authorization", `Bearer ${accessToken}`);
+
+      expect(res.status).toBe(401);
+    });
+
+    it("accepts an active session that has met two required factors", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      const { signAccessToken } = await import("./security.js");
+      const accessToken = signAccessToken({
+        userId: "user-1",
+        email: "test@test.com",
+        roles: ["member"],
+        sessionId: "session-1",
+      });
+      (prisma.session.findFirst as any).mockResolvedValue({
+        id: "session-1",
+        userId: "user-1",
+        revokedAt: null,
+        expiresAt: new Date(Date.now() + 60_000),
+        factorsUsed: 2,
+        factorsRequired: 2,
+      });
+      (prisma.user.findUnique as any).mockResolvedValue({
+        id: "user-1",
+        email: "test@test.com",
+        displayName: "Test User",
+        roles: ["member"],
+        createdAt: new Date(),
+        lastLoginAt: null,
+        factors: [],
+        sessions: [],
+      });
+
+      const res = await request(app)
+        .get("/v1/auth/me")
+        .set("Authorization", `Bearer ${accessToken}`);
+
+      expect(res.status).toBe(200);
+    });
   });
 });
