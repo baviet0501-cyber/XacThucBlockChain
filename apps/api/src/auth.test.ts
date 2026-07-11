@@ -79,7 +79,7 @@ describe("Auth API", () => {
       it("returns 410 before legacy factor verification", async () => {
         const response = await request(app).post("/v1/auth/challenge/verify").send({});
         expect(response.status).toBe(410);
-        expect(response.body.error).toMatch(/ordered wallet MFA/i);
+        expect(response.body.error).toMatch(/protocol-specific/i);
       });
     });
   }

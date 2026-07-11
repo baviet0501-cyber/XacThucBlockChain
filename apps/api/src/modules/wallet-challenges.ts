@@ -11,10 +11,6 @@ import {
   mintWalletProof,
   verifyWalletProof,
   walletProofStoreKey,
-  walletRecoveryStoreKey,
-  verifyRecoveryToken,
-  verifyWalletEnrollmentToken,
-  walletEnrollmentStoreKey,
   type WalletChallengePurpose,
 } from "../wallet-tokens.js";
 
@@ -23,10 +19,8 @@ const CHALLENGE_KEY_PREFIX = "wallet:challenge:";
 
 const createSchema = z.object({
   address: z.string(),
-  purpose: z.enum(["bind", "login", "rebind"]),
-  mfaChallengeId: z.string().uuid().optional(),
-  recoveryToken: z.string().optional(),
-});
+  purpose: z.enum(["enroll", "revoke"]),
+}).strict();
 
 const verifySchema = z.object({
   challengeId: z.string().uuid(),
@@ -39,8 +33,7 @@ interface StoredWalletChallenge {
   userId: string;
   address: string;
   siweAddress: string;
-  purpose: WalletChallengePurpose;
-  mfaChallengeId?: string;
+  purpose: Extract<WalletChallengePurpose, "enroll" | "revoke">;
   ipHash: string;
   userAgentHash: string;
   nonce: string;
@@ -107,8 +100,6 @@ async function accessSessionUser(req: Request): Promise<string> {
         userId: payload.userId,
         revokedAt: null,
         expiresAt: { gt: new Date() },
-        factorsUsed: 2,
-        factorsRequired: 2,
       },
     });
     if (!session) throw new Error("session unavailable");
@@ -121,58 +112,23 @@ async function accessSessionUser(req: Request): Promise<string> {
 async function resolveChallengeUser(
   req: Request,
   address: string,
-  purpose: WalletChallengePurpose,
-  mfaChallengeId?: string,
-  recoveryToken?: string
+  purpose: Extract<WalletChallengePurpose, "enroll" | "revoke">
 ): Promise<string> {
-  if (purpose === "bind") {
-    if (recoveryToken) {
-      try {
-        try {
-          const enrollment = verifyWalletEnrollmentToken(recoveryToken);
-          if (!await getStore().get(walletEnrollmentStoreKey(enrollment.jti))) throw new Error("enrollment expired");
-          return enrollment.userId;
-        } catch {
-          const recovery = verifyRecoveryToken(recoveryToken);
-          if (!await getStore().get(walletRecoveryStoreKey(recovery.jti, "setup"))) throw new Error("setup expired");
-          return recovery.userId;
-        }
-      } catch {
-        throw new AppError("AUTH_001", 401, "Invalid wallet setup token");
-      }
-    }
-    return accessSessionUser(req);
+  const userId = await accessSessionUser(req);
+  const [binding, addressBinding] = await Promise.all([
+    prisma.walletBinding.findUnique({ where: { userId } }),
+    prisma.walletBinding.findUnique({ where: { address } }),
+  ]);
+  if (addressBinding && addressBinding.userId !== userId) {
+    throw new AppError("AUTH_004", 409, "Wallet is already bound to another account");
   }
-  if (purpose === "rebind") {
-    if (!recoveryToken) throw new AppError("AUTH_001", 401, "Wallet recovery token required");
-    try {
-      const recovery = verifyRecoveryToken(recoveryToken);
-      if (!await getStore().get(walletRecoveryStoreKey(recovery.jti, "rebind"))) throw new Error("recovery expired");
-      return recovery.userId;
-    } catch {
-      throw new AppError("AUTH_001", 401, "Invalid wallet recovery token");
-    }
+  if (binding && binding.address !== address) {
+    throw new AppError("AUTH_004", 409, "Wallet address must match the existing binding");
   }
-
-  const binding = await prisma.walletBinding.findUnique({ where: { address } });
-  if (!binding || binding.status !== "active") {
-    throw new AppError("AUTH_001", 401, "Active wallet binding not found");
+  if (purpose === "revoke" && (!binding || binding.status !== "active")) {
+    throw new AppError("AUTH_004", 409, "Active wallet binding not found");
   }
-  if (mfaChallengeId) {
-    const challenge = await prisma.mfaChallenge.findUnique({ where: { id: mfaChallengeId } });
-    const context = requestContext(req);
-    if (
-      !challenge ||
-      challenge.userId !== binding.userId ||
-      challenge.status !== "pending" ||
-      challenge.expiresAt <= new Date() ||
-      challenge.ipHash !== context.ipHash ||
-      challenge.userAgentHash !== context.userAgentHash
-    ) {
-      throw new AppError("AUTH_004", 403, "MFA challenge context mismatch");
-    }
-  }
-  return binding.userId;
+  return userId;
 }
 
 export function registerWalletChallengeRoutes(router: Router): Router {
@@ -183,13 +139,7 @@ export function registerWalletChallengeRoutes(router: Router): Router {
     }
     const siweAddress = checksumAddress(input.address);
     const address = siweAddress.toLowerCase();
-    const userId = await resolveChallengeUser(
-      req,
-      address,
-      input.purpose,
-      input.mfaChallengeId,
-      input.recoveryToken
-    );
+    const userId = await resolveChallengeUser(req, address, input.purpose);
     const now = new Date();
     const challenge: StoredWalletChallenge = {
       challengeId: randomId(),
@@ -197,7 +147,6 @@ export function registerWalletChallengeRoutes(router: Router): Router {
       address,
       siweAddress,
       purpose: input.purpose,
-      mfaChallengeId: input.mfaChallengeId,
       ...requestContext(req),
       nonce: randomToken(8),
       issuedAt: now.toISOString(),
@@ -258,7 +207,6 @@ export function registerWalletChallengeRoutes(router: Router): Router {
       userId: challenge.userId,
       address,
       challengeId: challenge.challengeId,
-      mfaChallengeId: challenge.mfaChallengeId,
       ipHash: challenge.ipHash,
       userAgentHash: challenge.userAgentHash,
     });

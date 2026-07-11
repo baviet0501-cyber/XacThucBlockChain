@@ -377,7 +377,7 @@ export function registerAuthRoutes(router: Router): Router {
   router.post(
     "/auth/challenge/verify",
     wrap(async () => {
-      throw new AppError("AUTH_005", 410, "Legacy single-factor verification is disabled; use ordered wallet MFA");
+      throw new AppError("AUTH_005", 410, "Legacy single-factor verification is disabled; use protocol-specific ZK verification");
     })
   );
 
@@ -476,17 +476,6 @@ export function registerAuthRoutes(router: Router): Router {
         if (factor.status !== "active") {
           throw new AppError("FACTOR_002", 400, "Factor is not active");
         }
-        if (
-          factor.walletBindingId &&
-          (factor.type === FactorType.ZkPasswordless || factor.type === FactorType.ZkTotp)
-        ) {
-          throw new AppError(
-            "AUTH_004",
-            409,
-            "Wallet-bound ZK factors require the ordered wallet MFA flow"
-          );
-        }
-
         await assertFactorAvailableOnChain(factor);
 
         let verified = false;
@@ -539,31 +528,7 @@ export function registerAuthRoutes(router: Router): Router {
 
           case FactorType.ZkTotp: {
             const store = getStore();
-            const markerKey = `zkauth:verified:${challengeId}:${factorId}`;
-            const markerData = await store.get(markerKey);
-
-            if (token === "zkauth" && markerData && factor.merkleRoot) {
-              try {
-                const marker = JSON.parse(markerData) as { timestep?: unknown; merkleRoot?: unknown; nonce?: unknown };
-                const proofStep = Number(marker.timestep);
-                if (
-                  marker.merkleRoot === factor.merkleRoot &&
-                  typeof marker.nonce === "string" &&
-                  Number.isInteger(proofStep)
-                ) {
-                  verified = true;
-                  await store.del(markerKey);
-                  await prisma.factor.update({
-                    where: { id: factorId },
-                    data: { lastUsedStep: proofStep },
-                  });
-                }
-              } catch {
-                verified = false;
-              }
-            }
-
-            if (!verified && proofData && factor.merkleRoot) {
+            if (proofData && factor.merkleRoot) {
               try {
                 const challengeData = await store.get(`zkauth:challenge:${challengeId}`);
                 if (challengeData) {

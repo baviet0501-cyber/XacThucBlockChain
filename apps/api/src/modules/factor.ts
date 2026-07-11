@@ -17,6 +17,7 @@ import {
 } from "../security.js";
 import { config } from "../config.js";
 import { getStore } from "../store.js";
+import { verifyWalletProof, walletProofStoreKey } from "../wallet-tokens.js";
 import { verifyZkAuthGroth16Proof } from "../zkp/zkauth-proof.js";
 import { AppError, FactorType, FactorStatus, ZK_TOTP_TIMESTEPS, normalizeZkPassUid } from "@blockchain-mfa/shared";
 
@@ -92,6 +93,7 @@ const zkpassEnrollSchema = z.object({
   publicKey: z.string().optional(),
   circuitVersion: z.string(),
   verifierAddress: z.string().optional(),
+  walletProofToken: z.string().min(1).max(4096),
 });
 
 const zkauthEnrollSchema = z.object({
@@ -99,6 +101,7 @@ const zkauthEnrollSchema = z.object({
   baseStep: z.number().int(),
   circuitVersion: z.string(),
   verifierAddress: z.string().optional(),
+  walletProofToken: z.string().min(1).max(4096),
 }).strict();
 
 const proofSchema = z.object({
@@ -122,22 +125,60 @@ function isEnrollmentBusy(status: string): boolean {
   );
 }
 
-export function registerFactorRoutes(router: Router): Router {
-  const legacyEnrollmentDisabled = wrap(async () => {
-    throw new AppError(
-      "AUTH_005",
-      410,
-      "Legacy factor enrollment is disabled; use /factors/wallet-mfa"
-    );
-  });
-  router.post("/factors/totp/enroll", legacyEnrollmentDisabled);
-  router.post("/factors/totp/confirm", legacyEnrollmentDisabled);
-  router.post("/factors/zkpass/enroll", legacyEnrollmentDisabled);
-  router.post("/factors/zkauth/enroll", legacyEnrollmentDisabled);
-  router.post("/factors/zkauth/confirm", legacyEnrollmentDisabled);
-  router.post("/factors/zkauth/rotate", legacyEnrollmentDisabled);
-  router.get("/factors/zkauth/tree", legacyEnrollmentDisabled);
+async function requireWalletProofForFactor(
+  userId: string,
+  walletProofToken: string,
+  purpose: "enroll" | "revoke",
+  req: { ip?: string; get(name: string): string | undefined }
+) {
+  let proof;
+  try {
+    proof = verifyWalletProof(walletProofToken, purpose);
+  } catch {
+    throw new AppError("AUTH_001", 401, `Valid ${purpose} wallet proof required`);
+  }
+  const ipHash = sha256Hex(req.ip ?? "unknown");
+  const userAgentHash = sha256Hex(req.get("user-agent") ?? "unknown");
+  if (proof.userId !== userId || proof.ipHash !== ipHash || proof.userAgentHash !== userAgentHash) {
+    throw new AppError("AUTH_004", 403, "Wallet proof request context mismatch");
+  }
+  if (!await getStore().take(walletProofStoreKey(proof.jti))) {
+    throw new AppError("AUTH_001", 401, "Wallet proof expired or consumed");
+  }
 
+  const existing = await prisma.walletBinding.findUnique({ where: { userId } });
+  if (existing) {
+    if (existing.address.toLowerCase() !== proof.address.toLowerCase()) {
+      throw new AppError("AUTH_004", 409, "Wallet address must match the existing binding");
+    }
+    if (existing.status !== "active") {
+      throw new AppError("AUTH_004", 409, "Wallet binding is not active");
+    }
+    return existing;
+  }
+
+  if (purpose === "revoke") {
+    throw new AppError("AUTH_004", 409, "Active wallet binding not found");
+  }
+
+  const addressOwner = await prisma.walletBinding.findUnique({ where: { address: proof.address } });
+  if (addressOwner && addressOwner.userId !== userId) {
+    throw new AppError("AUTH_004", 409, "Wallet is already bound to another account");
+  }
+  if (addressOwner) return addressOwner;
+
+  return prisma.walletBinding.create({
+    data: {
+      userId,
+      address: proof.address,
+      chainId: 300,
+      status: "active",
+      confirmedAt: new Date(),
+    },
+  });
+}
+
+export function registerFactorRoutes(router: Router): Router {
   router.get(
     "/factors",
     authGuard,
@@ -310,8 +351,9 @@ export function registerFactorRoutes(router: Router): Router {
     "/factors/zkpass/enroll",
     authGuard,
     wrap(async (req, res) => {
-      const { uid, commitment, publicKey, circuitVersion, verifierAddress } =
+      const { uid, commitment, publicKey, circuitVersion, verifierAddress, walletProofToken } =
         zkpassEnrollSchema.parse(req.body);
+      const binding = await requireWalletProofForFactor(req.user!.userId, walletProofToken, "enroll", req);
 
       if (config.isStrictBlockchainMode && !config.isRealZkPassProofMode) {
         throw new AppError(
@@ -378,6 +420,7 @@ export function registerFactorRoutes(router: Router): Router {
               publicKey: publicKey ?? null,
               circuitVersion,
               verifierContract: verifierAddress,
+              walletBindingId: binding.id,
             },
           })
         : await prisma.factor.create({
@@ -391,13 +434,14 @@ export function registerFactorRoutes(router: Router): Router {
               publicKey,
               circuitVersion,
               verifierContract: verifierAddress,
+              walletBindingId: binding.id,
             },
           });
 
       if (chainClient.enabled) {
         try {
           const isRegistered = async () =>
-            await chainClient.commitmentRegistry.verify(commitment) === true;
+            await chainClient.commitmentRegistry.verify(commitment, binding.address) === true;
           if (!await chainStateMatches(isRegistered)) {
             await waitForChainWrite(
               "commitmentRegistry.register",
@@ -443,7 +487,9 @@ export function registerFactorRoutes(router: Router): Router {
         baseStep,
         circuitVersion,
         verifierAddress,
+        walletProofToken,
       } = zkauthEnrollSchema.parse(req.body);
+      const binding = await requireWalletProofForFactor(req.user!.userId, walletProofToken, "enroll", req);
       const chainId = config.chainId;
 
       validateZkAuthBaseStep(baseStep);
@@ -481,6 +527,7 @@ export function registerFactorRoutes(router: Router): Router {
               secretTag: null,
               keySalt: null,
               lastUsedStep: null,
+              walletBindingId: binding.id,
             },
           })
         : await prisma.factor.create({
@@ -499,13 +546,14 @@ export function registerFactorRoutes(router: Router): Router {
               secretTag: null,
               keySalt: null,
               lastUsedStep: null,
+              walletBindingId: binding.id,
             },
           });
 
       if (chainClient.enabled) {
         try {
           const isRegistered = async () =>
-            await chainClient.merkleRootRegistry.verifyActiveRoot(merkleRoot) === true;
+            await chainClient.merkleRootRegistry.verifyActiveRoot(merkleRoot, binding.address) === true;
           if (!await chainStateMatches(isRegistered)) {
             await waitForChainWrite(
               "merkleRootRegistry.setRoot",
@@ -665,18 +713,23 @@ export function registerFactorRoutes(router: Router): Router {
     authGuard,
     wrap(async (req, res) => {
       const id = req.params.id as string;
+      const { walletProofToken } = z.object({
+        walletProofToken: z.string().min(1).max(4096),
+      }).parse(req.body);
 
       const factor = await prisma.factor.findUnique({ where: { id } });
       if (!factor) throw new AppError("FACTOR_001", 404, "Factor not found");
       if (factor.userId !== req.user!.userId) {
         throw new AppError("FACTOR_003", 403, "Factor not owned by user");
       }
-      if (factor.walletBindingId) {
-        throw new AppError(
-          "AUTH_005",
-          409,
-          "Wallet-bound factors must be revoked together through wallet recovery"
-        );
+      const binding = await requireWalletProofForFactor(
+        req.user!.userId,
+        walletProofToken,
+        "revoke",
+        req
+      );
+      if (factor.walletBindingId !== binding.id) {
+        throw new AppError("FACTOR_003", 403, "Factor is not bound to the verified wallet");
       }
 
       if (chainClient.enabled && isBlockchainFactor(factor.type)) {
@@ -689,21 +742,21 @@ export function registerFactorRoutes(router: Router): Router {
         try {
           if (factor.type === FactorType.ZkPasswordless && factor.commitment) {
             const isRevoked = async () =>
-              await chainClient.commitmentRegistry.verify(factor.commitment!) === false;
+              await chainClient.commitmentRegistry.verify(factor.commitment!, binding.address) === false;
             if (!await chainStateMatches(isRevoked)) {
               await waitForChainWrite(
                 "commitmentRegistry.revoke",
-                () => chainClient.commitmentRegistry.revoke(factor.commitment!),
+                () => chainClient.commitmentRegistry.revoke(factor.commitment!, binding.address),
                 isRevoked
               );
             }
           } else if (factor.type === FactorType.ZkTotp && factor.merkleRoot) {
             const isRevoked = async () =>
-              await chainClient.merkleRootRegistry.verifyActiveRoot(factor.merkleRoot!) === false;
+              await chainClient.merkleRootRegistry.verifyActiveRoot(factor.merkleRoot!, binding.address) === false;
             if (!await chainStateMatches(isRevoked)) {
               await waitForChainWrite(
                 "merkleRootRegistry.revokeRoot",
-                () => chainClient.merkleRootRegistry.revokeRoot(factor.merkleRoot!),
+                () => chainClient.merkleRootRegistry.revokeRoot(factor.merkleRoot!, binding.address),
                 isRevoked
               );
             }

@@ -5,7 +5,7 @@ import { prisma } from "../db/prisma.js";
 import { authGuard } from "../middleware/auth.js";
 import { wrap } from "../middleware/async.js";
 import { getStore } from "../store.js";
-import { chainClient } from "./chain/client.js";
+import { beginMfaProofAttempt, completeMfaChallenge } from "./mfa-completion.js";
 import {
   AppError,
   ChallengeStatus,
@@ -15,10 +15,7 @@ import {
 import {
   generateNonce,
   verifyZKPassProof,
-  derivePrivateKey,
-  computeCommitment,
   generateStubProof,
-  type ZKPassProof,
 } from "../zkp/passwordless.js";
 
 const challengeSchema = z.object({
@@ -41,16 +38,6 @@ const verifyProofSchema = z.object({
 });
 
 export function registerZKPassRoutes(router: Router): Router {
-  router.post("/zkpass/challenge", wrap(async () => {
-    throw new AppError("AUTH_005", 410, "Legacy ZKPass authentication is disabled; use ordered wallet MFA");
-  }));
-  router.post("/zkpass/verify", wrap(async () => {
-    throw new AppError("AUTH_005", 410, "Legacy ZKPass authentication is disabled; use ordered wallet MFA");
-  }));
-  router.post("/zkpass/stub-proof", wrap(async () => {
-    throw new AppError("AUTH_005", 410, "ZKPass stub proofs are disabled; use real ordered wallet MFA proofs");
-  }));
-
   // ── Create ZKPass Challenge ──────────────────────
   router.post(
     "/zkpass/challenge",
@@ -123,12 +110,12 @@ export function registerZKPassRoutes(router: Router): Router {
     wrap(async (req, res) => {
       const { challengeId, factorId, proof } = verifyProofSchema.parse(req.body);
 
-      const challenge = await prisma.mfaChallenge.findUnique({
-        where: { id: challengeId },
+      const attempt = await beginMfaProofAttempt({
+        challengeId,
+        factorId,
+        factorType: FactorType.ZkPasswordless,
+        req,
       });
-      if (!challenge) {
-        throw new AppError("AUTH_004", 404, "Challenge not found");
-      }
 
       // Retrieve challenge data
       const store = getStore();
@@ -142,28 +129,10 @@ export function registerZKPassRoutes(router: Router): Router {
 
       const { nonce, uid, commitment: storedCommitment } = JSON.parse(challengeData);
 
-      // Find factor
       const factor = await prisma.factor.findUnique({
         where: { id: factorId },
       });
-
-      if (
-        !factor ||
-        factor.type !== FactorType.ZkPasswordless ||
-        factor.userId !== challenge.userId
-      ) {
-        throw new AppError("FACTOR_003", 403, "Invalid factor");
-      }
-
-      const chainActive = factor.commitment
-        ? await chainClient.commitmentRegistry.verify(factor.commitment)
-        : null;
-      if (chainActive === false) {
-        throw new AppError("FACTOR_003", 403, "ZKPass factor has been revoked on-chain");
-      }
-      if (chainActive === null && config.isStrictBlockchainMode) {
-        throw new AppError("BLOCKCHAIN_003", 503, "Chain state unavailable for ZKPass verification");
-      }
+      if (!factor?.commitment) throw new AppError("FACTOR_003", 403, "Invalid factor");
 
       // Verify the ZK proof against the commitment registered on the factor
       const isValid = await verifyZKPassProof(proof, uid, nonce, factor.commitment ?? storedCommitment);
@@ -172,13 +141,13 @@ export function registerZKPassRoutes(router: Router): Router {
         throw new AppError("ZK_002", 401, "ZK proof verification failed");
       }
 
-      // Clean up
+      const completion = await completeMfaChallenge(attempt, req, res);
       await store.del(`zkpass:challenge:${challengeId}`);
 
       res.json({
-        status: "verified",
-        uid,
-        commitment: storedCommitment,
+        status: "authenticated",
+        accessToken: completion.accessToken,
+        user: completion.user,
       });
     })
   );

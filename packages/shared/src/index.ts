@@ -266,7 +266,9 @@ export interface ZkAuthChallengeRequest {
   factorId: string;
 }
 
-export type WalletChallengePurpose = "bind" | "login" | "rebind";
+// Legacy values remain in the shared client contract until the web migration lands.
+// The API itself accepts only `enroll` and `revoke` wallet challenges.
+export type WalletChallengePurpose = "enroll" | "revoke" | "bind" | "login" | "rebind";
 
 export interface WalletChallengeRequest {
   address: string;
