@@ -218,10 +218,20 @@ describe("Auth API", () => {
         });
       (prisma.user.update as any).mockResolvedValue({});
       (prisma.session.create as any).mockResolvedValue({});
-      (prisma.walletBinding.findUnique as any).mockResolvedValue(null);
+      (prisma.factor.findMany as any).mockResolvedValue([]);
       (prisma.session.findFirst as any)
-        .mockImplementationOnce((args: any) => Promise.resolve({ id: firstSessionId, userId: args.where.userId, revokedAt: null, expiresAt: new Date(Date.now() + 60_000) }))
-        .mockImplementationOnce((args: any) => Promise.resolve({ id: args.where.id, userId: args.where.userId, revokedAt: null, expiresAt: new Date(Date.now() + 60_000) }));
+        .mockImplementation((args: any) => {
+          const where = args.where;
+          if ("factorsUsed" in where || "factorsRequired" in where || "user" in where) {
+            return Promise.resolve(null);
+          }
+          return Promise.resolve({
+            id: where.id ?? firstSessionId,
+            userId: where.userId,
+            revokedAt: null,
+            expiresAt: new Date(Date.now() + 60_000),
+          });
+        });
       (prisma.session.updateMany as any)
         .mockResolvedValueOnce({ count: 1 })
         .mockResolvedValueOnce({ count: 1 })
@@ -252,6 +262,13 @@ describe("Auth API", () => {
       expect(meRes.body.user.email).toBe("test@test.com");
       expect(meRes.body.activeSessions).toBe(1);
 
+      const factorsRes = await request(app)
+        .get("/v1/factors")
+        .set("Authorization", `Bearer ${loginRes.body.accessToken}`);
+
+      expect(factorsRes.status).toBe(200);
+      expect(factorsRes.body.factors).toEqual([]);
+
       const refreshRes = await request(app)
         .post("/v1/auth/refresh")
         .set("Cookie", [loginCookie!.split(";")[0]])
@@ -281,6 +298,11 @@ describe("Auth API", () => {
         .send({});
 
       expect(refreshAfterLogoutRes.status).toBe(401);
+      for (const [{ where }] of (prisma.session.findFirst as any).mock.calls) {
+        expect(where.factorsUsed).toBeUndefined();
+        expect(where.factorsRequired).toBeUndefined();
+        expect(where.user).toBeUndefined();
+      }
     });
   });
 
