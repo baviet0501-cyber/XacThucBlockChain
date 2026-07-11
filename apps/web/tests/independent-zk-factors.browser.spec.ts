@@ -64,6 +64,27 @@ test("Security exposes separate ZKPass and zkAuth enrollment actions", async ({ 
   expect(calls).not.toContain("/v1/blockchain/status");
 });
 
+test("Security fetches enrollment metadata before revoking a factor", async ({ page }) => {
+  const metadataCalls: string[] = [];
+  await page.route("**/v1/factors", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({
+      factors: [{ id: "factor-1", type: "zk_passwordless", status: "active", label: "ZKPass", walletBound: true, confirmedAt: null, createdAt: "2026-07-11T00:00:00.000Z" }],
+      mfaRequired: true,
+    }),
+  }));
+  await page.route("**/v1/factors/enrollment/metadata", (route) => {
+    metadataCalls.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ chainId: 1337, requiresClientTransactions: false }) });
+  });
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx")).mountSecurity());
+
+  await page.getByRole("button", { name: "Revoke" }).click();
+  await expect.poll(() => metadataCalls).toEqual(["/v1/factors/enrollment/metadata"]);
+});
+
 test("ZKPass enrollment sends only a ZKPass proof and its own registry receipt", async ({ page }) => {
   const apiCalls: string[] = [];
   await page.route("**/v1/factors/enrollment/metadata", (route) => {
@@ -109,9 +130,46 @@ test("zkAuth enrollment sends only a zkAuth proof and its own registry receipt",
   await page.getByRole("button", { name: "Confirm zkAuth" }).click();
 
   const state = await page.evaluate(() => window.__independentZkHarness!);
-  expect(state.calls).toEqual(["enrollment.metadata", "wallet:enroll", "zkauth.artifacts", "zkauth.transaction", "zkauth.enroll", "zkauth.proof", "zkauth.confirm"]);
+  expect(state.calls).toEqual(["enrollment.metadata", "wallet:enroll", "zkauth.artifacts", "zkauth.transaction", "zkauth.enroll", "zkauth.proof", "zkauth.confirm:1", "wallet.dispose"]);
   expect(state.enrollments).toEqual([expect.objectContaining({ walletProofToken: "wallet-proof", chainTxHash: "0x" + "b".repeat(64) })]);
   expect(apiCalls).toEqual(["/v1/factors/enrollment/metadata"]);
+});
+
+test("zkAuth retries only the confirmation proof after an invalid confirmation", async ({ page }) => {
+  await page.route("**/v1/factors/enrollment/metadata", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ chainId: 300, requiresClientTransactions: true, commitmentRegistryAddress: "0x0000000000000000000000000000000000000001", merkleRootRegistryAddress: "0x0000000000000000000000000000000000000002" }),
+  }));
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx")).mountZkAuthEnrollment("retry"));
+
+  await page.getByRole("button", { name: "Prepare zkAuth" }).click();
+  await page.getByLabel("Authenticator code").fill("123456");
+  await page.getByRole("button", { name: "Confirm zkAuth" }).click();
+  await expect(page.getByRole("alert")).toContainText("invalid confirmation");
+  await page.getByRole("button", { name: "Confirm zkAuth" }).click();
+
+  const state = await page.evaluate(() => window.__independentZkHarness!);
+  expect(state.calls).toEqual([
+    "enrollment.metadata", "wallet:enroll", "zkauth.artifacts", "zkauth.transaction", "zkauth.enroll",
+    "zkauth.proof", "zkauth.confirm:1", "zkauth.proof", "zkauth.confirm:2", "wallet.dispose",
+  ]);
+});
+
+test("zkAuth disposes the pending wallet operation exactly once when unmounted", async ({ page }) => {
+  await page.route("**/v1/factors/enrollment/metadata", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ chainId: 300, requiresClientTransactions: false }),
+  }));
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx")).mountZkAuthEnrollment());
+  await page.getByRole("button", { name: "Prepare zkAuth" }).click();
+  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx")).unmountHarness());
+
+  const calls = await page.evaluate(() => window.__independentZkHarness!.calls);
+  expect(calls.filter((call) => call === "wallet.dispose")).toHaveLength(1);
 });
 
 test("wallet operations and transaction configuration follow enrollment metadata chainId", async ({ page }) => {

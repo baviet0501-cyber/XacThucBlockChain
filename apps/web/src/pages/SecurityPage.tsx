@@ -68,7 +68,8 @@ export function SecurityPage() {
     setRevoking(id);
     let operation: Awaited<ReturnType<typeof authorizeWallet>>["operation"] | undefined;
     try {
-      const authorization = await authorizeWallet(injectedMetaMask(), "revoke");
+      const metadata = await factorApi.enrollmentMetadata();
+      const authorization = await authorizeWallet(injectedMetaMask(), "revoke", metadata.chainId);
       operation = authorization.operation;
       await factorApi.revoke(id, authorization.walletProofToken);
       toast(t("security.factorRevoked"), "success");

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Activity } from "lucide-react";
 import type { EnrollmentMetadataResponse, ZkAuthEnrollRequest, ZkAuthEnrollResponse, ZkProofData } from "@blockchain-mfa/shared";
 import { factorApi, zkauthApi } from "../api";
@@ -23,6 +23,11 @@ interface ZkAuthArtifacts {
   baseStep: number;
   otpauthUri: string;
   qrCode: string;
+}
+
+interface ZkAuthConfirmation {
+  factorId: string;
+  nonce: string;
 }
 
 export interface EnrollZkAuthServices {
@@ -62,10 +67,19 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
   const [artifacts, setArtifacts] = useState<ZkAuthArtifacts | null>(null);
   const [authorization, setAuthorization] = useState<WalletAuthorization | null>(null);
   const [enrollmentMetadata, setEnrollmentMetadata] = useState<EnrollmentMetadataResponse | null>(null);
+  const [confirmation, setConfirmation] = useState<ZkAuthConfirmation | null>(null);
   const [token, setToken] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [completed, setCompleted] = useState(false);
+  const operationRef = useRef<WalletOperation | undefined>(undefined);
+
+  const disposeOperation = () => {
+    operationRef.current?.dispose();
+    operationRef.current = undefined;
+  };
+
+  useEffect(() => () => disposeOperation(), []);
 
   const prepare = async () => {
     setLoading(true);
@@ -74,12 +88,13 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
     try {
       const metadata = await services.enrollmentMetadata();
       nextAuthorization = await services.authorize(metadata);
+      operationRef.current = nextAuthorization.operation;
       const nextArtifacts = await services.createArtifacts();
       setAuthorization(nextAuthorization);
       setEnrollmentMetadata(metadata);
       setArtifacts(nextArtifacts);
     } catch (cause) {
-      nextAuthorization?.operation?.dispose();
+      if (nextAuthorization?.operation === operationRef.current) disposeOperation();
       setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : "zkAuth setup failed"));
     } finally {
       setLoading(false);
@@ -92,26 +107,29 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
     setLoading(true);
     setError("");
     try {
-      const chainTxHash = await services.registerOnChain(authorization, enrollmentMetadata, artifacts.merkleRoot);
-      const enrollment = await services.enroll({
-        merkleRoot: artifacts.merkleRoot,
-        baseStep: artifacts.baseStep,
-        circuitVersion: "v1.0.0",
-        walletProofToken: authorization.walletProofToken,
-        ...(chainTxHash ? { chainTxHash } : {}),
-      });
-      const generated = await services.buildProof(artifacts, token, enrollment.confirmationNonce);
+      let currentConfirmation = confirmation;
+      if (!currentConfirmation) {
+        const chainTxHash = await services.registerOnChain(authorization, enrollmentMetadata, artifacts.merkleRoot);
+        const enrollment = await services.enroll({
+          merkleRoot: artifacts.merkleRoot,
+          baseStep: artifacts.baseStep,
+          circuitVersion: "v1.0.0",
+          walletProofToken: authorization.walletProofToken,
+          ...(chainTxHash ? { chainTxHash } : {}),
+        });
+        currentConfirmation = { factorId: enrollment.factorId, nonce: enrollment.confirmationNonce };
+        setConfirmation(currentConfirmation);
+      }
+      const generated = await services.buildProof(artifacts, token, currentConfirmation.nonce);
       if (!generated) throw new Error("The authenticator code is invalid for this zkAuth tree.");
-      await services.confirm({ factorId: enrollment.factorId, timestep: generated.timestep, proof: generated.proof });
+      await services.confirm({ factorId: currentConfirmation.factorId, timestep: generated.timestep, proof: generated.proof });
       saveZkAuthTree(artifacts.merkleRoot, artifacts.treeJson);
       setToken("");
       setCompleted(true);
+      disposeOperation();
     } catch (cause) {
       setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : "zkAuth enrollment failed"));
-    } finally {
-      authorization.operation?.dispose();
-      setLoading(false);
-    }
+    } finally { setLoading(false); }
   };
 
   return (

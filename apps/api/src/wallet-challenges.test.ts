@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const configuredChain = vi.hoisted(() => ({ id: 300 }));
+
 vi.mock("./db/prisma.js", () => ({
   prisma: {
     session: { findFirst: vi.fn() },
@@ -14,7 +16,7 @@ vi.mock("./config.js", () => ({
     jwtExpiresIn: "15m",
     refreshExpiresIn: "30d",
     webOrigin: "https://mfa.example.com",
-    chainId: 300,
+    get chainId() { return configuredChain.id; },
     redisUrl: undefined,
     isDev: false,
   },
@@ -47,6 +49,7 @@ describe("independent factor wallet challenges", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    configuredChain.id = 300;
     (prisma.session.findFirst as any).mockResolvedValue({
       id: "session-1",
       userId: "user-1",
@@ -87,6 +90,21 @@ describe("independent factor wallet challenges", () => {
     const proof = verifyWalletProof(verified.body.walletProofToken, "enroll");
     expect(proof).toMatchObject({ userId: "user-1", address: account.address.toLowerCase() });
     expect(await getStore().get(walletProofStoreKey(proof.jti))).toBe("1");
+  });
+
+  it("issues and verifies a wallet challenge on the configured non-300 chain", async () => {
+    configuredChain.id = 84532;
+    const challenge = await createChallenge("enroll");
+    expect(challenge.status).toBe(201);
+    expect(challenge.body.message).toContain("Chain ID: 84532");
+
+    const signature = await account.signMessage({ message: challenge.body.message });
+    const verified = await request(app)
+      .post("/v1/wallet/challenges/verify")
+      .set("User-Agent", userAgent)
+      .send({ challengeId: challenge.body.challengeId, address: account.address, signature });
+
+    expect(verified.status).toBe(200);
   });
 
   it("allows revoke only for the bound address and active binding", async () => {

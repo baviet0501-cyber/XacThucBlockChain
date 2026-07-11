@@ -34,6 +34,7 @@ interface StoredWalletChallenge {
   address: string;
   siweAddress: string;
   purpose: Extract<WalletChallengePurpose, "enroll" | "revoke">;
+  chainId: number;
   ipHash: string;
   userAgentHash: string;
   nonce: string;
@@ -69,7 +70,7 @@ function walletDomain(): string {
   return new URL(config.webOrigin).host;
 }
 
-function buildSiweMessage(input: Pick<StoredWalletChallenge, "siweAddress" | "purpose" | "nonce" | "issuedAt" | "expiresAt">): string {
+function buildSiweMessage(input: Pick<StoredWalletChallenge, "siweAddress" | "purpose" | "chainId" | "nonce" | "issuedAt" | "expiresAt">): string {
   return [
     `${walletDomain()} wants you to sign in with your Ethereum account:`,
     input.siweAddress,
@@ -78,7 +79,7 @@ function buildSiweMessage(input: Pick<StoredWalletChallenge, "siweAddress" | "pu
     "",
     `URI: ${config.webOrigin}`,
     "Version: 1",
-    "Chain ID: 300",
+    `Chain ID: ${input.chainId}`,
     `Nonce: ${input.nonce}`,
     `Issued At: ${input.issuedAt}`,
     `Expiration Time: ${input.expiresAt}`,
@@ -134,9 +135,6 @@ async function resolveChallengeUser(
 export function registerWalletChallengeRoutes(router: Router): Router {
   router.post("/wallet/challenges", wrap(async (req, res) => {
     const input = createSchema.parse(req.body);
-    if (config.chainId !== 300) {
-      throw new AppError("AUTH_004", 503, "Wallet authentication requires chain 300");
-    }
     const siweAddress = checksumAddress(input.address);
     const address = siweAddress.toLowerCase();
     const userId = await resolveChallengeUser(req, address, input.purpose);
@@ -147,6 +145,7 @@ export function registerWalletChallengeRoutes(router: Router): Router {
       address,
       siweAddress,
       purpose: input.purpose,
+      chainId: config.chainId,
       ...requestContext(req),
       nonce: randomToken(8),
       issuedAt: now.toISOString(),

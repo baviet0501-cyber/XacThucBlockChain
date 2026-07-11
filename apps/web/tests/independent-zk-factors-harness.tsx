@@ -87,16 +87,28 @@ export function mountZkPassEnrollment() {
   render(<EnrollZkPassPage services={services} />);
 }
 
-export function mountZkAuthEnrollment() {
+export function mountZkAuthEnrollment(mode: "success" | "retry" = "success") {
   const harness = state();
+  let confirmationAttempts = 0;
+  const walletAuthorization = {
+    ...authorization,
+    operation: {
+      dispose: () => harness.calls.push("wallet.dispose"),
+    },
+  };
   const services: EnrollZkAuthServices = {
-    authorize: async () => { harness.calls.push("wallet:enroll"); return authorization; },
+    authorize: async () => { harness.calls.push("wallet:enroll"); return walletAuthorization as any; },
     enrollmentMetadata: async () => { harness.calls.push("enrollment.metadata"); return factorApi.enrollmentMetadata(); },
     createArtifacts: async () => { harness.calls.push("zkauth.artifacts"); return { treeJson: "{}", merkleRoot: "2", baseStep: 3, otpauthUri: "otpauth://test", qrCode: "data:image/png;base64,AA==" }; },
     registerOnChain: async () => { harness.calls.push("zkauth.transaction"); return `0x${"b".repeat(64)}`; },
     enroll: async (data) => { harness.calls.push("zkauth.enroll"); harness.enrollments.push(data); return { factorId: "factor", status: "pending", confirmationNonce: "4" as any }; },
     buildProof: async () => { harness.calls.push("zkauth.proof"); return { proof, timestep: 3 }; },
-    confirm: async () => { harness.calls.push("zkauth.confirm"); return { status: "active" }; },
+    confirm: async () => {
+      confirmationAttempts++;
+      harness.calls.push(`zkauth.confirm:${confirmationAttempts}`);
+      if (mode === "retry" && confirmationAttempts === 1) throw new Error("invalid confirmation");
+      return { status: "active" };
+    },
   };
   render(<EnrollZkAuthPage services={services} />);
 }
@@ -120,4 +132,9 @@ export function mountSecurity() {
     <Route path="/enroll/zkpass" element={<LocationProbe />} />
     <Route path="/enroll/zkauth" element={<LocationProbe />} />
   </Routes>);
+}
+
+export function unmountHarness() {
+  root?.unmount();
+  root = null;
 }
