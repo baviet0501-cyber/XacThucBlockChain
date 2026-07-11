@@ -397,6 +397,23 @@ describe("Auth API", () => {
     });
   });
 
+  describe("removed recovery endpoints", () => {
+    it("returns 404 for legacy recovery start and rebind requests", async () => {
+      const [start, rebind] = await Promise.all([
+        request(app)
+          .post("/v1/auth/recovery/start")
+          .send({ email: "test@test.com", password: "TestPass123!", recoveryCode: "ABCD1234" }),
+        request(app)
+          .post("/v1/auth/recovery/rebind")
+          .set("Authorization", "Bearer legacy-recovery-token")
+          .send({ walletAddress: "0x0000000000000000000000000000000000000001" }),
+      ]);
+
+      expect(start.status).toBe(404);
+      expect(rebind.status).toBe(404);
+    });
+  });
+
   describe("GET /v1/auth/me", () => {
     it("should return 401 without auth token", async () => {
       const res = await request(app).get("/v1/auth/me");

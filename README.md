@@ -1,47 +1,58 @@
 # Blockchain MFA
 
-Nguyên mẫu MFA kết hợp MetaMask, Groth16 và zkSync Era Sepolia. Phiên bản hiện tại dùng một **credential bundle gắn với ví** để thực hiện tuần tự hai bằng chứng ZKPass và zkAuth trước khi cấp session ứng dụng.
+Prototype MFA that lets an account use independent ZKPass and zkAuth factors with a MetaMask-bound on-chain registry. It supports password-only accounts; a wallet and a ZK factor are optional security choices, not registration prerequisites.
 
-## Kiến trúc hiện tại
+## Authentication model
 
-```text
-MetaMask ownership (SIWE, nonce một lần)
-→ MetaMask giải mã credential bundle
-→ Groth16 ZKPass proof
-→ nhập Google Authenticator TOTP
-→ Groth16 zkAuth proof
-→ access/refresh session
-```
+1. Register with email, display name, and password only. Registration neither connects MetaMask nor creates a factor.
+2. A password login for an account with no active ZK factor returns an application session with `factorsUsed: 1` and `factorsRequired: 1`.
+3. If one or more ZK factors are active, password verification returns the active-factor list and a short-lived challenge. The user chooses exactly one protocol, either ZKPass or zkAuth, and completes that one proof to obtain the application session. The protocols are not ordered or chained.
 
-- Phạm vi v1: MetaMask extension desktop trên zkSync Era Sepolia, `chainId=300`.
-- Browser sinh ngẫu nhiên ZK secret 256-bit rồi ánh xạ hợp lệ vào field của circuit. Không còn ZKPass passphrase, PBKDF2 hay stub-proof switch trong luồng web.
-- Bundle v1 chứa địa chỉ ví, ZK secret, zkAuth tree/root/base timestep. Bundle được MetaMask mã hóa bằng `x25519-xsalsa20-poly1305`; API chỉ lưu ciphertext và metadata phiên bản.
-- TOTP generator secret chỉ dùng trong memory để dựng QR và cây 256 bước. Nó không nằm trong bundle, database hay request API.
-- Plaintext bundle chỉ tồn tại trong memory khi enroll/prove. Không lưu ZK secret hoặc zkAuth tree vào `localStorage`.
-- Login trực tiếp bằng MetaMask và login bắt đầu bằng email/password đều phải hoàn thành đúng thứ tự ZKPass → zkAuth. Proof/challenge bind user, wallet, purpose, chain, IP/User-Agent, nonce và TTL; không thể đảo thứ tự hoặc replay.
-- Email/password cộng recovery code chỉ cấp token giới hạn cho `wallet:rebind`; token này không phải session ứng dụng.
+## Wallet-bound independent factors
 
-> MetaMask đã đánh dấu `eth_getEncryptionPublicKey` và `eth_decrypt` là API encryption legacy/deprecated. Thiết kế này phù hợp phạm vi prototype desktop đã chốt, nhưng production cần lộ trình thay thế (ví dụ MetaMask Snap hoặc cơ chế key-wrapping được audit).
+Users must be authenticated before enrolling or revoking a factor. MetaMask signs a single-use SIWE proof scoped to `enroll` or `revoke`.
 
-## Ranh giới bảo mật
+- The first ZKPass or zkAuth enrollment creates the account's MetaMask binding.
+- A later enrollment or either factor's revocation must prove control of that same address; another address is rejected.
+- ZKPass owns a wallet-scoped commitment in `CommitmentRegistry`; zkAuth owns a wallet-scoped Merkle root in `MerkleRootRegistry`.
+- Each factor has its own lifecycle. Revoking ZKPass does not revoke zkAuth, and revoking zkAuth does not revoke ZKPass.
 
-API không được nhận private key ví, ZK secret, TOTP secret, TOTP code, plaintext tree hoặc proof witness. API nhận ciphertext bundle, public values, proof và tx hash; ciphertext chỉ được trả sau khi wallet proof hợp lệ.
+ZKPass derives its secret from the passphrase in the browser. The passphrase and derived secret never go to the API; the API receives public enrollment values and Groth16 proof material only. Keep the passphrase private because it is needed locally for a later ZKPass proof. zkAuth likewise keeps its tree material in the browser for future proofs.
 
-Bundle được một ví mở khóa cho cả ZKPass secret và zkAuth tree. Vì vậy đây không phải hai factor hoàn toàn độc lập sau khi client/ví đã bị chiếm. Nếu attacker giải mã được tree, không gian TOTP sáu chữ số có thể bị brute-force offline. Circuit zkAuth chứng minh leaf thuộc cây đã chuẩn bị; circuit không tự tính HMAC-SHA1/TOTP từ generator secret.
+## Strict blockchain enrollment
 
-Cây có 256 timestep, mỗi bước 30 giây, tương đương khoảng 2 giờ 8 phút. Hết epoch phải revoke và enroll lại vì server không lưu TOTP secret để tự rotate.
+In strict mode, the browser uses this factor-specific workflow:
 
-## Cấu trúc workspace
+1. An authenticated user requests `GET /v1/factors/enrollment/metadata`, which returns public enrollment metadata: the chain ID and the relevant public registry address.
+2. The browser obtains its MetaMask enrollment proof, then submits one MetaMask transaction for the factor being enrolled: `CommitmentRegistry.register` for ZKPass or `MerkleRootRegistry.setRoot` for zkAuth.
+3. The browser waits for that transaction receipt and sends the transaction hash with the factor enrollment request. The API confirms the receipt, sender, target registry, and registered state before activating the factor (zkAuth then requires its factor-specific confirmation proof).
 
-- `apps/api`: Express, Prisma, SIWE/wallet challenges, enrollment/login/recovery state machine và Groth16 verification.
-- `apps/web`: React/Vite, MetaMask adapter, bundle crypto, wizard `/enroll/wallet-mfa` và ordered login.
-- `apps/contracts`: Hardhat/Solidity registries wallet-scoped và audit trail.
-- `packages/shared`: request/response contracts dùng chung.
-- `zkp`: circuit, WASM, proving key và verification key.
+The enrollment UI uses authenticated public enrollment metadata and the relevant registry receipt. It does not use the operational blockchain-status endpoint as an enrollment authority.
 
-## Cài đặt phát triển
+## Password reset and removed wallet recovery
 
-Yêu cầu Node.js 20+, PostgreSQL 14+, MetaMask desktop và (để strict test) ví có native token trên zkSync Era Sepolia.
+Lost-wallet recovery and wallet rebind are removed. `POST /v1/auth/recovery/start` and `POST /v1/auth/recovery/rebind` return `404`; an account cannot replace its bound wallet through this application flow.
+
+Use the password reset endpoints instead:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /v1/auth/password-reset/request` | Accepts an email without revealing whether the account exists and creates a one-time reset OTP for an existing account. |
+| `POST /v1/auth/password-reset/confirm` | Consumes a valid OTP, changes the password, and revokes active sessions. It does not enroll, remove, or bypass ZK factors. |
+
+The request response exposes `devOtp` only in development. This is a temporary local-development delivery mechanism, not a production feature. A future Supabase or email provider integration owns OTP delivery and its provider-side delivery/storage boundary; production clients must never receive the OTP in an API response.
+
+## Workspace
+
+- `apps/api`: Express API, Prisma, authentication, password reset, factor, wallet-proof, and ZK verification modules.
+- `apps/web`: Vite/React UI for password login, the one-factor picker, independent ZKPass/zkAuth enrollment, factor management, and forgot-password reset.
+- `apps/contracts`: Hardhat contracts for the wallet-scoped commitment/root registries and audit trail.
+- `packages/shared`: shared request, response, schema, and error contracts.
+- `zkp`: circuit artifacts and local ZK tooling.
+
+## Development
+
+Requirements: Node.js 20+, PostgreSQL 14+, and MetaMask only when enrolling or revoking a ZK factor. Strict blockchain checks additionally require a funded wallet on the configured network.
 
 ```bash
 npm install
@@ -51,56 +62,14 @@ npm run db:migrate
 npm run dev
 ```
 
-Không commit `.env`, private key, mnemonic, recovery code hoặc plaintext credential bundle.
+Do not commit `.env` files, private keys, wallet mnemonics, passwords, ZKPass passphrases, ZK secrets, OTPs, or plaintext zkAuth trees.
 
-## API wallet-bound chính
-
-| Endpoint | Vai trò |
-| --- | --- |
-| `POST /v1/wallet/challenges` | Tạo SIWE challenge `bind`, `login` hoặc `rebind` cho chain 300 |
-| `POST /v1/wallet/challenges/verify` | Verify domain, URI, address, chain, nonce, expiry và signature; cấp wallet-proof token ngắn hạn |
-| `POST /v1/factors/wallet-mfa/enroll/challenge` | Cấp hai enrollment nonce |
-| `POST /v1/factors/wallet-mfa/enroll/prepare` | Verify hai proof, lưu ciphertext và tạo binding/factors pending |
-| `POST /v1/factors/wallet-mfa/enroll/complete` | Đọc receipt/state và chỉ active khi cả hai đăng ký thuộc đúng wallet |
-| `POST /v1/auth/wallet/start` | Mở ordered flow và trả ciphertext sau wallet proof |
-| `POST /v1/auth/wallet/verify-zkpass` | Chuyển `awaiting_zkpass` → `awaiting_zkauth` |
-| `POST /v1/auth/wallet/verify-zkauth` | Verify proof cuối rồi mới cấp session |
-| `POST /v1/auth/recovery/start` | Email/password + recovery code dùng một lần; cấp recovery token giới hạn |
-| `POST /v1/auth/recovery/rebind` | Thu hồi binding/factors cũ và mở enrollment ví mới |
-
-Các route enroll web cũ redirect về `/enroll/wallet-mfa`. Legacy single-factor API không được dùng để bypass ordered wallet authentication.
-
-## Smart contracts
-
-- `CommitmentRegistry`: wallet tự register/revoke commitment; trạng thái được scope theo `(wallet, commitment)`.
-- `MerkleRootRegistry`: wallet tự set/revoke root; trạng thái được scope theo `(wallet, root)`.
-- `AuthAuditTrail`: service wallet neo hash audit; không ghi email plaintext.
-
-ABI wallet-scoped đã thay đổi và **bắt buộc deploy contract mới**. Các address trong deployment record cũ có thể thuộc ABI pre-wallet; không được dùng làm bằng chứng cho phiên bản này cho tới khi redeploy và xác minh explorer.
-
-## Migration và strict testnet runbook
-
-1. Thu hồi các factor legacy và xác nhận trạng thái on-chain cũ đã inactive.
-2. Backup database, chạy `npm run db:generate` và `npm run db:migrate` để áp dụng các migration wallet binding/recovery.
-3. Chuẩn bị ví deploy riêng, faucet native token, `RPC_URL` và `PRIVATE_KEY` trong file `.env` bị git-ignore.
-4. Chạy `npm run deploy:zksync -w apps/contracts`.
-5. Kiểm tra deployment record mới thực sự dùng ABI wallet-scoped; copy các biến công khai từ `apps/contracts/deployments/<network>.api.env` vào API/Web. Không copy private key.
-6. Bật `BLOCKCHAIN_MODE=strict`, `CHAIN_ID=300`, real-proof mode và khởi động lại API/Web.
-7. Enroll bằng MetaMask, ký hai transaction register, kiểm tra receipt `success`, owner đúng wallet và explorer chain 300.
-8. Test timeout/retry/reconciliation, revoke/rebind và `/v1/blockchain/status` trước khi coi deployment hoàn tất.
-
-## Kiểm thử
+## Verification
 
 ```bash
 npm run lint
 npm run test
-npm run test:browser
-npm run test:contracts
-npm run zk:test:zkauth
 npm run build
-npm run release:preflight
 ```
 
-Số liệu và trạng thái manual nằm trong `docs/test-results-2026-07-05.md`. Không suy diễn test tự động thành bằng chứng MetaMask/testnet thật.
-
-Browser Groth16 tải WASM/zkey lớn và proving tốn CPU/RAM; bundle/chunk ZK vẫn là giới hạn cần benchmark trên máy demo và thiết bị mục tiêu. Thời gian proving, gas, tx hash và explorer screenshot phải lấy từ lần chạy manual mới với ABI wallet-scoped.
+For contract changes, also run `npm run test:contracts`. Production-grade ZKPass verification requires the real Groth16 circuit and verification key; the development stub is not a production proof system.
