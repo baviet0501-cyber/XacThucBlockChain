@@ -104,6 +104,9 @@ test("ZKPass enrollment sends only a ZKPass proof and its own registry receipt",
   await page.getByLabel("Confirm ZKPass passphrase").fill("local-only-passphrase");
   await page.getByRole("button", { name: "Enroll ZKPass" }).click();
 
+  await expect.poll(() => page.evaluate(() => window.__independentZkHarness!.calls)).toEqual(
+    ["enrollment.metadata", "wallet:enroll", "zkpass.enrollment-challenge", "zkpass.proof", "zkpass.transaction", "zkpass.enroll"]
+  );
   const state = await page.evaluate(() => window.__independentZkHarness!);
   expect(state.calls).toEqual(["enrollment.metadata", "wallet:enroll", "zkpass.enrollment-challenge", "zkpass.proof", "zkpass.transaction", "zkpass.enroll"]);
   expect(state.enrollments).toEqual([expect.objectContaining({
