@@ -1,93 +1,68 @@
-# Demo script: Wallet-bound ZKPass + zkAuth
+# Demo script: Independent ZKPass and zkAuth factors
 
-Primary environment: MetaMask desktop, zkSync Era Sepolia `chainId=300`, `BLOCKCHAIN_MODE=strict`, real Groth16 artifacts. A simulated rehearsal may be shown separately but is never testnet evidence.
+Primary strict environment: MetaMask desktop, the configured chain, `BLOCKCHAIN_MODE=strict`, and real Groth16 artifacts. A simulated rehearsal may be shown separately, but it is not testnet evidence.
 
 ## Pre-demo checklist
 
-1. Use a dedicated testnet wallet with faucet funds. Never display or paste its private key during the demo.
-2. Revoke legacy factors first. Apply all Prisma migrations.
-3. Deploy the wallet-scoped contracts from current source:
+1. Use a dedicated funded testnet wallet and never display its private key.
+2. Deploy the current registry contracts and copy only their public addresses and RPC configuration into git-ignored environment files.
+3. Enable strict mode and real-proof configuration, then open DevTools Network/Console with a redaction plan for screenshots.
+4. Create a fresh account with email, display name, and password. Do not connect MetaMask during registration.
 
-   ```bash
-   npm run deploy:zksync -w apps/contracts
-   ```
+## Password-only account walkthrough
 
-4. Verify the generated deployment record matches the new ABI. Tracked pre-wallet addresses are incompatible and must not be reused.
-5. Copy only public RPC/contract values from `apps/contracts/deployments/<network>.api.env`; keep `.env` files git-ignored.
-6. Set strict chain 300 and real-proof configuration; run `npm run release:preflight`.
-7. Open DevTools Network/Console and enable “Preserve log”. Prepare a redaction plan before screenshots.
+1. Register the fresh account with email/password only.
+2. Sign in before enrolling any factor.
+3. Show that the API returns an authenticated application session with `factorsUsed: 1` and `factorsRequired: 1`; no wallet or ZK proof is required.
 
-## Enrollment walkthrough
+## Independent factor enrollment
 
-1. Sign in with the account and open `/enroll/wallet-mfa`.
-2. Connect MetaMask and switch to zkSync Era Sepolia. Explain that changing account/network aborts the operation.
-3. Sign the SIWE bind challenge. Point out its one-time nonce, five-minute TTL, domain/URI, wallet and chain binding.
-4. Browser generates a high-entropy ZK secret; there is no user-created ZKPass passphrase and no PBKDF2 derivation.
-5. Browser creates the ZKPass commitment and the Google Authenticator QR/tree. Scan QR and enter the current TOTP.
-6. Browser produces both enrollment proofs and encrypts bundle v1 through MetaMask using `x25519-xsalsa20-poly1305`.
-7. Inspect Network: API receives ciphertext/public values/proofs, never ZK secret, TOTP generator secret, TOTP code, plaintext tree, proof witness or wallet private key.
-8. Sign both MetaMask register transactions. Show explorer receipts and confirm the event owner is the connected wallet.
-9. API reads receipts/state and activates both factors atomically only when commitment and root belong to that wallet.
-10. Display eight recovery codes once, then store them outside the browser demo profile.
+Both factors are optional and can be enrolled separately from the authenticated Security page. The first enrollment creates the MetaMask binding; a later enrollment must use the same address.
 
-Evidence to capture: QR (secret redacted), ZKPass/zkAuth proving times, proof success screens, new contract addresses, register tx hashes/explorer links and `gasUsed`. Until captured, mark every item `PENDING MANUAL`.
+### ZKPass
 
-## Ordered login walkthrough
+1. While authenticated, choose Enroll ZKPass and enter a passphrase. Explain that the passphrase-derived secret stays in this browser and is never sent to the API.
+2. The browser requests authenticated public enrollment metadata, obtains a one-time MetaMask SIWE enrollment proof, and derives the commitment locally.
+3. In strict mode, sign the single `CommitmentRegistry.register` transaction. Wait for its successful receipt, then submit the transaction hash with the ZKPass enrollment request.
+4. Show the active ZKPass factor. Capture the registry address, transaction hash, receipt status, `gasUsed`, and public commitment/UID hash; do not capture the passphrase or secret.
 
-Demonstrate both entry modes:
+### zkAuth
 
-### Direct MetaMask login
+1. While authenticated, choose Enroll zkAuth using the same bound MetaMask address.
+2. The browser requests authenticated public enrollment metadata, obtains a one-time MetaMask SIWE enrollment proof, and creates the local QR/TOTP tree.
+3. In strict mode, sign the single `MerkleRootRegistry.setRoot` transaction. Wait for its receipt, submit its hash with enrollment, scan the QR code, and confirm the current six-digit authenticator code with the factor-specific proof.
+4. Show that zkAuth becomes active without changing ZKPass. Capture the root transaction evidence with the TOTP secret redacted.
 
-1. Click wallet login, connect the bound account and sign the SIWE login challenge.
-2. API returns ciphertext only after wallet ownership verification.
-3. Approve MetaMask decrypt; browser creates ZKPass proof.
-4. Only after ZKPass succeeds, enter current Google Authenticator code and create zkAuth proof.
-5. Show that application session appears only after the second proof.
+## Selected-factor login walkthrough
 
-### Email/password-started login
+1. Enter email/password for an account with active factors.
+2. Show the returned factor picker and choose ZKPass. Enter the local passphrase and complete only the ZKPass proof to reach the application session.
+3. Sign out, repeat the password login, choose zkAuth, and complete only the zkAuth proof using the local tree and current authenticator code.
+4. Explain that login uses exactly one selected protocol, ZKPass OR zkAuth. It never decrypts a shared bundle or chains both proofs.
 
-1. Enter email/password.
-2. Show that this does not bypass wallet MFA.
-3. Complete the same MetaMask decrypt → ZKPass proof → TOTP/zkAuth proof order.
+## Independent revocation walkthrough
 
-## Negative tests
+1. From the authenticated Security page, revoke one active factor with a fresh MetaMask SIWE proof for the bound address.
+2. Show that only the selected factor is revoked; the other factor remains available.
+3. In strict mode, capture the corresponding registry revoke event and receipt. The contract owner may perform the on-chain revoke, while the API still requires the user's bound-wallet proof to initiate the application action.
 
-- Reject wrong wallet, wrong chain, expired/replayed SIWE and account/network change mid-flow.
-- Reject MetaMask decrypt denial without exposing plaintext.
-- Reject wrong ZK secret/proof and verify zkAuth cannot be submitted first.
-- Reject wrong/expired TOTP, wrong tree/timestep and reused proof.
-- Unmount/navigate during proving and confirm the in-flight operation cannot update state or complete.
-- Confirm there is no passphrase field, stub-proof switch, PBKDF2 output or plaintext zkAuth localStorage entry.
+## Password reset walkthrough
 
-## Recovery/rebind walkthrough
+1. Open Forgot password and request a reset for an account email. The response does not reveal whether the email exists.
+2. In development only, show the temporary `devOtp` disclosure. In production, explain that a Supabase/email provider must own OTP delivery and its provider-side delivery/storage boundary.
+3. Confirm the OTP and a new password. Show that active sessions are revoked while existing ZK factors and the wallet binding are unchanged.
+4. Request `POST /v1/auth/recovery/start` and `POST /v1/auth/recovery/rebind` with legacy-shaped bodies and show both return `404`. There is no lost-wallet rebind flow.
 
-1. Start recovery with email/password and one unused account recovery code.
-2. Show that the returned token is scoped to wallet rebind/setup and cannot access the dashboard or normal authenticated APIs.
-3. Bind a new wallet, revoke/reconcile the old commitment and root, then run the unified enrollment again.
-4. Retry after a simulated timeout and show idempotency: no duplicate factor or chain registration.
-5. Reuse the recovery code and show rejection.
+## Negative checks
 
-State the limitation: loss of both wallet access and recovery material requires the configured emergency/operator recovery path; this prototype does not provide decentralized social recovery.
+- Reject a later enrollment or revoke proof from a wallet address other than the existing binding.
+- Reject expired or replayed SIWE proofs, wrong chain, and account/network changes during enrollment.
+- Reject a wrong ZKPass passphrase/proof and a wrong or expired zkAuth TOTP/tree/proof.
+- Confirm that ZKPass passphrase/secret, zkAuth tree/TOTP secret, wallet private key, and witnesses never appear in API requests or logs.
+- Confirm that one active factor does not require the other factor's proof at login or revocation.
 
-## Strict chain evidence
+## Evidence and closing
 
-Show `/v1/blockchain/status` with `connected=true`, `chainId=300` and a fresh RPC block number. For register, revoke and audit anchor, record:
+For every strict transaction, record the deployed contract address, transaction hash, explorer URL, receipt status/block number/`gasUsed`, and public registry value. Do not present a legacy deployment, transaction, recovery flow, or ordered two-factor run as evidence for this model.
 
-- contract address and deployed bytecode/version;
-- tx hash and explorer URL;
-- receipt status/block number/`gasUsed`;
-- expected wallet owner and public commitment/root/hash;
-- database state before and after reconcile.
-
-Do not show old transaction hashes as proof of the wallet-scoped ABI.
-
-## Performance and threat-model closing
-
-- Record download size and wall time for both Groth16 proofs; browser WASM/zkey proving is CPU/RAM intensive.
-- zkAuth tree has 256 × 30-second steps, about 2 hours 8 minutes, then requires re-enrollment.
-- MetaMask encryption RPCs used by the prototype are legacy/deprecated and desktop-extension-specific.
-- Wallet unlocks both ZKPass secret and zkAuth tree. If the client is compromised after decrypt, the six-digit TOTP space can be brute-forced; do not claim two fully independent factors under client compromise.
-
-## Fallback wording
-
-If RPC, faucet, MetaMask or explorer fails, explicitly say: “This is a simulated/local rehearsal, not wallet-scoped testnet evidence.” Do not fabricate addresses, hashes, gas or screenshots. Keep all affected rows `PENDING MANUAL` and resume strict testing later.
+Browser Groth16 WASM/zkey assets can consume substantial bandwidth, CPU, and RAM. Record proving time on the actual demo device. If RPC, faucet, MetaMask, or an explorer fails, state that the run is a simulated/local rehearsal and keep the missing strict evidence `PENDING MANUAL`.

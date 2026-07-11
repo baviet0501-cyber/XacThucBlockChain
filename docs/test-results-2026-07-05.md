@@ -1,6 +1,8 @@
-# Test evidence — wallet-bound MFA update
+# Historical test evidence — retired wallet-bound MFA update
 
-Updated and verified: **2026-07-10**, clean commit **`b597ade`**. This file replaces the pre-wallet evidence narrative while retaining its status explicitly as historical.
+> **Historical and superseded on 2026-07-11.** This snapshot describes the retired credential-bundle, ordered-two-proof, and wallet-recovery/rebind design. It must not be used as a description of the current system or as current verification evidence. See `README.md` and `docs/blockchain-onchain-offchain.md` for the independent-factor and password-reset model.
+
+Recorded and verified at the time: **2026-07-10**, clean commit **`b597ade`**. The commands, test counts, manual matrix, and security assertions below are retained only as historical project evidence.
 
 ## Evidence policy
 
@@ -9,7 +11,7 @@ Updated and verified: **2026-07-10**, clean commit **`b597ade`**. This file repl
 - Existing deployment records and historical tx hashes predate the wallet-scoped contract ABI. They are **legacy/pre-wallet only** and must not be reused as evidence for this release.
 - The automated matrix below was run from clean HEAD `b597ade`; manual wallet/testnet evidence remains a separate requirement.
 
-## Current automated verification
+## Historical automated verification snapshot
 
 | Command | Status | Evidence |
 | --- | --- | --- |
@@ -23,7 +25,7 @@ Updated and verified: **2026-07-10**, clean commit **`b597ade`**. This file repl
 
 These counts supersede earlier snapshots such as 108, 109, 123, 147 and the earlier 31-browser-test result.
 
-## Automated security coverage expected
+## Historical security coverage expected
 
 - SIWE: valid/invalid signature, wallet, domain, URI, chain 300, expiry, purpose and nonce replay.
 - Wallet proof token: short TTL, one-time use and binding to user, address, purpose and request context.
@@ -36,7 +38,7 @@ These counts supersede earlier snapshots such as 108, 109, 123, 147 and the earl
 - Contracts: wallet self-register/revoke, other wallet cannot revoke, owner emergency revoke, correct wallet in events and no raw email.
 - Reconciliation: a timeout with successful on-chain state activates once; failed/missing state remains retryable without duplicate factor/registration.
 
-## Manual MetaMask and browser matrix
+## Historical MetaMask and browser matrix
 
 All rows require a fresh run with MetaMask desktop and the wallet-scoped deployment.
 
@@ -58,7 +60,7 @@ All rows require a fresh run with MetaMask desktop and the wallet-scoped deploym
 
 Network inspection must confirm that requests do not contain ZK secret, TOTP generator secret, six-digit TOTP code, plaintext tree, proof witness, wallet private key or recovery code after it is consumed. Ciphertext, public proof inputs, Groth16 proof and transaction hash are expected.
 
-## Strict zkSync Era Sepolia matrix
+## Historical strict zkSync Era Sepolia matrix
 
 Required network: zkSync Era Sepolia, `chainId=300`, `BLOCKCHAIN_MODE=strict`.
 

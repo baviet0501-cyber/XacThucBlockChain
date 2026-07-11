@@ -29,13 +29,16 @@ Sau khi dang nhap, factor enroll va revoke dung SIWE wallet proof mot lan, duoc 
 ### CommitmentRegistry (ZKPass)
 
 - Luu commitment theo `(wallet, commitment)`.
-- Chi wallet da bind moi co the dang ky hoac thu hoi commitment cua factor ZKPass do.
+- `register` luu record duoi `msg.sender`; contract khong biet den `WalletBinding` cua API va khong the tu kiem tra binding do.
+- API chi chap nhan enroll/revoke sau khi kiem tra SIWE wallet proof khop `WalletBinding`; day la policy cua ung dung, khong phai quyen han duoc contract enforce.
+- `revoke` cho phep wallet cua record hoac contract owner thu hoi commitment cua bat ky wallet. Owner la quyen quan tri on-chain, khong phai recovery/rebind flow.
 - Event chi chua wallet va public commitment/UID hash; khong chua email plaintext, passphrase, hay ZK secret.
 
 ### MerkleRootRegistry (zkAuth)
 
 - Luu root theo `(wallet, root)`.
-- Chi wallet da bind moi co the dat hoac thu hoi root cua factor zkAuth do.
+- `setRoot` luu root duoi `msg.sender`; tuong tu `CommitmentRegistry`, registry khong co thong tin `WalletBinding` cua API.
+- API enforce SIWE proof va `WalletBinding` cho enroll/revoke, nhung `revokeRoot` cho phep wallet cua record hoac contract owner thu hoi root cua bat ky wallet.
 - Khong luu TOTP generator secret, ma TOTP, leaf, tree, hay proof witness.
 
 ### AuthAuditTrail

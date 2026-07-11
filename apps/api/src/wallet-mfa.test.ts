@@ -46,15 +46,13 @@ vi.mock("./modules/chain/client.js", () => ({
 import request from "supertest";
 import { createApp } from "./app.js";
 
-describe("removed wallet login and recovery routes", () => {
+describe("removed wallet login routes", () => {
   const app = createApp();
 
   it.each([
     "/v1/auth/wallet/start",
     "/v1/auth/wallet/verify-zkpass",
     "/v1/auth/wallet/verify-zkauth",
-    "/v1/auth/recovery/start",
-    "/v1/auth/recovery/rebind",
   ])("returns Express 404 for %s", async (path) => {
     const response = await request(app).post(path).send({});
     expect(response.status).toBe(404);
