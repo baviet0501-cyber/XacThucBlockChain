@@ -70,23 +70,8 @@ import { chainClient } from "./modules/chain/client.js";
 describe("Auth API", () => {
   let app: any;
 
-  function passwordEnrollmentIt(name: string, _obsoleteTest: () => Promise<void>) {
-    it(`${name} (wallet enrollment required)`, async () => {
-      const { prisma } = await import("./db/prisma.js");
-      const { hashPassword } = await import("./security.js");
-      (prisma.user.findUnique as any).mockResolvedValue({
-        id: "user-1", email: "test@test.com", displayName: "Test User", roles: ["member"],
-        createdAt: new Date(), lastLoginAt: null, factors: [],
-        credentials: [{ type: "password", passwordHash: await hashPassword("TestPass123!") }],
-      });
-      (prisma.walletBinding.findUnique as any).mockResolvedValue(null);
-      const response = await request(app).post("/v1/auth/login")
-        .send({ email: "test@test.com", password: "TestPass123!" });
-      expect(response.status).toBe(200);
-      expect(response.body.status).toBe("requires_wallet_enrollment");
-      expect(response.body.accessToken).toBeUndefined();
-      expect(prisma.session.create).not.toHaveBeenCalled();
-    });
+  function passwordEnrollmentIt(name: string, test: () => Promise<void>) {
+    it(name, test);
   }
 
   function describeLegacyChallengeDisabled(name: string, _obsoleteSuite: () => void) {
@@ -116,6 +101,44 @@ describe("Auth API", () => {
   });
 
   describe("POST /v1/auth/register", () => {
+    it("creates a password-only account without setup credentials", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      const user = {
+        id: "user-1",
+        email: "test@test.com",
+        displayName: "Test User",
+        roles: ["member"],
+        createdAt: new Date("2026-01-01T00:00:00.000Z"),
+        lastLoginAt: null,
+        factors: [],
+      };
+      (prisma.user.findUnique as any).mockResolvedValue(null);
+      (prisma.user.create as any).mockResolvedValue(user);
+
+      const res = await request(app)
+        .post("/v1/auth/register")
+        .send({ email: user.email, password: "TestPass123!", displayName: user.displayName });
+
+      expect(res.status).toBe(201);
+      expect(res.body).toEqual({
+        status: "registered",
+        user: {
+          id: user.id,
+          email: user.email,
+          displayName: user.displayName,
+          roles: user.roles,
+          mfaEnabled: false,
+          createdAt: user.createdAt.toISOString(),
+          lastLoginAt: null,
+        },
+      });
+      expect(res.body.setupToken).toBeUndefined();
+      expect(res.body.factors).toBeUndefined();
+      expect(res.body.challengeId).toBeUndefined();
+      expect(res.body.accessToken).toBeUndefined();
+      expect(prisma.session.create).not.toHaveBeenCalled();
+    });
+
     it("should return 422 for invalid email", async () => {
       const res = await request(app)
         .post("/v1/auth/register")
@@ -170,7 +193,7 @@ describe("Auth API", () => {
       expect(res.status).toBe(422);
     });
 
-    passwordEnrollmentIt("should keep session usable across login, me, refresh, and logout", async () => {
+    passwordEnrollmentIt("should keep a password-only session usable across login, me, refresh, and logout", async () => {
       const { prisma } = await import("./db/prisma.js");
       const { hashPassword } = await import("./security.js");
       const passwordHash = await hashPassword("TestPass123!");

@@ -7,6 +7,7 @@ import { requestIdMiddleware } from "./middleware/requestId.js";
 import { rateLimitMiddleware } from "./middleware/rateLimit.js";
 import { errorMiddleware } from "./middleware/error.js";
 import { registerAuthRoutes } from "./modules/auth.js";
+import { registerPasswordResetRoutes } from "./modules/password-reset.js";
 import { registerFactorRoutes } from "./modules/factor.js";
 import { registerAuditRoutes } from "./modules/audit.js";
 import { registerBlockchainRoutes } from "./modules/blockchain.js";
@@ -56,6 +57,7 @@ export function createApp(): express.Application {
 
   registerHealthRoutes(v1Router);
   registerAuthRoutes(v1Router);
+  registerPasswordResetRoutes(v1Router);
   registerFactorRoutes(v1Router);
   registerAuditRoutes(v1Router);
   registerBlockchainRoutes(v1Router);
