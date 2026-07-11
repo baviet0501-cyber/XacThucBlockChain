@@ -192,6 +192,16 @@ export interface LoginRequest {
   password: string;
 }
 
+export interface PasswordResetRequest {
+  email: string;
+}
+
+export interface PasswordResetConfirmRequest {
+  email: string;
+  otp: string;
+  password: string;
+}
+
 export interface VerifyChallengeRequest {
   challengeId: string;
   factorId: string;
@@ -350,18 +360,28 @@ export type LoginResponse =
       user: PublicUser;
     }
   | {
+      /** @deprecated Task 2 removes wallet-setup behavior. */
       status: "requires_wallet_enrollment";
       setupToken: string;
     };
 
-export interface RegisterResponse {
-  user: PublicUser;
-  status: "requires_wallet_enrollment";
-  setupToken: string;
-  /** @deprecated Wallet-MFA-only registration never emits an app session. */
-  accessToken?: string;
-  /** @deprecated TOTP is generated client-side inside the wallet enrollment wizard. */
-  totpEnrollment?: TotpEnrollment;
+export type RegisterResponse =
+  | {
+      user: PublicUser;
+      status: "registered";
+    }
+  | {
+      /** @deprecated Task 2 removes wallet-setup behavior. */
+      user: PublicUser;
+      status: "requires_wallet_enrollment";
+      setupToken: string;
+      accessToken?: string;
+      totpEnrollment?: TotpEnrollment;
+    };
+
+export interface PasswordResetRequestResponse {
+  status: "accepted";
+  devOtp?: string;
 }
 
 export interface RefreshResponse {

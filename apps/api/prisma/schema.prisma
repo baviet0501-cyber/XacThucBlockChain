@@ -68,6 +68,7 @@ model User {
   credentials   Credential[]
   factors       Factor[]
   recoveryCodes RecoveryCode[]
+  passwordResetOtps PasswordResetOtp[]
   sessions      Session[]
   challenges    MfaChallenge[]
   authEvents    AuthEvent[]
@@ -175,6 +176,20 @@ model RecoveryCode {
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+}
+
+model PasswordResetOtp {
+  id        String   @id @default(uuid())
+  userId    String
+  otpHash   String
+  expiresAt DateTime
+  attempts  Int      @default(0)
+  consumedAt DateTime?
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@index([expiresAt])
 }
 
 model Session {
