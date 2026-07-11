@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const rpcMocks = vi.hoisted(() => ({
   getBytecode: vi.fn(),
+  getTransaction: vi.fn(),
   waitForTransactionReceipt: vi.fn(),
 }));
 
@@ -27,6 +28,7 @@ vi.mock("viem", async (importOriginal) => {
     ...actual,
     createPublicClient: vi.fn(() => ({
       getBytecode: rpcMocks.getBytecode,
+      getTransaction: rpcMocks.getTransaction,
       waitForTransactionReceipt: rpcMocks.waitForTransactionReceipt,
     })),
   };
@@ -37,6 +39,7 @@ import { chainClient } from "./modules/chain/client.js";
 describe("chain client contract bytecode checks", () => {
   beforeEach(() => {
     rpcMocks.getBytecode.mockReset();
+    rpcMocks.getTransaction.mockReset();
     rpcMocks.waitForTransactionReceipt.mockReset();
   });
 
@@ -63,6 +66,7 @@ describe("chain client contract bytecode checks", () => {
       from: "0x00000000000000000000000000000000000000aa",
       to: chainConfig.commitmentRegistryAddress,
     });
+    rpcMocks.getTransaction.mockResolvedValue({ input: "0xabcdef" });
 
     expect(chainClient.registryAddresses).toEqual({
       commitment: chainConfig.commitmentRegistryAddress,
@@ -73,6 +77,7 @@ describe("chain client contract bytecode checks", () => {
       status: "success",
       from: "0x00000000000000000000000000000000000000aa",
       to: chainConfig.commitmentRegistryAddress,
+      input: "0xabcdef",
     });
   });
 });

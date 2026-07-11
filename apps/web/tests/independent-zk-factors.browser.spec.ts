@@ -105,8 +105,13 @@ test("ZKPass enrollment sends only a ZKPass proof and its own registry receipt",
   await page.getByRole("button", { name: "Enroll ZKPass" }).click();
 
   const state = await page.evaluate(() => window.__independentZkHarness!);
-  expect(state.calls).toEqual(["enrollment.metadata", "wallet:enroll", "zkpass.proof", "zkpass.transaction", "zkpass.enroll"]);
-  expect(state.enrollments).toEqual([expect.objectContaining({ walletProofToken: "wallet-proof", chainTxHash: "0x" + "a".repeat(64) })]);
+  expect(state.calls).toEqual(["enrollment.metadata", "wallet:enroll", "zkpass.enrollment-challenge", "zkpass.proof", "zkpass.transaction", "zkpass.enroll"]);
+  expect(state.enrollments).toEqual([expect.objectContaining({
+    walletProofToken: "wallet-proof",
+    chainTxHash: "0x" + "a".repeat(64),
+    enrollmentId: "enrollment-challenge",
+    proof: expect.any(Object),
+  })]);
   expect(apiCalls).toEqual(["/v1/factors/enrollment/metadata"]);
 });
 

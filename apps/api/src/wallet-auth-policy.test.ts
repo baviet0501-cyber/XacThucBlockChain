@@ -112,9 +112,10 @@ describe("independent ZK authentication policy", () => {
 
   it("returns every active ZK factor for password-login selection", async () => {
     const passwordHash = await hashPassword("SecurePass123");
+    const binding = { id: "binding-1", userId: baseUser.id, chainId: 300, status: "active" };
     const factors = [
-      { id: "zkp", type: "zk_passwordless", status: "active", label: null, walletBindingId: "binding-1", confirmedAt: null, createdAt: new Date() },
-      { id: "zka", type: "zk_totp", status: "active", label: null, walletBindingId: "binding-1", confirmedAt: null, createdAt: new Date() },
+      { id: "zkp", userId: baseUser.id, type: "zk_passwordless", status: "active", label: null, walletBindingId: binding.id, walletBinding: binding, confirmedAt: null, createdAt: new Date() },
+      { id: "zka", userId: baseUser.id, type: "zk_totp", status: "active", label: null, walletBindingId: binding.id, walletBinding: binding, confirmedAt: null, createdAt: new Date() },
     ];
     (prisma.user.findUnique as any).mockResolvedValue({
       ...baseUser,
@@ -131,5 +132,35 @@ describe("independent ZK authentication policy", () => {
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({ status: "requires_mfa", factors: [{ id: "zkp" }, { id: "zka" }] });
     expect(prisma.session.create).not.toHaveBeenCalled();
+  });
+
+  it("offers only ZK factors bound to the user on the configured chain", async () => {
+    const passwordHash = await hashPassword("SecurePass123");
+    const activeBinding = {
+      id: "binding-current",
+      userId: baseUser.id,
+      chainId: 300,
+      status: "active",
+    };
+    (prisma.user.findUnique as any).mockResolvedValue({
+      ...baseUser,
+      credentials: [{ type: "password", passwordHash }],
+      factors: [
+        { id: "current", userId: baseUser.id, type: "zk_passwordless", status: "active", label: null, walletBindingId: activeBinding.id, walletBinding: activeBinding, confirmedAt: null, createdAt: new Date() },
+        { id: "unbound", userId: baseUser.id, type: "zk_totp", status: "active", label: null, walletBindingId: null, walletBinding: null, confirmedAt: null, createdAt: new Date() },
+        { id: "wrong-chain", userId: baseUser.id, type: "zk_passwordless", status: "active", label: null, walletBindingId: "binding-old", walletBinding: { ...activeBinding, id: "binding-old", chainId: 84532 }, confirmedAt: null, createdAt: new Date() },
+        { id: "wrong-owner", userId: baseUser.id, type: "zk_totp", status: "active", label: null, walletBindingId: "binding-other", walletBinding: { ...activeBinding, id: "binding-other", userId: "user-2" }, confirmedAt: null, createdAt: new Date() },
+      ],
+    });
+    (prisma.mfaChallenge.create as any).mockResolvedValue({ id: "challenge-1", expiresAt: new Date(Date.now() + 60_000) });
+
+    const response = await request(app).post("/v1/auth/login").send({
+      email: baseUser.email,
+      password: "SecurePass123",
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ status: "requires_mfa", factors: [{ id: "current" }] });
+    expect(response.body.factors).toHaveLength(1);
   });
 });

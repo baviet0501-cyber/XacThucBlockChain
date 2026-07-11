@@ -16,6 +16,7 @@ import { authGuard } from "../middleware/auth.js";
 import { wrap } from "../middleware/async.js";
 import { createAuthEvent } from "./audit-anchor.js";
 import { clearRefreshCookie, setRefreshCookie } from "../refresh-cookie.js";
+import { config } from "../config.js";
 import {
   AppError,
   ErrorCodes,
@@ -69,15 +70,25 @@ function readRefreshToken(req: { body?: unknown; headers: { cookie?: string | st
 
 // ─── Helpers ────────────────────────────────────────
 
+function isCurrentZkFactor(factor: any): boolean {
+  const binding = factor.walletBinding;
+  return (
+    factor.status === "active" &&
+    (factor.type === FactorType.ZkPasswordless || factor.type === FactorType.ZkTotp) &&
+    Boolean(factor.walletBindingId) &&
+    binding?.status === "active" &&
+    binding.userId === factor.userId &&
+    binding.chainId === config.chainId
+  );
+}
+
 function toPublicUser(user: any): PublicUser {
   return {
     id: user.id,
     email: user.email,
     displayName: user.displayName,
     roles: user.roles,
-    mfaEnabled: user.factors?.some(
-      (f: any) => f.status === "active"
-    ) ?? false,
+    mfaEnabled: user.factors?.some(isCurrentZkFactor) ?? false,
     createdAt: user.createdAt.toISOString(),
     lastLoginAt: user.lastLoginAt?.toISOString() ?? null,
   };
@@ -195,7 +206,7 @@ export function registerAuthRoutes(router: Router): Router {
         where: { email },
         include: {
           credentials: true,
-          factors: { where: { status: "active" } },
+          factors: { where: { status: "active" }, include: { walletBinding: true } },
         },
       });
 
@@ -234,11 +245,7 @@ export function registerAuthRoutes(router: Router): Router {
 
       const ipHash = sha256Hex(ip);
       const uaHash = sha256Hex(ua);
-      const activeZkFactors = user.factors.filter(
-        (factor) =>
-          factor.type === FactorType.ZkPasswordless ||
-          factor.type === FactorType.ZkTotp
-      );
+      const activeZkFactors = user.factors.filter(isCurrentZkFactor);
 
       if (activeZkFactors.length > 0) {
         // Create MFA challenge
@@ -434,7 +441,7 @@ export function registerAuthRoutes(router: Router): Router {
         const user = await prisma.user.findUnique({
           where: { id: req.user!.userId },
           include: {
-            factors: true,
+            factors: { include: { walletBinding: true } },
             sessions: {
               where: { revokedAt: null },
               orderBy: { createdAt: "desc" },

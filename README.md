@@ -14,10 +14,11 @@ Users must be authenticated before enrolling or revoking a factor. MetaMask sign
 
 - The first ZKPass or zkAuth enrollment creates the account's MetaMask binding.
 - A later enrollment or either factor's revocation must prove control of that same address; another address is rejected.
+- A factor is selectable only with an active binding owned by that account on the configured chain; legacy TOTP and unbound ZK rows are retired.
 - ZKPass owns a wallet-scoped commitment in `CommitmentRegistry`; zkAuth owns a wallet-scoped Merkle root in `MerkleRootRegistry`.
 - Each factor has its own lifecycle. Revoking ZKPass does not revoke zkAuth, and revoking zkAuth does not revoke ZKPass.
 
-ZKPass derives its secret from the passphrase in the browser. The passphrase and derived secret never go to the API; the API receives public enrollment values and Groth16 proof material only. Keep the passphrase private because it is needed locally for a later ZKPass proof. zkAuth likewise keeps its tree material in the browser for future proofs.
+ZKPass derives its secret from the passphrase in the browser. Enrollment uses an authenticated, short-lived, single-use server nonce; the browser returns the Groth16 proof and public values, never the passphrase or derived secret. Keep the passphrase private because it is needed locally for a later ZKPass proof. zkAuth likewise keeps its tree material in the browser for future proofs.
 
 ## Strict blockchain enrollment
 
@@ -25,7 +26,7 @@ In strict mode, the browser uses this factor-specific workflow:
 
 1. An authenticated user requests `GET /v1/factors/enrollment/metadata`, which returns public enrollment metadata: the chain ID and the relevant public registry address.
 2. The browser obtains its MetaMask enrollment proof, then submits one MetaMask transaction for the factor being enrolled: `CommitmentRegistry.register` for ZKPass or `MerkleRootRegistry.setRoot` for zkAuth.
-3. The browser waits for that transaction receipt and sends the transaction hash with the factor enrollment request. The API confirms the receipt, sender, target registry, and registered state before activating the factor (zkAuth then requires its factor-specific confirmation proof).
+3. The browser waits for that transaction receipt and sends the transaction hash with the factor enrollment request. The API confirms the receipt, sender, target registry, exact registry calldata, and registered state before activating the factor (zkAuth then requires its factor-specific confirmation proof).
 
 The enrollment UI uses authenticated public enrollment metadata and the relevant registry receipt. It does not use the operational blockchain-status endpoint as an enrollment authority.
 

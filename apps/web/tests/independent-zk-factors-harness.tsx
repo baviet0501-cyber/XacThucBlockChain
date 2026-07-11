@@ -80,6 +80,10 @@ export function mountZkPassEnrollment() {
   const services: EnrollZkPassServices = {
     authorize: async () => { harness.calls.push("wallet:enroll"); return authorization; },
     enrollmentMetadata: async () => { harness.calls.push("enrollment.metadata"); return factorApi.enrollmentMetadata(); },
+    enrollmentChallenge: async () => {
+      harness.calls.push("zkpass.enrollment-challenge");
+      return { enrollmentId: "enrollment-challenge", nonce: "4", expiresAt: "2026-07-11T01:00:00.000Z" };
+    },
     buildProof: async () => { harness.calls.push("zkpass.proof"); return { commitment: "1", proof }; },
     registerOnChain: async () => { harness.calls.push("zkpass.transaction"); return `0x${"a".repeat(64)}`; },
     enroll: async (data) => { harness.calls.push("zkpass.enroll"); harness.enrollments.push(data); return { factorId: "factor", status: "active" }; },

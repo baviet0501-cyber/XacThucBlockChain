@@ -1,6 +1,11 @@
 import React, { useState } from "react";
 import { Fingerprint } from "lucide-react";
-import type { EnrollmentMetadataResponse, ZkPassEnrollRequest, ZkProofData } from "@blockchain-mfa/shared";
+import type {
+  EnrollmentMetadataResponse,
+  ZkPassEnrollmentChallengeResponse,
+  ZkPassEnrollRequest,
+  ZkProofData,
+} from "@blockchain-mfa/shared";
 import { factorApi, zkpassApi } from "../api";
 import { sha256Hex } from "../crypto";
 import { deriveZkPassSecret } from "../crypto/zkpassSecret";
@@ -21,7 +26,8 @@ interface WalletAuthorization {
 export interface EnrollZkPassServices {
   authorize(metadata: EnrollmentMetadataResponse): Promise<WalletAuthorization>;
   enrollmentMetadata(): Promise<EnrollmentMetadataResponse>;
-  buildProof(uid: string, passphrase: string): Promise<{ commitment: string; proof: ZkProofData }>;
+  enrollmentChallenge(data: { uid: string }): Promise<ZkPassEnrollmentChallengeResponse>;
+  buildProof(uid: string, passphrase: string, nonce: string): Promise<{ commitment: string; proof: ZkProofData }>;
   registerOnChain(authorization: WalletAuthorization, metadata: EnrollmentMetadataResponse, commitment: string, uidHash: string): Promise<string | undefined>;
   enroll(data: ZkPassEnrollRequest): Promise<{ factorId: string; status: string }>;
 }
@@ -29,11 +35,11 @@ export interface EnrollZkPassServices {
 const defaultServices: EnrollZkPassServices = {
   authorize: (metadata) => authorizeWallet(injectedMetaMask(), "enroll", metadata.chainId),
   enrollmentMetadata: factorApi.enrollmentMetadata,
-  async buildProof(uid, passphrase) {
+  enrollmentChallenge: zkpassApi.createEnrollmentChallenge,
+  async buildProof(uid, passphrase, nonce) {
     const secret = await deriveZkPassSecret(uid, passphrase);
     const zkp = await import("../zkp");
-    // Enrollment only stores the resulting commitment; the fresh login nonce is used at verification.
-    const proof = await zkp.generateRealZKPassProof(uid, "0", secret);
+    const proof = await zkp.generateRealZKPassProof(uid, nonce, secret);
     const commitment = proof.pub_signals[0];
     if (!commitment) throw new Error("ZKPass proof did not produce a commitment");
     return { commitment, proof };
@@ -64,7 +70,8 @@ export function EnrollZkPassPage({ services = defaultServices }: { services?: En
     try {
       const metadata = await services.enrollmentMetadata();
       authorization = await services.authorize(metadata);
-      const { commitment } = await services.buildProof(uid, passphrase);
+      const enrollmentChallenge = await services.enrollmentChallenge({ uid });
+      const { commitment, proof } = await services.buildProof(uid, passphrase, enrollmentChallenge.nonce);
       const chainTxHash = await services.registerOnChain(
         authorization,
         metadata,
@@ -76,6 +83,8 @@ export function EnrollZkPassPage({ services = defaultServices }: { services?: En
         commitment,
         circuitVersion: "v1.0.0",
         walletProofToken: authorization.walletProofToken,
+        enrollmentId: enrollmentChallenge.enrollmentId,
+        proof,
         ...(chainTxHash ? { chainTxHash } : {}),
       });
       setPassphrase("");

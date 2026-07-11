@@ -110,6 +110,7 @@ describe("independent ZK factor completion", () => {
   let challenge: Record<string, any>;
   let factors: Record<string, any>;
   let user: Record<string, any>;
+  let binding: Record<string, any>;
 
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -131,6 +132,13 @@ describe("independent ZK factor completion", () => {
       lastLoginAt: null,
       credentials: [{ type: "password", passwordHash }],
     };
+    binding = {
+      id: "binding-1",
+      userId: user.id,
+      address: "0x1111111111111111111111111111111111111111",
+      chainId: 300,
+      status: "active",
+    };
     factors = {
       [zkpassFactorId]: {
         id: zkpassFactorId,
@@ -139,6 +147,8 @@ describe("independent ZK factor completion", () => {
         status: "active",
         label: user.email,
         commitment: "123",
+        walletBindingId: binding.id,
+        walletBinding: binding,
         createdAt: new Date(),
       },
       [zkauthFactorId]: {
@@ -148,6 +158,8 @@ describe("independent ZK factor completion", () => {
         status: "active",
         label: "zkAuth-300",
         merkleRoot: "root",
+        walletBindingId: binding.id,
+        walletBinding: binding,
         createdAt: new Date(),
       },
     };
@@ -170,6 +182,9 @@ describe("independent ZK factor completion", () => {
       Object.values(factors).find((factor: any) => factor.type === where.type && factor.status === "active") ?? null
     );
     (prisma.factor.findUnique as any).mockImplementation(async ({ where }: any) => factors[where.id] ?? null);
+    (prisma.walletBinding.findUnique as any).mockImplementation(async ({ where }: any) =>
+      where.id === binding.id ? binding : null
+    );
     (prisma.factor.update as any).mockResolvedValue({});
     (prisma.mfaChallenge.create as any).mockImplementation(async ({ data }: any) => ({ ...challenge, ...data }));
     (prisma.mfaChallenge.findUnique as any).mockImplementation(async () => challenge);
@@ -361,6 +376,32 @@ describe("independent ZK factor completion", () => {
   it("rejects a selected ZKPass factor revoked on-chain", async () => {
     await issueZkpassChallenge();
     (chainClient.commitmentRegistry.verify as any).mockResolvedValue(false);
+
+    const response = await request(app)
+      .post("/v1/zkpass/verify")
+      .set("User-Agent", userAgent)
+      .send({ challengeId, factorId: zkpassFactorId, proof });
+
+    expect(response.status).toBe(403);
+    expect(prisma.session.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects completion when the selected ZK factor loses its wallet binding", async () => {
+    await issueZkpassChallenge();
+    factors[zkpassFactorId] = { ...factors[zkpassFactorId], walletBindingId: null };
+
+    const response = await request(app)
+      .post("/v1/zkpass/verify")
+      .set("User-Agent", userAgent)
+      .send({ challengeId, factorId: zkpassFactorId, proof });
+
+    expect(response.status).toBe(403);
+    expect(prisma.session.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects completion when the selected ZK factor binding is on another chain", async () => {
+    await issueZkpassChallenge();
+    binding.chainId = 84532;
 
     const response = await request(app)
       .post("/v1/zkpass/verify")

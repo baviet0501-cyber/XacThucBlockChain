@@ -6,9 +6,9 @@ import type {
   RefreshResponse,
   VerifyChallengeRequest,
   FactorInfo,
-  TotpEnrollRequest,
-  TotpConfirmRequest,
   ZkPassEnrollRequest,
+  ZkPassEnrollmentChallengeRequest,
+  ZkPassEnrollmentChallengeResponse,
   ZkAuthEnrollRequest,
   ZkAuthEnrollResponse,
   ZkAuthConfirmRequest,
@@ -171,18 +171,6 @@ export const factorApi = {
   enrollmentMetadata: () =>
     request<EnrollmentMetadataResponse>("/factors/enrollment/metadata"),
 
-  totpEnroll: (data: TotpEnrollRequest = {}) =>
-    request<{ factorId: string; secret: string; qrCode: string }>("/factors/totp/enroll", {
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-
-  totpConfirm: (data: TotpConfirmRequest) =>
-    request<{ status: string; recoveryCodes: string[] }>(
-      "/factors/totp/confirm",
-      { method: "POST", body: JSON.stringify(data) }
-    ),
-
   revoke: (id: string, walletProofToken: string) =>
     request<{ message: string }>(`/factors/${id}`, {
       method: "DELETE",
@@ -191,6 +179,12 @@ export const factorApi = {
 };
 
 export const zkpassApi = {
+  createEnrollmentChallenge: (data: ZkPassEnrollmentChallengeRequest) =>
+    request<ZkPassEnrollmentChallengeResponse>("/factors/zkpass/enrollment/challenge", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
   enroll: (data: ZkPassEnrollRequest) =>
     request<{ factorId: string; status: string }>("/factors/zkpass/enroll", {
       method: "POST",

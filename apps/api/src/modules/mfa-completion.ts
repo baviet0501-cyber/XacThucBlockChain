@@ -62,18 +62,25 @@ async function markChallengeExpired(challengeId: string): Promise<never> {
 }
 
 async function assertFactorAvailableOnChain(factor: {
+  userId: string;
   type: string;
   commitment?: string | null;
   merkleRoot?: string | null;
   walletBindingId?: string | null;
 }) {
-  const binding = factor.walletBindingId
-    ? await prisma.walletBinding.findUnique({ where: { id: factor.walletBindingId } })
-    : null;
-  if (factor.walletBindingId && !binding) {
-    throw new AppError("FACTOR_003", 403, "Wallet binding is not available");
+  if (!factor.walletBindingId) {
+    throw new AppError("FACTOR_003", 403, "ZK factor requires a wallet binding");
   }
-  const owner = binding?.address;
+  const binding = await prisma.walletBinding.findUnique({ where: { id: factor.walletBindingId } });
+  if (
+    !binding ||
+    binding.userId !== factor.userId ||
+    binding.status !== "active" ||
+    binding.chainId !== config.chainId
+  ) {
+    throw new AppError("FACTOR_003", 403, "Wallet binding is not available on the configured chain");
+  }
+  const owner = binding.address;
   if (factor.type === FactorType.ZkPasswordless && factor.commitment) {
     const active = await chainClient.commitmentRegistry.verify(factor.commitment, owner);
     if (active === false) {

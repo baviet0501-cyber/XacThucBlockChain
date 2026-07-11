@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { encodeFunctionData } from "viem";
 
 const chainMode = vi.hoisted(() => ({ enabled: false, strict: false, realProofs: false, chainId: 300 }));
 
@@ -42,6 +43,7 @@ vi.mock("./zkp/passwordless.js", async (importOriginal) => ({
   ...(await importOriginal()),
   hasVerificationKey: vi.fn(() => true),
   isDecimalFieldElement: vi.fn(() => true),
+  verifyZKPassProof: vi.fn(),
 }));
 
 vi.mock("./modules/chain/client.js", () => ({
@@ -64,11 +66,49 @@ import { prisma } from "./db/prisma.js";
 import { getStore } from "./store.js";
 import { sha256Hex, signAccessToken } from "./security.js";
 import { mintWalletProof, verifyWalletProof, walletProofStoreKey } from "./wallet-tokens.js";
+import { verifyZKPassProof } from "./zkp/passwordless.js";
 import { chainClient } from "./modules/chain/client.js";
 
 const address = "0x1111111111111111111111111111111111111111";
 const otherAddress = "0x2222222222222222222222222222222222222222";
 const userAgent = "factor-test-agent";
+const commitmentEnrollmentAbi = [{
+  type: "function",
+  name: "register",
+  inputs: [
+    { name: "commitment", type: "bytes32" },
+    { name: "uidHash", type: "bytes32" },
+  ],
+  outputs: [],
+  stateMutability: "nonpayable",
+}] as const;
+const merkleRootEnrollmentAbi = [{
+  type: "function",
+  name: "setRoot",
+  inputs: [{ name: "root", type: "bytes32" }],
+  outputs: [],
+  stateMutability: "nonpayable",
+}] as const;
+
+function bytes32(value: number): `0x${string}` {
+  return `0x${value.toString(16).padStart(64, "0")}`;
+}
+
+function zkpassRegistrationInput(commitment = 123, uid = "user@example.com") {
+  return encodeFunctionData({
+    abi: commitmentEnrollmentAbi,
+    functionName: "register",
+    args: [bytes32(commitment), `0x${sha256Hex(uid.trim().toLowerCase())}`],
+  });
+}
+
+function zkauthRegistrationInput(root = 456) {
+  return encodeFunctionData({
+    abi: merkleRootEnrollmentAbi,
+    functionName: "setRoot",
+    args: [bytes32(root)],
+  });
+}
 const accessToken = signAccessToken({
   userId: "user-1",
   email: "user@example.com",
@@ -109,6 +149,7 @@ describe("independent wallet-scoped ZK factors", () => {
     });
     (chainClient.commitmentRegistry.verify as any).mockResolvedValue(null);
     (chainClient.merkleRootRegistry.verifyActiveRoot as any).mockResolvedValue(null);
+    (verifyZKPassProof as any).mockResolvedValue(true);
     app = createApp();
   });
 
@@ -126,6 +167,26 @@ describe("independent wallet-scoped ZK factors", () => {
     return token;
   }
 
+  async function enrollmentChallenge(uid = "user@example.com") {
+    const response = await request(app)
+      .post("/v1/factors/zkpass/enrollment/challenge")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({ uid });
+    expect(response.status).toBe(200);
+    const proof = {
+        pi_a: ["0", "0"],
+        pi_b: [["0", "0"], ["0", "0"]],
+        pi_c: ["0", "0"],
+        pub_signals: ["123"],
+      };
+    return {
+      enrollmentId: response.body.enrollmentId as string,
+      nonce: response.body.nonce as string,
+      proof,
+      enrollment: { enrollmentId: response.body.enrollmentId as string, proof },
+    };
+  }
+
   it("creates the first wallet binding for ZKPass and requires it for zkAuth", async () => {
     const zkp = await request(app)
       .post("/v1/factors/zkpass/enroll")
@@ -136,6 +197,7 @@ describe("independent wallet-scoped ZK factors", () => {
         commitment: "123",
         circuitVersion: "v1.0.0",
         walletProofToken: await walletProof("enroll"),
+        ...(await enrollmentChallenge()).enrollment,
       });
     expect(zkp.status).toBe(201);
     expect(binding).toMatchObject({ userId: "user-1", address, status: "active" });
@@ -156,6 +218,67 @@ describe("independent wallet-scoped ZK factors", () => {
     expect((prisma.factor.create as any).mock.calls[1][0].data.walletBindingId).toBe("binding-1");
   });
 
+  it("does not activate ZKPass enrollment with an invalid proof", async () => {
+    const enrollmentId = "a".repeat(32);
+    (verifyZKPassProof as any).mockResolvedValueOnce(false);
+    await getStore().set(
+      `zkpass:enrollment:${enrollmentId}`,
+      JSON.stringify({
+        userId: "user-1",
+        uid: "user@example.com",
+        nonce: "1",
+      }),
+      60_000
+    );
+
+    const response = await request(app)
+      .post("/v1/factors/zkpass/enroll")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .set("User-Agent", userAgent)
+      .send({
+        uid: "user@example.com",
+        commitment: "123",
+        circuitVersion: "v1.0.0",
+        walletProofToken: await walletProof("enroll"),
+        enrollmentId,
+        proof: {
+          pi_a: ["0", "0"],
+          pi_b: [["0", "0"], ["0", "0"]],
+          pi_c: ["0", "0"],
+          pub_signals: ["not-a-commitment"],
+        },
+      });
+
+    expect(response.status).toBe(401);
+    expect(prisma.factor.create).not.toHaveBeenCalled();
+  });
+
+  it("issues a user-bound ZKPass enrollment challenge that can be used once", async () => {
+    const challenge = await enrollmentChallenge();
+    const payload = {
+      uid: "user@example.com",
+      commitment: "123",
+      circuitVersion: "v1.0.0",
+      enrollmentId: challenge.enrollmentId,
+      proof: challenge.proof,
+    };
+
+    const enrolled = await request(app)
+      .post("/v1/factors/zkpass/enroll")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .set("User-Agent", userAgent)
+      .send({ ...payload, walletProofToken: await walletProof("enroll") });
+    const replayed = await request(app)
+      .post("/v1/factors/zkpass/enroll")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .set("User-Agent", userAgent)
+      .send({ ...payload, walletProofToken: await walletProof("enroll") });
+
+    expect(enrolled.status).toBe(201);
+    expect(replayed.status).toBe(410);
+    expect(verifyZKPassProof).toHaveBeenCalledWith(challenge.proof, "user@example.com", challenge.nonce, "123");
+  });
+
   it("persists the configured chain ID on a first wallet binding", async () => {
     chainMode.chainId = 84532;
     const response = await request(app)
@@ -167,6 +290,7 @@ describe("independent wallet-scoped ZK factors", () => {
         commitment: "123",
         circuitVersion: "v1.0.0",
         walletProofToken: await walletProof("enroll"),
+        ...(await enrollmentChallenge()).enrollment,
       });
 
     expect(response.status).toBe(201);
@@ -174,7 +298,7 @@ describe("independent wallet-scoped ZK factors", () => {
   });
 
   it("rejects a later factor enrollment signed by another wallet", async () => {
-    binding = { id: "binding-1", userId: "user-1", address, status: "active" };
+    binding = { id: "binding-1", userId: "user-1", address, chainId: 300, status: "active" };
     const response = await request(app)
       .post("/v1/factors/zkpass/enroll")
       .set("Authorization", `Bearer ${accessToken}`)
@@ -184,13 +308,33 @@ describe("independent wallet-scoped ZK factors", () => {
         commitment: "123",
         circuitVersion: "v1.0.0",
         walletProofToken: await walletProof("enroll", otherAddress),
+        ...(await enrollmentChallenge()).enrollment,
       });
     expect(response.status).toBe(409);
     expect(prisma.factor.create).not.toHaveBeenCalled();
   });
 
+  it("rejects enrollment when the existing wallet binding is on another chain", async () => {
+    binding = { id: "binding-1", userId: "user-1", address, chainId: 84532, status: "active" };
+
+    const response = await request(app)
+      .post("/v1/factors/zkpass/enroll")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .set("User-Agent", userAgent)
+      .send({
+        uid: "user@example.com",
+        commitment: "123",
+        circuitVersion: "v1.0.0",
+        walletProofToken: await walletProof("enroll"),
+        ...(await enrollmentChallenge()).enrollment,
+      });
+
+    expect(response.status).toBe(409);
+    expect(prisma.factor.create).not.toHaveBeenCalled();
+  });
+
   it("requires a revoke-scoped wallet proof before revoking one factor", async () => {
-    binding = { id: "binding-1", userId: "user-1", address, status: "active" };
+    binding = { id: "binding-1", userId: "user-1", address, chainId: 300, status: "active" };
     (prisma.factor.findUnique as any).mockResolvedValue({
       id: "factor-1",
       userId: "user-1",
@@ -237,6 +381,34 @@ describe("independent wallet-scoped ZK factors", () => {
     });
   });
 
+  it("does not expose retired legacy TOTP enrollment", async () => {
+    (prisma.user.findUnique as any).mockResolvedValue({
+      id: "user-1",
+      email: "user@example.com",
+    });
+
+    const response = await request(app)
+      .post("/v1/factors/totp/enroll")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({ label: "legacy" });
+
+    expect(response.status).toBe(404);
+  });
+
+  it("does not report legacy or unbound factors as required MFA", async () => {
+    (prisma.factor.findMany as any).mockResolvedValue([
+      { id: "legacy", type: "totp", status: "active", walletBindingId: null, label: null, createdAt: new Date() },
+      { id: "unbound", type: "zk_passwordless", status: "active", walletBindingId: null, label: null, createdAt: new Date() },
+    ]);
+
+    const response = await request(app)
+      .get("/v1/factors")
+      .set("Authorization", `Bearer ${accessToken}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.mfaRequired).toBe(false);
+  });
+
   it("confirms strict ZKPass enrollment against the bound wallet without a server registration write", async () => {
     chainMode.enabled = true;
     chainMode.strict = true;
@@ -247,6 +419,7 @@ describe("independent wallet-scoped ZK factors", () => {
       status: "success",
       from: address,
       to: chainClient.registryAddresses.commitment,
+      input: zkpassRegistrationInput(),
     });
 
     const response = await request(app)
@@ -258,6 +431,7 @@ describe("independent wallet-scoped ZK factors", () => {
         commitment: "123",
         circuitVersion: "v1.0.0",
         walletProofToken: await walletProof("enroll"),
+        ...(await enrollmentChallenge()).enrollment,
         chainTxHash: txHash,
       });
 
@@ -281,6 +455,7 @@ describe("independent wallet-scoped ZK factors", () => {
         commitment: "123",
         circuitVersion: "v1.0.0",
         walletProofToken: await walletProof("enroll"),
+        ...(await enrollmentChallenge()).enrollment,
       });
 
     expect(response.status).toBe(422);
@@ -308,11 +483,41 @@ describe("independent wallet-scoped ZK factors", () => {
         commitment: "123",
         circuitVersion: "v1.0.0",
         walletProofToken: await walletProof("enroll"),
+        ...(await enrollmentChallenge()).enrollment,
         chainTxHash: txHash,
       });
 
     expect(response.status).toBe(409);
     expect(chainClient.waitForTx).toHaveBeenCalledWith(txHash);
+  });
+
+  it("rejects strict ZKPass enrollment when the receipt calldata is unrelated", async () => {
+    chainMode.enabled = true;
+    chainMode.strict = true;
+    chainMode.realProofs = true;
+    const txHash = `0x${"5".repeat(64)}`;
+    (chainClient.commitmentRegistry.verify as any).mockResolvedValue(true);
+    (chainClient.waitForTx as any).mockResolvedValue({
+      status: "success",
+      from: address,
+      to: chainClient.registryAddresses.commitment,
+      input: "0xdeadbeef",
+    });
+
+    const response = await request(app)
+      .post("/v1/factors/zkpass/enroll")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .set("User-Agent", userAgent)
+      .send({
+        uid: "user@example.com",
+        commitment: "123",
+        circuitVersion: "v1.0.0",
+        walletProofToken: await walletProof("enroll"),
+        ...(await enrollmentChallenge()).enrollment,
+        chainTxHash: txHash,
+      });
+
+    expect(response.status).toBe(409);
   });
 
   it("confirms strict zkAuth enrollment against the bound wallet without a server root write", async () => {
@@ -324,6 +529,7 @@ describe("independent wallet-scoped ZK factors", () => {
       status: "success",
       from: address,
       to: chainClient.registryAddresses.merkleRoot,
+      input: zkauthRegistrationInput(),
     });
 
     const response = await request(app)
@@ -343,10 +549,37 @@ describe("independent wallet-scoped ZK factors", () => {
     expect(chainClient.merkleRootRegistry.verifyActiveRoot).toHaveBeenCalledWith("456", address);
   });
 
+  it("rejects strict zkAuth enrollment when the receipt calldata is unrelated", async () => {
+    chainMode.enabled = true;
+    chainMode.strict = true;
+    const txHash = `0x${"6".repeat(64)}`;
+    (chainClient.merkleRootRegistry.verifyActiveRoot as any).mockResolvedValue(true);
+    (chainClient.waitForTx as any).mockResolvedValue({
+      status: "success",
+      from: address,
+      to: chainClient.registryAddresses.merkleRoot,
+      input: "0xdeadbeef",
+    });
+
+    const response = await request(app)
+      .post("/v1/factors/zkauth/enroll")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .set("User-Agent", userAgent)
+      .send({
+        merkleRoot: "456",
+        baseStep: Math.floor(Date.now() / 30_000),
+        circuitVersion: "v1.0.0",
+        walletProofToken: await walletProof("enroll"),
+        chainTxHash: txHash,
+      });
+
+    expect(response.status).toBe(409);
+  });
+
   it("revokes the selected factor under the same bound wallet identity in strict mode", async () => {
     chainMode.enabled = true;
     chainMode.strict = true;
-    binding = { id: "binding-1", userId: "user-1", address, status: "active" };
+    binding = { id: "binding-1", userId: "user-1", address, chainId: 300, status: "active" };
     (prisma.factor.findUnique as any).mockResolvedValue({
       id: "factor-1",
       userId: "user-1",

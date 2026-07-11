@@ -171,7 +171,7 @@ describe("Auth API", () => {
         where: { email: "nonexistent@test.com" },
         include: {
           credentials: true,
-          factors: { where: { status: "active" } },
+          factors: { where: { status: "active" }, include: { walletBinding: true } },
         },
       });
     });
@@ -299,6 +299,33 @@ describe("Auth API", () => {
         expect(where.factorsRequired).toBeUndefined();
         expect(where.user).toBeUndefined();
       }
+    });
+
+    it("does not report a retired legacy TOTP factor as enabled MFA", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      const { hashPassword } = await import("./security.js");
+      const passwordHash = await hashPassword("TestPass123!");
+      const user = {
+        id: "user-1",
+        email: "test@test.com",
+        displayName: "Test User",
+        roles: ["member"],
+        createdAt: new Date("2026-01-01T00:00:00.000Z"),
+        lastLoginAt: null,
+        credentials: [{ type: "password", passwordHash }],
+        factors: [{ id: "legacy-totp", type: "totp", status: "active" }],
+      };
+      (prisma.user.findUnique as any).mockResolvedValue(user);
+      (prisma.user.update as any).mockResolvedValue({});
+      (prisma.session.create as any).mockResolvedValue({});
+
+      const response = await request(app)
+        .post("/v1/auth/login")
+        .send({ email: user.email, password: "TestPass123!" });
+
+      expect(response.status).toBe(200);
+      expect(response.body.status).toBe("authenticated");
+      expect(response.body.user.mfaEnabled).toBe(false);
     });
   });
 

@@ -379,15 +379,18 @@ export const chainClient = {
     status: "success" | "failed";
     from: string;
     to: string | null;
+    input: string;
   } | null> {
     if (!isConfigured()) return null;
     try {
       const receipt = await getPublicClient().waitForTransactionReceipt({ hash, timeout: 60_000 });
+      const transaction = await getPublicClient().getTransaction({ hash });
       return {
         blockNumber: Number(receipt.blockNumber),
         status: receipt.status === "success" ? "success" : "failed",
         from: receipt.from,
         to: receipt.to,
+        input: transaction.input,
       };
     } catch {
       return null;

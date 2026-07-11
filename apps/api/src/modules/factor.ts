@@ -1,15 +1,11 @@
 import { Router } from "express";
 import { z } from "zod";
+import { decodeFunctionData } from "viem";
 import { prisma } from "../db/prisma.js";
 import { authGuard } from "../middleware/auth.js";
 import { wrap } from "../middleware/async.js";
 import { chainClient } from "./chain/client.js";
 import {
-  createTotpSecret,
-  encryptSecret,
-  decryptSecret,
-  generateTotpQrUrl,
-  verifyTotpToken,
   createRecoveryCodes,
   createRecoveryCodeHash,
   randomToken,
@@ -18,15 +14,46 @@ import {
 import { config } from "../config.js";
 import { getStore } from "../store.js";
 import { verifyWalletProof, walletProofStoreKey } from "../wallet-tokens.js";
+import { generateNonce, verifyZKPassProof } from "../zkp/passwordless.js";
 import { verifyZkAuthGroth16Proof } from "../zkp/zkauth-proof.js";
 import { AppError, FactorType, FactorStatus, ZK_TOTP_TIMESTEPS } from "@blockchain-mfa/shared";
 
 const ZKPASS_REAL_CIRCUIT_VERSION = "v1.0.0";
 const ZKAUTH_CONFIRMATION_TTL_MS = 5 * 60 * 1000;
+const ZKPASS_ENROLLMENT_TTL_MS = 5 * 60 * 1000;
 const TX_HASH_PATTERN = /^0x[0-9a-fA-F]{64}$/;
+const commitmentEnrollmentAbi = [{
+  type: "function",
+  name: "register",
+  inputs: [
+    { name: "commitment", type: "bytes32" },
+    { name: "uidHash", type: "bytes32" },
+  ],
+  outputs: [],
+  stateMutability: "nonpayable",
+}] as const;
+const merkleRootEnrollmentAbi = [{
+  type: "function",
+  name: "setRoot",
+  inputs: [{ name: "root", type: "bytes32" }],
+  outputs: [],
+  stateMutability: "nonpayable",
+}] as const;
 
 function isBlockchainFactor(type: string): boolean {
   return type === FactorType.ZkPasswordless || type === FactorType.ZkTotp;
+}
+
+function isCurrentWalletBoundZkFactor(factor: any): boolean {
+  const binding = factor.walletBinding;
+  return (
+    factor.status === FactorStatus.Active &&
+    isBlockchainFactor(factor.type) &&
+    Boolean(factor.walletBindingId) &&
+    binding?.status === "active" &&
+    binding.userId === factor.userId &&
+    binding.chainId === config.chainId
+  );
 }
 
 async function waitForChainWrite(
@@ -63,12 +90,49 @@ function sameAddress(left: string | null | undefined, right: string | null | und
   return Boolean(left && right && left.toLowerCase() === right.toLowerCase());
 }
 
+function bytes32(value: string): `0x${string}` {
+  const normalized = value.trim();
+  if (/^0x[0-9a-fA-F]{64}$/.test(normalized)) return normalized.toLowerCase() as `0x${string}`;
+  if (/^[0-9]+$/.test(normalized)) {
+    return `0x${BigInt(normalized).toString(16).padStart(64, "0")}` as `0x${string}`;
+  }
+  if (/^[0-9a-fA-F]{1,64}$/.test(normalized)) {
+    return `0x${normalized.toLowerCase().padStart(64, "0")}` as `0x${string}`;
+  }
+  throw new AppError("ZK_002", 400, "Invalid bytes32 enrollment value");
+}
+
+function isExpectedCommitmentRegistration(input: string | undefined, commitment: string, uid: string): boolean {
+  if (!input) return false;
+  try {
+    const decoded = decodeFunctionData({ abi: commitmentEnrollmentAbi, data: input as `0x${string}` });
+    return (
+      decoded.functionName === "register" &&
+      decoded.args?.[0]?.toLowerCase() === bytes32(commitment).toLowerCase() &&
+      decoded.args?.[1]?.toLowerCase() === `0x${sha256Hex(uid.trim().toLowerCase())}`
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isExpectedMerkleRootRegistration(input: string | undefined, root: string): boolean {
+  if (!input) return false;
+  try {
+    const decoded = decodeFunctionData({ abi: merkleRootEnrollmentAbi, data: input as `0x${string}` });
+    return decoded.functionName === "setRoot" && decoded.args?.[0]?.toLowerCase() === bytes32(root).toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 async function confirmWalletScopedEnrollment(input: {
   action: string;
   transactionHash?: string;
   walletAddress: string;
   registryAddress: string | null;
   isActive: () => Promise<boolean>;
+  hasExpectedCall: (transactionInput: string | undefined) => boolean;
 }) {
   if (!input.transactionHash) {
     throw new AppError("BLOCKCHAIN_001", 422, `${input.action} transaction from the bound wallet is required`);
@@ -78,18 +142,14 @@ async function confirmWalletScopedEnrollment(input: {
     !receipt ||
     receipt.status !== "success" ||
     !sameAddress(receipt.from, input.walletAddress) ||
-    !sameAddress(receipt.to, input.registryAddress)
+    !sameAddress(receipt.to, input.registryAddress) ||
+    !input.hasExpectedCall(receipt.input)
   ) {
     throw new AppError("BLOCKCHAIN_002", 409, `${input.action} transaction was not confirmed for the bound wallet`);
   }
   if (!await chainStateMatches(input.isActive)) {
     throw new AppError("BLOCKCHAIN_002", 409, `${input.action} is not active for the bound wallet`);
   }
-}
-
-async function toQrDataUrl(text: string): Promise<string> {
-  const qrModule = await import("qrcode");
-  return qrModule.default.toDataURL(text);
 }
 
 function currentTimestep(): number {
@@ -100,6 +160,14 @@ function zkauthConfirmationKey(factorId: string): string {
   return `zkauth:enroll:${factorId}`;
 }
 
+function zkpassEnrollmentKey(enrollmentId: string): string {
+  return `zkpass:enrollment:${enrollmentId}`;
+}
+
+function canonicalizeUid(uid: string): string {
+  return uid.trim().toLowerCase();
+}
+
 function validateZkAuthBaseStep(baseStep: number): void {
   const now = currentTimestep();
   if (baseStep > now + 1 || baseStep + ZK_TOTP_TIMESTEPS <= now - 1) {
@@ -107,14 +175,16 @@ function validateZkAuthBaseStep(baseStep: number): void {
   }
 }
 
-const totpEnrollSchema = z.object({
-  label: z.string().max(50).optional(),
+const proofSchema = z.object({
+  pi_a: z.tuple([z.string(), z.string()]),
+  pi_b: z.tuple([z.tuple([z.string(), z.string()]), z.tuple([z.string(), z.string()])]),
+  pi_c: z.tuple([z.string(), z.string()]),
+  pub_signals: z.array(z.string()),
 });
 
-const totpConfirmSchema = z.object({
-  factorId: z.string().uuid(),
-  token: z.string().regex(/^\d{6}$/),
-});
+const zkpassEnrollmentChallengeSchema = z.object({
+  uid: z.string().trim().min(3).max(100),
+}).strict();
 
 const zkpassEnrollSchema = z.object({
   uid: z.string().min(3).max(100),
@@ -123,8 +193,10 @@ const zkpassEnrollSchema = z.object({
   circuitVersion: z.string(),
   verifierAddress: z.string().optional(),
   walletProofToken: z.string().min(1).max(4096),
+  enrollmentId: z.string().regex(/^[a-f0-9]{32,128}$/i),
+  proof: proofSchema,
   chainTxHash: z.string().regex(TX_HASH_PATTERN).optional(),
-});
+}).strict();
 
 const zkauthEnrollSchema = z.object({
   merkleRoot: z.string(),
@@ -134,13 +206,6 @@ const zkauthEnrollSchema = z.object({
   walletProofToken: z.string().min(1).max(4096),
   chainTxHash: z.string().regex(TX_HASH_PATTERN).optional(),
 }).strict();
-
-const proofSchema = z.object({
-  pi_a: z.tuple([z.string(), z.string()]),
-  pi_b: z.tuple([z.tuple([z.string(), z.string()]), z.tuple([z.string(), z.string()])]),
-  pi_c: z.tuple([z.string(), z.string()]),
-  pub_signals: z.array(z.string()),
-});
 
 const zkauthConfirmSchema = z.object({
   factorId: z.string().uuid(),
@@ -185,6 +250,9 @@ async function requireWalletProofForFactor(
     if (existing.status !== "active") {
       throw new AppError("AUTH_004", 409, "Wallet binding is not active");
     }
+    if (existing.chainId !== config.chainId) {
+      throw new AppError("AUTH_004", 409, "Wallet binding is not active on the configured chain");
+    }
     return existing;
   }
 
@@ -228,6 +296,28 @@ export function registerFactorRoutes(router: Router): Router {
     })
   );
 
+  router.post(
+    "/factors/zkpass/enrollment/challenge",
+    authGuard,
+    wrap(async (req, res) => {
+      const { uid } = zkpassEnrollmentChallengeSchema.parse(req.body);
+      const enrollmentId = randomToken(32);
+      const nonce = generateNonce();
+      const expiresAt = new Date(Date.now() + ZKPASS_ENROLLMENT_TTL_MS);
+      await getStore().set(
+        zkpassEnrollmentKey(enrollmentId),
+        JSON.stringify({
+          userId: req.user!.userId,
+          uid: canonicalizeUid(uid),
+          nonce,
+        }),
+        ZKPASS_ENROLLMENT_TTL_MS
+      );
+
+      res.json({ enrollmentId, nonce, expiresAt: expiresAt.toISOString() });
+    })
+  );
+
   router.get(
     "/factors",
     authGuard,
@@ -245,6 +335,7 @@ export function registerFactorRoutes(router: Router): Router {
             ],
           },
         },
+        include: { walletBinding: true },
         orderBy: { createdAt: "desc" },
       });
 
@@ -258,140 +349,7 @@ export function registerFactorRoutes(router: Router): Router {
           confirmedAt: f.confirmedAt?.toISOString() ?? null,
           createdAt: f.createdAt.toISOString(),
         })),
-        mfaRequired: factors.some((f) => f.status === FactorStatus.Active),
-      });
-    })
-  );
-
-  router.post(
-    "/factors/totp/enroll",
-    authGuard,
-    wrap(async (req, res) => {
-      const { label } = totpEnrollSchema.parse(req.body);
-      const user = await prisma.user.findUnique({
-        where: { id: req.user!.userId },
-      });
-      if (!user) throw new AppError("AUTH_001", 404, "User not found");
-
-      const existing = await prisma.factor.findFirst({
-        where: { userId: user.id, type: FactorType.Totp },
-      });
-
-      const totpSecret = createTotpSecret();
-      const encrypted = encryptSecret(totpSecret, config.appEncryptionKey);
-
-      if (existing) {
-        if (existing.status === FactorStatus.Active) {
-          throw new AppError(
-            "FACTOR_008",
-            409,
-            "Active TOTP factor already exists â€” revoke it first"
-          );
-        }
-
-        await prisma.factor.update({
-          where: { id: existing.id },
-          data: {
-            status: FactorStatus.Pending,
-            revokedAt: null,
-            confirmedAt: null,
-            label: label ?? config.issuerName,
-            secretCiphertext: encrypted.ciphertext,
-            secretIv: encrypted.iv,
-            secretTag: encrypted.tag,
-            keySalt: encrypted.salt,
-          },
-        });
-
-        const qrUrl = generateTotpQrUrl(totpSecret, user.email);
-        const qrCode = await toQrDataUrl(qrUrl);
-
-        res.status(201).json({
-          factorId: existing.id,
-          secret: totpSecret,
-          qrCode,
-        });
-        return;
-      }
-
-      const factor = await prisma.factor.create({
-        data: {
-          userId: user.id,
-          type: FactorType.Totp,
-          status: FactorStatus.Pending,
-          label: label ?? config.issuerName,
-          secretCiphertext: encrypted.ciphertext,
-          secretIv: encrypted.iv,
-          secretTag: encrypted.tag,
-          keySalt: encrypted.salt,
-        },
-      });
-
-      const qrUrl = generateTotpQrUrl(totpSecret, user.email);
-      const qrCode = await toQrDataUrl(qrUrl);
-
-      res.status(201).json({
-        factorId: factor.id,
-        secret: totpSecret,
-        qrCode,
-      });
-    })
-  );
-
-  router.post(
-    "/factors/totp/confirm",
-    authGuard,
-    wrap(async (req, res) => {
-      const { factorId, token } = totpConfirmSchema.parse(req.body);
-
-      const factor = await prisma.factor.findUnique({
-        where: { id: factorId },
-      });
-
-      if (!factor) throw new AppError("FACTOR_001", 404, "Factor not found");
-      if (factor.userId !== req.user!.userId) {
-        throw new AppError("FACTOR_003", 403, "Factor not owned by user");
-      }
-      if (factor.status !== FactorStatus.Pending) {
-        throw new AppError("FACTOR_002", 400, "Factor already confirmed");
-      }
-
-      const secret = decryptSecret(
-        {
-          ciphertext: factor.secretCiphertext!,
-          iv: factor.secretIv!,
-          tag: factor.secretTag!,
-          salt: factor.keySalt ?? undefined,
-        },
-        config.appEncryptionKey
-      );
-
-      if (!verifyTotpToken(token, secret)) {
-        throw new AppError("FACTOR_004", 401, "Invalid TOTP token");
-      }
-
-      await prisma.factor.update({
-        where: { id: factorId },
-        data: {
-          status: FactorStatus.Active,
-          confirmedAt: new Date(),
-        },
-      });
-
-      const recoveryCodes = createRecoveryCodes();
-      await prisma.recoveryCode.createMany({
-        data: await Promise.all(
-          recoveryCodes.map(async (code) => ({
-            userId: req.user!.userId,
-            factorId,
-            codeHash: await createRecoveryCodeHash(code),
-          }))
-        ),
-      });
-
-      res.json({
-        status: "active",
-        recoveryCodes,
+        mfaRequired: factors.some(isCurrentWalletBoundZkFactor),
       });
     })
   );
@@ -400,8 +358,20 @@ export function registerFactorRoutes(router: Router): Router {
     "/factors/zkpass/enroll",
     authGuard,
     wrap(async (req, res) => {
-      const { uid, commitment, publicKey, circuitVersion, verifierAddress, walletProofToken, chainTxHash } =
+      const { uid, commitment, publicKey, circuitVersion, verifierAddress, walletProofToken, enrollmentId, proof, chainTxHash } =
         zkpassEnrollSchema.parse(req.body);
+      const enrollmentData = await getStore().take(zkpassEnrollmentKey(enrollmentId));
+      if (!enrollmentData) {
+        throw new AppError("AUTH_007", 410, "ZKPass enrollment challenge expired or was already used");
+      }
+      const enrollment = JSON.parse(enrollmentData) as { userId: string; uid: string; nonce: string };
+      const canonicalUid = canonicalizeUid(uid);
+      if (enrollment.userId !== req.user!.userId || enrollment.uid !== canonicalUid) {
+        throw new AppError("AUTH_004", 403, "ZKPass enrollment challenge mismatch");
+      }
+      if (!await verifyZKPassProof(proof, canonicalUid, enrollment.nonce, commitment)) {
+        throw new AppError("ZK_002", 401, "ZKPass enrollment proof verification failed");
+      }
       const binding = await requireWalletProofForFactor(req.user!.userId, walletProofToken, "enroll", req);
 
       if (config.isStrictBlockchainMode && !config.isRealZkPassProofMode) {
@@ -499,6 +469,8 @@ export function registerFactorRoutes(router: Router): Router {
             walletAddress: binding.address,
             registryAddress: chainClient.registryAddresses.commitment,
             isActive: isRegistered,
+            hasExpectedCall: (transactionInput) =>
+              isExpectedCommitmentRegistration(transactionInput, commitment, uid),
           });
           await prisma.factor.update({
             where: { id: factor.id },
@@ -611,6 +583,8 @@ export function registerFactorRoutes(router: Router): Router {
             walletAddress: binding.address,
             registryAddress: chainClient.registryAddresses.merkleRoot,
             isActive: isRegistered,
+            hasExpectedCall: (transactionInput) =>
+              isExpectedMerkleRootRegistration(transactionInput, merkleRoot),
           });
           await prisma.factor.update({
             where: { id: factor.id },

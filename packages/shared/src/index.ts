@@ -105,13 +105,6 @@ export interface FactorInfo {
   createdAt: string;
 }
 
-export interface TotpEnrollment {
-  factorId: string;
-  secret: string;
-  qrCode: string;
-  recoveryCodes: string[];
-}
-
 export interface ZkProofData {
   pi_a: [string, string];
   pi_b: [[string, string], [string, string]];
@@ -214,15 +207,6 @@ export interface RefreshRequest {
   refreshToken?: string;
 }
 
-export interface TotpEnrollRequest {
-  label?: string;
-}
-
-export interface TotpConfirmRequest {
-  factorId: string;
-  token: string;
-}
-
 export interface ZkPassEnrollRequest {
   uid: string;
   commitment: string;
@@ -230,7 +214,19 @@ export interface ZkPassEnrollRequest {
   circuitVersion: string;
   verifierAddress?: string;
   walletProofToken: string;
+  enrollmentId: string;
+  proof: ZkProofData;
   chainTxHash?: string;
+}
+
+export interface ZkPassEnrollmentChallengeRequest {
+  uid: string;
+}
+
+export interface ZkPassEnrollmentChallengeResponse {
+  enrollmentId: string;
+  nonce: string;
+  expiresAt: string;
 }
 
 export interface ZkAuthEnrollRequest {
