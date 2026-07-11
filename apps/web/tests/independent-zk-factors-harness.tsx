@@ -34,6 +34,7 @@ interface IndependentZkHarnessState {
   enrollments: unknown[];
   resetConfirmation?: unknown;
   resolveFactorList?: () => void;
+  showEnrollmentFactorStatus?: (status: FactorInfo["status"]) => void;
 }
 
 let root: Root | null = null;
@@ -48,8 +49,12 @@ function render(element: React.ReactElement, { strictMode = false } = {}) {
   root?.unmount();
   document.body.innerHTML = '<div id="independent-zk-harness"></div>';
   root = createRoot(document.getElementById("independent-zk-harness")!);
+  rerender(element, { strictMode });
+}
+
+function rerender(element: React.ReactElement, { strictMode = false } = {}) {
   const content = <MemoryRouter><I18nProvider>{element}</I18nProvider></MemoryRouter>;
-  root.render(strictMode ? <React.StrictMode>{content}</React.StrictMode> : content);
+  root?.render(strictMode ? <React.StrictMode>{content}</React.StrictMode> : content);
 }
 
 function LocationProbe() {
@@ -175,7 +180,7 @@ export function mountZkAuthEnrollment(options: EnrollmentFactorScenario & {
 } = {}) {
   const harness = state();
   let failuresRemaining = options.listFailures ?? 0;
-  const factorStatus = options.factorStatus ?? "none";
+  let factorStatus = options.factorStatus ?? "none";
   let listCalls = 0;
   let resolveFirstList = () => {};
   const firstListReady = new Promise<void>((resolve) => {
@@ -225,10 +230,18 @@ export function mountZkAuthEnrollment(options: EnrollmentFactorScenario & {
       return { status: "active" };
     },
   };
-  render(<Routes>
-    <Route path="/" element={<EnrollZkAuthPage services={services} />} />
+  const enrollmentRoutes = () => <Routes>
+    <Route path="/" element={<EnrollZkAuthPage services={{
+      ...services,
+      listFactors: () => services.listFactors(),
+    }} />} />
     <Route path="/security" element={<LocationProbe />} />
-  </Routes>, options);
+  </Routes>;
+  harness.showEnrollmentFactorStatus = (status) => {
+    factorStatus = status;
+    rerender(enrollmentRoutes(), options);
+  };
+  render(enrollmentRoutes(), options);
 }
 
 export function mountForgotPassword(includeDevOtp = true) {

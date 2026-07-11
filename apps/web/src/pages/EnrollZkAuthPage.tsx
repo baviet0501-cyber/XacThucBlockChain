@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Activity } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import {
   FactorType,
   type EncryptedFactorEnvelope,
@@ -92,6 +93,7 @@ const defaultServices: EnrollZkAuthServices = {
 };
 
 export function EnrollZkAuthPage({ services = defaultServices }: { services?: EnrollZkAuthServices } = {}) {
+  const navigate = useNavigate();
   const factorState = useEnrollmentFactor(FactorType.ZkTotp, services.listFactors);
   const [artifacts, setArtifacts] = useState<ZkAuthArtifacts | null>(null);
   const [authorization, setAuthorization] = useState<WalletAuthorization | null>(null);
@@ -109,6 +111,18 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
   };
 
   useEffect(() => () => disposeOperation(), []);
+
+  const restartEnrollment = () => {
+    disposeOperation();
+    setArtifacts(null);
+    setAuthorization(null);
+    setEnrollmentMetadata(null);
+    setConfirmation(null);
+    setToken("");
+    setError("");
+    setCompleted(false);
+    factorState.restart();
+  };
 
   const prepare = async () => {
     setLoading(true);
@@ -169,6 +183,8 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
         protocol="zkAuth"
         view={factorState.view}
         onReload={() => void factorState.reload()}
+        onRestart={restartEnrollment}
+        onManage={() => navigate("/security")}
       >
         <Card padding="lg">
           {completed ? (

@@ -120,6 +120,82 @@ test("active enrollment routes show status instead of enrollment controls", asyn
   await expect(page.getByRole("button", { name: "Prepare zkAuth" })).toHaveCount(0);
 });
 
+test("retryable factor statuses restart failed ZKPass enrollment", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))
+    .mountZkPassEnrollment({ factorStatus: "chain_failed" as any }));
+
+  await expect(page.getByRole("heading", { name: "ZKPass blockchain enrollment failed" })).toBeVisible();
+  await page.getByRole("button", { name: "Restart enrollment" }).click();
+  await expect(page.getByRole("button", { name: "Enroll ZKPass" })).toBeVisible();
+});
+
+test("retryable factor statuses restart pending zkAuth confirmation", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))
+    .mountZkAuthEnrollment({ factorStatus: "pending" as any }));
+
+  await expect(page.getByRole("heading", { name: "zkAuth confirmation is pending" })).toBeVisible();
+  await page.getByRole("button", { name: "Restart enrollment" }).click();
+  await expect(page.getByRole("button", { name: "Prepare zkAuth" })).toBeVisible();
+});
+
+test("retryable factor statuses reset zkAuth client state and dispose its wallet operation", async ({ page }) => {
+  await page.route("**/v1/factors/enrollment/metadata", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ chainId: 300, requiresClientTransactions: false }),
+  }));
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))
+    .mountZkAuthEnrollment({ confirmationMode: "retry" }));
+
+  await page.getByRole("button", { name: "Prepare zkAuth" }).click();
+  await page.getByLabel("Authenticator code").fill("123456");
+  await page.getByRole("button", { name: "Confirm zkAuth" }).click();
+  await expect(page.getByRole("alert")).toContainText("invalid confirmation");
+
+  await page.evaluate(() => window.__independentZkHarness!.showEnrollmentFactorStatus!("pending" as any));
+  await expect(page.getByRole("heading", { name: "zkAuth confirmation is pending" })).toBeVisible();
+  await page.getByRole("button", { name: "Restart enrollment" }).click();
+
+  await expect(page.getByRole("button", { name: "Prepare zkAuth" })).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  const calls = await page.evaluate(() => window.__independentZkHarness!.calls);
+  expect(calls.filter((call) => call === "wallet.dispose")).toHaveLength(1);
+});
+
+test("pending blockchain confirmation reloads ZKPass status", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))
+    .mountZkPassEnrollment({ factorStatus: "pending_chain_confirm" as any }));
+
+  await expect(page.getByRole("heading", { name: "ZKPass is waiting for blockchain confirmation" })).toBeVisible();
+  await page.getByRole("button", { name: "Reload status" }).click();
+  await expect.poll(() => page.evaluate(() => window.__independentZkHarness!.calls
+    .filter((call) => call === "factors.list").length)).toBe(2);
+});
+
+test("directs enrollment to Security for pending ZKPass revocation", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))
+    .mountZkPassEnrollment({ factorStatus: "pending_revoke" as any }));
+
+  await expect(page.getByRole("heading", { name: "ZKPass revocation is in progress" })).toBeVisible();
+  await page.getByRole("button", { name: "Manage in Security" }).click();
+  await expect(page.getByTestId("location")).toHaveText("/security");
+});
+
+test("directs enrollment to Security for ZKPass security upgrades", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))
+    .mountZkPassEnrollment({ factorStatus: "upgrade_required" as any }));
+
+  await expect(page.getByRole("heading", { name: "ZKPass requires a security upgrade" })).toBeVisible();
+  await page.getByRole("button", { name: "Manage in Security" }).click();
+  await expect(page.getByTestId("location")).toHaveText("/security");
+});
+
 test("factor status load failures hide enrollment and can be retried", async ({ page }) => {
   await page.goto("/");
   await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))

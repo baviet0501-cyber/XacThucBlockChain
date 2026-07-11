@@ -1,21 +1,77 @@
 import React from "react";
 import { CheckCircle2, ShieldAlert } from "lucide-react";
+import type { FactorInfo } from "@blockchain-mfa/shared";
 import type { EnrollmentFactorView } from "../../hooks/useEnrollmentFactor";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
 import { Skeleton, SkeletonText } from "../ui/Skeleton";
 
+type EnrollmentFactorGateProps = {
+  protocol: "ZKPass" | "zkAuth";
+  view: EnrollmentFactorView;
+  onReload(): void;
+  onRestart(): void;
+  onManage(): void;
+  children: React.ReactNode;
+};
+
+function factorPresentation(
+  protocol: EnrollmentFactorGateProps["protocol"],
+  status: FactorInfo["status"]
+) {
+  switch (status) {
+    case "active":
+      return {
+        title: `${protocol} is active`,
+        description: "This authentication factor is already active for your account.",
+        tone: "success" as const,
+      };
+    case "pending":
+      return {
+        title: `${protocol} confirmation is pending`,
+        description: "Confirmation was not completed. Restart enrollment to create fresh client artifacts.",
+        action: "restart" as const,
+      };
+    case "pending_chain_confirm":
+      return {
+        title: `${protocol} is waiting for blockchain confirmation`,
+        description: "Do not submit a duplicate enrollment while the previous transaction is pending.",
+        action: "reload" as const,
+      };
+    case "pending_revoke":
+      return {
+        title: `${protocol} revocation is in progress`,
+        description: "Manage the existing factor before attempting another enrollment.",
+        action: "manage" as const,
+      };
+    case "chain_failed":
+      return {
+        title: `${protocol} blockchain enrollment failed`,
+        description: "The previous blockchain transaction did not activate this factor.",
+        action: "restart" as const,
+      };
+    case "upgrade_required":
+      return {
+        title: `${protocol} requires a security upgrade`,
+        description: "Revoke the legacy factor in Security before enrolling its encrypted replacement.",
+        action: "manage" as const,
+      };
+    default:
+      return {
+        title: `${protocol} enrollment is unavailable`,
+        description: `Current factor status: ${status}`,
+      };
+  }
+}
+
 export function EnrollmentFactorGate({
   protocol,
   view,
   onReload,
+  onRestart,
+  onManage,
   children,
-}: {
-  protocol: "ZKPass" | "zkAuth";
-  view: EnrollmentFactorView;
-  onReload(): void;
-  children: React.ReactNode;
-}) {
+}: EnrollmentFactorGateProps) {
   if (view.kind === "loading") {
     return <Card padding="lg">
       <div className="space-y-4" role="status" aria-live="polite" aria-busy="true">
@@ -39,21 +95,24 @@ export function EnrollmentFactorGate({
 
   if (view.kind === "enrollment") return <>{children}</>;
 
-  if (view.factor.status === "active") {
-    return <Card padding="lg">
-      <div className="space-y-4 text-center">
-        <CheckCircle2 className="mx-auto h-10 w-10 text-accent-green-500" />
-        <h2 className="text-subtitle text-text">{protocol} is active</h2>
-        <p className="text-sm text-text-muted">
-          This authentication factor is already active for your account.
-        </p>
-      </div>
-    </Card>;
-  }
+  const presentation = factorPresentation(protocol, view.factor.status);
 
   return <Card padding="lg">
     <div className="space-y-4 text-center">
-      <h2 className="text-subtitle text-text">{protocol} status: {view.factor.status}</h2>
+      {presentation.tone === "success" && (
+        <CheckCircle2 className="mx-auto h-10 w-10 text-accent-green-500" />
+      )}
+      <h2 className="text-subtitle text-text">{presentation.title}</h2>
+      <p className="text-sm text-text-muted">{presentation.description}</p>
+      {presentation.action === "restart" && (
+        <Button className="w-full" onClick={onRestart}>Restart enrollment</Button>
+      )}
+      {presentation.action === "reload" && (
+        <Button className="w-full" onClick={onReload}>Reload status</Button>
+      )}
+      {presentation.action === "manage" && (
+        <Button className="w-full" onClick={onManage}>Manage in Security</Button>
+      )}
     </div>
   </Card>;
 }

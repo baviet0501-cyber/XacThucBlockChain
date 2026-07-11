@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Fingerprint } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import {
   FactorType,
   type EncryptedFactorEnvelope,
@@ -75,10 +76,17 @@ const defaultServices: EnrollZkPassServices = {
 };
 
 export function EnrollZkPassPage({ services = defaultServices }: { services?: EnrollZkPassServices } = {}) {
+  const navigate = useNavigate();
   const factorState = useEnrollmentFactor(FactorType.ZkPasswordless, services.listFactors);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [completed, setCompleted] = useState(false);
+
+  const restartEnrollment = () => {
+    setError("");
+    setCompleted(false);
+    factorState.restart();
+  };
 
   const enroll = async () => {
     setLoading(true);
@@ -123,6 +131,8 @@ export function EnrollZkPassPage({ services = defaultServices }: { services?: En
         protocol="ZKPass"
         view={factorState.view}
         onReload={() => void factorState.reload()}
+        onRestart={restartEnrollment}
+        onManage={() => navigate("/security")}
       >
         <Card padding="lg">
           {completed ? (
