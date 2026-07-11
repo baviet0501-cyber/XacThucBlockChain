@@ -1,6 +1,7 @@
 import { HardhatRuntimeEnvironment } from "hardhat/types";
 import { Deployer } from "@matterlabs/hardhat-zksync-deploy";
 import { Wallet } from "zksync-ethers";
+import { formatEther } from "ethers";
 import * as dotenv from "dotenv";
 import * as fs from "fs";
 import * as path from "path";
@@ -26,6 +27,24 @@ export default async function (hre: HardhatRuntimeEnvironment) {
   const wallet = new Wallet(privateKey);
   const deployer = new Deployer(hre, wallet);
 
+  const deploymentReceipt = async (name: string, contract: any) => {
+    const transaction = contract.deploymentTransaction();
+    if (!transaction) {
+      throw new Error(`${name} deployment transaction is unavailable`);
+    }
+    const receipt = await transaction.wait();
+    if (!receipt || receipt.status !== 1) {
+      throw new Error(`${name} deployment transaction failed`);
+    }
+    const gasPrice = receipt.gasPrice ?? 0n;
+    return {
+      hash: receipt.hash,
+      blockNumber: Number(receipt.blockNumber),
+      gasUsed: receipt.gasUsed.toString(),
+      feeEth: formatEther(receipt.gasUsed * gasPrice),
+    };
+  };
+
   console.log(`Deployer address: ${wallet.address}`);
   console.log(`Network: ${hre.network.name}`);
   console.log("");
@@ -34,22 +53,25 @@ export default async function (hre: HardhatRuntimeEnvironment) {
   const auditArtifact = await deployer.loadArtifact("AuthAuditTrail");
   const audit = await deployer.deploy(auditArtifact);
   await audit.waitForDeployment();
+  const auditTx = await deploymentReceipt("AuthAuditTrail", audit);
   const auditAddr = await audit.getAddress();
-  console.log(`✓ AuthAuditTrail deployed → ${auditAddr}`);
+  console.log(`✓ AuthAuditTrail deployed → ${auditAddr} (${auditTx.hash})`);
 
   // ── Deploy CommitmentRegistry (ZKPass) ───────────────
   const commitmentArtifact = await deployer.loadArtifact("CommitmentRegistry");
   const commitment = await deployer.deploy(commitmentArtifact);
   await commitment.waitForDeployment();
+  const commitmentTx = await deploymentReceipt("CommitmentRegistry", commitment);
   const commitmentAddr = await commitment.getAddress();
-  console.log(`✓ CommitmentRegistry deployed → ${commitmentAddr}`);
+  console.log(`✓ CommitmentRegistry deployed → ${commitmentAddr} (${commitmentTx.hash})`);
 
   // ── Deploy MerkleRootRegistry (zkAuth) ───────────────
   const merkleArtifact = await deployer.loadArtifact("MerkleRootRegistry");
   const merkle = await deployer.deploy(merkleArtifact);
   await merkle.waitForDeployment();
+  const merkleTx = await deploymentReceipt("MerkleRootRegistry", merkle);
   const merkleAddr = await merkle.getAddress();
-  console.log(`✓ MerkleRootRegistry deployed → ${merkleAddr}`);
+  console.log(`✓ MerkleRootRegistry deployed → ${merkleAddr} (${merkleTx.hash})`);
 
   // ── Auto-verify on zkSync explorer ───────────────────
   // ── Persist deployment record FIRST (before verify) ─
@@ -106,6 +128,11 @@ export default async function (hre: HardhatRuntimeEnvironment) {
           CommitmentRegistry: commitmentAddr,
           MerkleRootRegistry: merkleAddr,
         },
+        transactions: {
+          AuthAuditTrail: auditTx,
+          CommitmentRegistry: commitmentTx,
+          MerkleRootRegistry: merkleTx,
+        },
         verified: [], // updated after verify
         deployer: wallet.address,
         timestamp: new Date().toISOString(),
@@ -136,6 +163,11 @@ export default async function (hre: HardhatRuntimeEnvironment) {
           AuthAuditTrail: auditAddr,
           CommitmentRegistry: commitmentAddr,
           MerkleRootRegistry: merkleAddr,
+        },
+        transactions: {
+          AuthAuditTrail: auditTx,
+          CommitmentRegistry: commitmentTx,
+          MerkleRootRegistry: merkleTx,
         },
         verified,
         deployer: wallet.address,
