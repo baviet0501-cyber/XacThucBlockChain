@@ -131,6 +131,54 @@ test("factor status load failures hide enrollment and can be retried", async ({ 
   await expect(page.getByRole("button", { name: "Enroll ZKPass" })).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.__independentZkHarness!.calls
     .filter((call) => call === "factors.list").length)).toBe(2);
+
+  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))
+    .mountZkAuthEnrollment({ listFailures: 1 }));
+  await expect(page.getByRole("alert")).toContainText("factor status unavailable");
+  await expect(page.getByRole("button", { name: "Prepare zkAuth" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("button", { name: "Prepare zkAuth" })).toBeVisible();
+});
+
+test("factor loading stays fail-closed until the list request resolves", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))
+    .mountZkPassEnrollment({ deferFirstList: true }));
+
+  await expect.poll(() => page.evaluate(() => window.__independentZkHarness!.calls)).toEqual(["factors.list"]);
+  await expect(page.getByRole("button", { name: "Enroll ZKPass" })).toHaveCount(0);
+  const loading = page.getByRole("status");
+  await expect(loading).toContainText("Loading ZKPass status");
+  await expect(loading).toHaveAttribute("aria-live", "polite");
+  await expect(loading).toHaveAttribute("aria-busy", "true");
+
+  await page.evaluate(() => window.__independentZkHarness!.resolveFactorList!());
+  await expect(page.getByRole("button", { name: "Enroll ZKPass" })).toBeVisible();
+});
+
+test("the newest factor response wins when list requests resolve out of order", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))
+    .mountZkPassEnrollment({
+      deferFirstList: true,
+      firstListStatus: "none" as any,
+      factorStatus: "active" as any,
+      strictMode: true,
+    }));
+
+  await expect.poll(() => page.evaluate(() => window.__independentZkHarness!.calls)).toEqual([
+    "factors.list",
+    "factors.list",
+  ]);
+  await expect(page.getByRole("heading", { name: "ZKPass is active" })).toBeVisible();
+
+  await page.evaluate(async () => {
+    window.__independentZkHarness!.resolveFactorList!();
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  });
+  await expect(page.getByRole("heading", { name: "ZKPass is active" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Enroll ZKPass" })).toHaveCount(0);
 });
 
 test("ZKPass enrollment sends only a ZKPass proof and its own registry receipt", async ({ page }) => {

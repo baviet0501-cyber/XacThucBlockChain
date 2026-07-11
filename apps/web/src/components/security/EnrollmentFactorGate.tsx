@@ -18,7 +18,8 @@ export function EnrollmentFactorGate({
 }) {
   if (view.kind === "loading") {
     return <Card padding="lg">
-      <div className="space-y-4" aria-label={`Loading ${protocol} status`}>
+      <div className="space-y-4" role="status" aria-live="polite" aria-busy="true">
+        <span className="sr-only">Loading {protocol} status</span>
         <Skeleton className="mx-auto h-10 w-10 rounded-full" />
         <SkeletonText lines={3} />
       </div>

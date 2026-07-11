@@ -25,27 +25,31 @@ const walletAddress = "0x1111111111111111111111111111111111111111";
 
 declare global {
   interface Window {
-    __independentZkHarness?: {
-      calls: string[];
-      enrollments: unknown[];
-      resetConfirmation?: unknown;
-    };
+    __independentZkHarness?: IndependentZkHarnessState;
   }
+}
+
+interface IndependentZkHarnessState {
+  calls: string[];
+  enrollments: unknown[];
+  resetConfirmation?: unknown;
+  resolveFactorList?: () => void;
 }
 
 let root: Root | null = null;
 
 function state() {
-  const value = { calls: [] as string[], enrollments: [] as unknown[] };
+  const value: IndependentZkHarnessState = { calls: [], enrollments: [] };
   window.__independentZkHarness = value;
   return value;
 }
 
-function render(element: React.ReactElement) {
+function render(element: React.ReactElement, { strictMode = false } = {}) {
   root?.unmount();
   document.body.innerHTML = '<div id="independent-zk-harness"></div>';
   root = createRoot(document.getElementById("independent-zk-harness")!);
-  root.render(<MemoryRouter><I18nProvider>{element}</I18nProvider></MemoryRouter>);
+  const content = <MemoryRouter><I18nProvider>{element}</I18nProvider></MemoryRouter>;
+  root.render(strictMode ? <React.StrictMode>{content}</React.StrictMode> : content);
 }
 
 function LocationProbe() {
@@ -65,6 +69,9 @@ const factor = (id: string, type: "zk_passwordless" | "zk_totp") => ({
 type EnrollmentFactorScenario = {
   factorStatus?: FactorInfo["status"] | "none";
   listFailures?: number;
+  deferFirstList?: boolean;
+  firstListStatus?: FactorInfo["status"] | "none";
+  strictMode?: boolean;
 };
 
 function enrollmentFactor(
@@ -113,6 +120,12 @@ export function mountZkPassEnrollment(options: EnrollmentFactorScenario = {}) {
   const harness = state();
   let failuresRemaining = options.listFailures ?? 0;
   const factorStatus = options.factorStatus ?? "none";
+  let listCalls = 0;
+  let resolveFirstList = () => {};
+  const firstListReady = new Promise<void>((resolve) => {
+    resolveFirstList = resolve;
+  });
+  if (options.deferFirstList) harness.resolveFactorList = resolveFirstList;
   const walletAuthorization = {
     ...authorization,
     operation: { dispose: () => harness.calls.push("wallet.dispose") },
@@ -120,15 +133,23 @@ export function mountZkPassEnrollment(options: EnrollmentFactorScenario = {}) {
   const services: EnrollZkPassServices = {
     listFactors: async () => {
       harness.calls.push("factors.list");
+      const callNumber = ++listCalls;
+      if (callNumber === 1 && options.deferFirstList) {
+        await firstListReady;
+        harness.calls.push("factors.list:deferred-resolved");
+      }
       if (failuresRemaining > 0) {
         failuresRemaining--;
         throw new Error("factor status unavailable");
       }
+      const responseStatus = callNumber === 1
+        ? options.firstListStatus ?? factorStatus
+        : factorStatus;
       return {
-        factors: factorStatus === "none"
+        factors: responseStatus === "none"
           ? []
-          : [enrollmentFactor("zk_passwordless", factorStatus)],
-        mfaRequired: factorStatus === "active",
+          : [enrollmentFactor("zk_passwordless", responseStatus)],
+        mfaRequired: responseStatus === "active",
       };
     },
     authorize: async () => { harness.calls.push("wallet:enroll"); return walletAuthorization as any; },
@@ -146,7 +167,7 @@ export function mountZkPassEnrollment(options: EnrollmentFactorScenario = {}) {
   render(<Routes>
     <Route path="/" element={<EnrollZkPassPage services={services} />} />
     <Route path="/security" element={<LocationProbe />} />
-  </Routes>);
+  </Routes>, options);
 }
 
 export function mountZkAuthEnrollment(options: EnrollmentFactorScenario & {
@@ -155,6 +176,12 @@ export function mountZkAuthEnrollment(options: EnrollmentFactorScenario & {
   const harness = state();
   let failuresRemaining = options.listFailures ?? 0;
   const factorStatus = options.factorStatus ?? "none";
+  let listCalls = 0;
+  let resolveFirstList = () => {};
+  const firstListReady = new Promise<void>((resolve) => {
+    resolveFirstList = resolve;
+  });
+  if (options.deferFirstList) harness.resolveFactorList = resolveFirstList;
   let confirmationAttempts = 0;
   const walletAuthorization = {
     ...authorization,
@@ -165,15 +192,23 @@ export function mountZkAuthEnrollment(options: EnrollmentFactorScenario & {
   const services: EnrollZkAuthServices = {
     listFactors: async () => {
       harness.calls.push("factors.list");
+      const callNumber = ++listCalls;
+      if (callNumber === 1 && options.deferFirstList) {
+        await firstListReady;
+        harness.calls.push("factors.list:deferred-resolved");
+      }
       if (failuresRemaining > 0) {
         failuresRemaining--;
         throw new Error("factor status unavailable");
       }
+      const responseStatus = callNumber === 1
+        ? options.firstListStatus ?? factorStatus
+        : factorStatus;
       return {
-        factors: factorStatus === "none"
+        factors: responseStatus === "none"
           ? []
-          : [enrollmentFactor("zk_totp", factorStatus)],
-        mfaRequired: factorStatus === "active",
+          : [enrollmentFactor("zk_totp", responseStatus)],
+        mfaRequired: responseStatus === "active",
       };
     },
     authorize: async () => { harness.calls.push("wallet:enroll"); return walletAuthorization as any; },
@@ -193,7 +228,7 @@ export function mountZkAuthEnrollment(options: EnrollmentFactorScenario & {
   render(<Routes>
     <Route path="/" element={<EnrollZkAuthPage services={services} />} />
     <Route path="/security" element={<LocationProbe />} />
-  </Routes>);
+  </Routes>, options);
 }
 
 export function mountForgotPassword(includeDevOtp = true) {
