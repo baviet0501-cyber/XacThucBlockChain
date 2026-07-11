@@ -202,7 +202,7 @@ async function requireWalletProofForFactor(
     data: {
       userId,
       address: proof.address,
-      chainId: 300,
+      chainId: config.chainId,
       status: "active",
       confirmedAt: new Date(),
     },

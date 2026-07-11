@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const chainMode = vi.hoisted(() => ({ enabled: false, strict: false, realProofs: false }));
+const chainMode = vi.hoisted(() => ({ enabled: false, strict: false, realProofs: false, chainId: 300 }));
 
 vi.mock("./db/prisma.js", () => ({
   prisma: {
@@ -29,7 +29,7 @@ vi.mock("./config.js", () => ({
     refreshExpiresIn: "30d",
     issuerName: "Test MFA",
     webOrigin: "http://localhost:5173",
-    chainId: 300,
+    get chainId() { return chainMode.chainId; },
     isDev: true,
     hasChainConfig: false,
     get allowDevStubs() { return true; },
@@ -85,6 +85,7 @@ describe("independent wallet-scoped ZK factors", () => {
     chainMode.enabled = false;
     chainMode.strict = false;
     chainMode.realProofs = false;
+    chainMode.chainId = 300;
     binding = null;
     (prisma.session.findFirst as any).mockResolvedValue({
       id: "session-1",
@@ -153,6 +154,23 @@ describe("independent wallet-scoped ZK factors", () => {
     expect(zkauth.status).toBe(201);
     expect(prisma.walletBinding.create).toHaveBeenCalledTimes(1);
     expect((prisma.factor.create as any).mock.calls[1][0].data.walletBindingId).toBe("binding-1");
+  });
+
+  it("persists the configured chain ID on a first wallet binding", async () => {
+    chainMode.chainId = 84532;
+    const response = await request(app)
+      .post("/v1/factors/zkpass/enroll")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .set("User-Agent", userAgent)
+      .send({
+        uid: "user@example.com",
+        commitment: "123",
+        circuitVersion: "v1.0.0",
+        walletProofToken: await walletProof("enroll"),
+      });
+
+    expect(response.status).toBe(201);
+    expect(binding).toMatchObject({ chainId: 84532 });
   });
 
   it("rejects a later factor enrollment signed by another wallet", async () => {
