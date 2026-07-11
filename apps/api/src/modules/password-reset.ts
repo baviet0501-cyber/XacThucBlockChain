@@ -14,7 +14,7 @@ import { createAuthEvent } from "./audit-anchor.js";
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const MAX_OTP_ATTEMPTS = 5;
-const DUMMY_OTP_HASH = "$2b$12$f5gh4FixSRHWIDYLbxu/LeSgjdhgdadkrF2GyUd0TCdUKUdJ0ErN6";
+const DUMMY_OTP_HASH = "$2b$12$clwY1Xn9thS7wg2Inb.sxOxjiDE5XCbpqOdo1RfPkYqtjJR1M0cUG";
 
 const requestSchema = z.object({
   email: z.string().trim().toLowerCase().email().max(254),
@@ -79,7 +79,7 @@ export function registerPasswordResetRoutes(router: Router): Router {
 
       await prisma.$transaction(async (tx) => {
         const previousOtp = await tx.passwordResetOtp.findFirst({
-          where: { userId: user.id, consumedAt: null },
+          where: { userId: user.id, consumedAt: null, expiresAt: { gt: now } },
           orderBy: { createdAt: "desc" },
         });
         await tx.passwordResetOtp.updateMany({

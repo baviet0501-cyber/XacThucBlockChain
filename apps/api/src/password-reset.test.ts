@@ -96,6 +96,7 @@ vi.mock("./modules/chain/client.js", () => ({
 import request from "supertest";
 import { createApp } from "./app.js";
 import { config } from "./config.js";
+import { createAuthEvent } from "./modules/audit-anchor.js";
 
 const configMock = config as { isDev: boolean };
 
@@ -262,6 +263,20 @@ describe("Password reset API", () => {
     expect((await confirmReset(member.email, replacement.body.devOtp)).status).toBe(401);
   });
 
+  it("resets an expired OTP attempt budget before issuing a usable replacement", async () => {
+    const first = await requestReset();
+    expect(first.status).toBe(202);
+    if (!resetOtp) throw new Error("Expected reset request to persist an OTP");
+    resetOtp.attempts = 5;
+    resetOtp.expiresAt = new Date(Date.now() - 1);
+
+    const replacement = await requestReset();
+    expect(replacement.status).toBe(202);
+    if (!resetOtp) throw new Error("Expected replacement OTP to persist");
+    expect(resetOtp.attempts).toBe(0);
+    expect((await confirmReset(member.email, replacement.body.devOtp)).status).toBe(200);
+  });
+
   it("does bcrypt work for unknown reset requests and confirmations", async () => {
     const hash = vi.spyOn(bcrypt, "hash");
     const compare = vi.spyOn(bcrypt, "compare");
@@ -278,6 +293,32 @@ describe("Password reset API", () => {
 
     expect((await confirmReset(member.email, "000000")).status).toBe(401);
     expect(compare).toHaveBeenCalled();
+  });
+
+  it("records reset audit events without including the OTP", async () => {
+    const requested = await requestReset();
+    const confirmed = await confirmReset(member.email, requested.body.devOtp);
+
+    expect(confirmed.status).toBe(200);
+    expect(createAuthEvent).toHaveBeenCalledWith(
+      member.id,
+      "auth.password_reset.request",
+      "success",
+      undefined,
+      expect.any(String),
+      expect.any(String),
+      expect.any(String)
+    );
+    expect(createAuthEvent).toHaveBeenCalledWith(
+      member.id,
+      "auth.password_reset.success",
+      "success",
+      undefined,
+      expect.any(String),
+      expect.any(String),
+      expect.any(String)
+    );
+    expect(JSON.stringify((createAuthEvent as any).mock.calls)).not.toContain(requested.body.devOtp);
   });
 
   it("returns dev OTPs only for known accounts in development", async () => {
