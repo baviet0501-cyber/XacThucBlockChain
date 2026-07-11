@@ -9,7 +9,7 @@ Mục tiêu cụ thể:
 - Tài khoản không có ZK factor active đăng nhập bằng password và nhận session `1/1`.
 - Tài khoản có factor active chọn đúng một protocol khi đăng nhập: ZKPass hoặc zkAuth; không có thứ tự hay chuỗi hai proof.
 - Factor đầu tiên tạo `WalletBinding`; factor thứ hai và mọi revoke phải chứng minh cùng địa chỉ MetaMask đã bind.
-- ZKPass derive secret từ passphrase ở browser. Passphrase và secret không được gửi đến API; zkAuth tree/TOTP material cũng ở browser.
+- ZKPass dùng UID opaque do API sinh và secret ngẫu nhiên do browser sinh. ZKPass payload và zkAuth tree được mã hóa riêng bằng MetaMask; API chỉ lưu ciphertext.
 - Strict mode dùng metadata enroll công khai đã xác thực, một giao dịch registry theo factor, và receipt trước khi API xác nhận state.
 - Password reset dùng OTP một lần; không còn wallet recovery, recovery code, hay rebind route.
 - Có kiểm thử tự động, manual MetaMask/testnet, reconciliation, và tài liệu threat model trung thực.
@@ -44,7 +44,8 @@ Password đúng không bypass factor active, nhưng cũng không yêu cầu cả
 ```text
 authenticated user
   -> authenticated enrollment metadata
-  -> MetaMask SIWE proof (enroll hoặc revoke)
+  -> MetaMask SIWE proof (enroll, revoke hoặc login)
+  -> MetaMask eth_decrypt cho factor được chọn
   -> ZKPass: register commitment OR zkAuth: set Merkle root
   -> transaction receipt + API validation
   -> factor-specific active/revoked state
@@ -58,7 +59,7 @@ authenticated user
 ### 3.3. Ranh giới API và contract
 
 - API/database giữ password hash, session, `WalletBinding`, public commitment/root, factor lifecycle, receipt metadata, reset-OTP hash, và audit event.
-- Browser/MetaMask giữ private key, ZKPass passphrase/secret, zkAuth tree/TOTP material, witness, và dữ liệu proving tạm thời.
+- Browser/MetaMask giữ private key, plaintext ZKPass UID/secret, zkAuth tree/TOTP material, witness, và dữ liệu proving tạm thời; API chỉ giữ ciphertext.
 - Registry chỉ key dữ liệu theo wallet caller (`msg.sender`) và không biết `WalletBinding`. API mới enforce SIWE proof và binding cho action của người dùng.
 - `CommitmentRegistry.revoke` và `MerkleRootRegistry.revokeRoot` cho phép wallet của record hoặc contract owner revoke một record của bất kỳ wallet nào. Owner authority là quyền quản trị on-chain, không phải recovery/rebind.
 - `AuthAuditTrail` neo public audit hash; không thay thế Groth16 verification ở API.
@@ -72,7 +73,7 @@ authenticated user
 ## 4. Triển khai
 
 1. TypeScript npm workspace: React/Vite, Express/Prisma, Hardhat/Solidity, circom/snarkjs.
-2. Browser: password login/factor picker, ZKPass passphrase-derived proof, zkAuth local tree/QR/proof, và password-reset UI.
+2. Browser: password login/factor picker, SIWE + MetaMask decrypt, ZKPass generated-secret proof, zkAuth encrypted tree/QR/proof, và password-reset UI.
 3. API: password auth, OTP reset, wallet challenge, independent factor enroll/revoke, receipt validation, và ZK verification.
 4. Contracts: wallet-scoped commitment/root registries và audit trail.
 5. Security controls: schema validation, body limits, rate limit, one-time token, fail-closed strict mode, và sanitized logging.
@@ -85,14 +86,14 @@ authenticated user
 - Login có factor active trả factor picker; mỗi lần verify chỉ chấp nhận một factor đã chọn.
 - SIWE đúng/sai domain, URI, wallet, chain, expiry, purpose, request context, và replay.
 - Factor đầu tiên bind wallet; factor sau hoặc revoke với wallet khác bị từ chối.
-- ZKPass passphrase/secret và zkAuth tree không xuất hiện trong request API.
+- Decrypted ZKPass secret và zkAuth tree không xuất hiện trong request API; ciphertext envelope được phép xuất hiện.
 - ZKPass/zkAuth strict enrollment kiểm tra registry transaction và receipt riêng theo factor.
 - Revoke độc lập từng factor; owner authority của registry được kiểm thử ở contract layer.
 - Password reset OTP một lần, giới hạn attempt, không enumeration, revoke session, và recovery/rebind routes trả `404`.
 
 ### 5.2. Manual MetaMask/browser
 
-Các mục `PENDING MANUAL` gồm: password-only login, factor picker, ZKPass-only login, zkAuth-only login, QR scan, wrong passphrase/TOTP/tree, account/network change, từng registry transaction/receipt, revoke độc lập, và password-reset OTP delivery.
+Các mục `PENDING MANUAL` gồm: password-only login, factor picker, ZKPass-only login, zkAuth-only login, SIWE/decrypt prompts, QR scan, wrong wallet/TOTP/tree, account/network change, từng registry transaction/receipt, revoke độc lập, và password-reset OTP delivery.
 
 ### 5.3. Manual testnet strict
 
@@ -109,7 +110,7 @@ Ghi contract address, transaction hash, explorer screenshot, receipt/block/gas, 
 ## 7. Hạn chế và threat model
 
 - Mất wallet đã bind không có rebind path trong prototype hiện tại.
-- Passphrase/secret ZKPass và zkAuth tree là client-local; mất tree cần re-enroll zkAuth trên thiết bị đó.
+- Ciphertext ZKPass và zkAuth được lưu trên API nhưng chỉ đúng MetaMask mới giải mã được; mất bound wallet không có rebind path trong phạm vi hiện tại.
 - Tree zkAuth có 256 bước 30 giây; cần re-enroll khi hết epoch.
 - Groth16 verifier nằm ở API; registry on-chain chỉ quản lý public state và ownership.
 - Browser WASM/zkey proving có chi phí bandwidth, CPU, và RAM đáng kể; cần benchmark thật trước production.

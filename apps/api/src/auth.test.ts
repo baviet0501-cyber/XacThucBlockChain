@@ -23,7 +23,6 @@ vi.mock("./db/prisma.js", () => ({
     authEvent: { create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), count: vi.fn(), groupBy: vi.fn() },
     auditAnchor: { create: vi.fn(), upsert: vi.fn() },
     contractState: { findMany: vi.fn() },
-    merkleTreeCache: { upsert: vi.fn() },
   },
 }));
 

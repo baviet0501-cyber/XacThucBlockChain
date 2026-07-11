@@ -1,0 +1,43 @@
+import type { Request } from "express";
+import { AppError } from "@blockchain-mfa/shared";
+import { config } from "../config.js";
+import { prisma } from "../db/prisma.js";
+import { sha256Hex } from "../security.js";
+import { getStore } from "../store.js";
+import { verifyWalletProof, walletProofStoreKey } from "../wallet-tokens.js";
+
+export async function consumeLoginWalletProof(args: {
+  token: string;
+  challengeId: string;
+  userId: string;
+  walletBindingId: string | null;
+  req: Request;
+}): Promise<void> {
+  let proof;
+  try {
+    proof = verifyWalletProof(args.token, "login");
+  } catch {
+    throw new AppError("AUTH_001", 401, "Valid login wallet proof required");
+  }
+  const ipHash = sha256Hex(args.req.ip ?? "unknown");
+  const userAgentHash = sha256Hex(args.req.get("user-agent") ?? "unknown");
+  if (
+    proof.userId !== args.userId || proof.mfaChallengeId !== args.challengeId ||
+    proof.ipHash !== ipHash || proof.userAgentHash !== userAgentHash
+  ) {
+    throw new AppError("AUTH_004", 403, "Wallet login proof context mismatch");
+  }
+  if (!args.walletBindingId) {
+    throw new AppError("FACTOR_003", 403, "Selected factor is not wallet-bound");
+  }
+  const binding = await prisma.walletBinding.findUnique({ where: { id: args.walletBindingId } });
+  if (
+    !binding || binding.userId !== args.userId || binding.status !== "active" ||
+    binding.address !== proof.address || binding.chainId !== config.chainId
+  ) {
+    throw new AppError("AUTH_004", 409, "Wallet binding does not match this factor login");
+  }
+  if (!await getStore().take(walletProofStoreKey(proof.jti))) {
+    throw new AppError("AUTH_001", 401, "Wallet login proof expired or consumed");
+  }
+}

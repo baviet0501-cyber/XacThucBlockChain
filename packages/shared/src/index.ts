@@ -19,6 +19,7 @@ export enum FactorStatus {
   PendingChainConfirm = "pending_chain_confirm",
   PendingRevoke = "pending_revoke",
   ChainFailed = "chain_failed",
+  UpgradeRequired = "upgrade_required",
   Active = "active",
   Revoked = "revoked",
 }
@@ -110,6 +111,12 @@ export interface ZkProofData {
   pi_b: [[string, string], [string, string]];
   pi_c: [string, string];
   pub_signals: string[];
+}
+
+export interface EncryptedFactorEnvelope {
+  ciphertext: string;
+  scheme: "x25519-xsalsa20-poly1305";
+  version: 1;
 }
 
 export interface MerkleProofData {
@@ -216,15 +223,15 @@ export interface ZkPassEnrollRequest {
   walletProofToken: string;
   enrollmentId: string;
   proof: ZkProofData;
+  credentialEnvelope: EncryptedFactorEnvelope;
   chainTxHash?: string;
 }
 
-export interface ZkPassEnrollmentChallengeRequest {
-  uid: string;
-}
+export type ZkPassEnrollmentChallengeRequest = Record<string, never>;
 
 export interface ZkPassEnrollmentChallengeResponse {
   enrollmentId: string;
+  uid: string;
   nonce: string;
   expiresAt: string;
 }
@@ -235,6 +242,7 @@ export interface ZkAuthEnrollRequest {
   circuitVersion: string;
   verifierAddress?: string;
   walletProofToken: string;
+  credentialEnvelope: EncryptedFactorEnvelope;
   chainTxHash?: string;
 }
 
@@ -260,6 +268,8 @@ export interface EnrollmentMetadataResponse {
 export interface ZkPassChallengeResponse {
   nonce: string;
   uid: string;
+  commitment: string;
+  credentialEnvelope: EncryptedFactorEnvelope;
   provingKeyURI: string;
   circuitWasmURI: string;
   expiresAt: string;
@@ -269,6 +279,8 @@ export interface ZkAuthChallengeResponse {
   nonce: string;
   timestep: number;
   merkleRoot: string;
+  baseStep: number;
+  credentialEnvelope: EncryptedFactorEnvelope;
   expiresAt: string;
 }
 
@@ -285,26 +297,28 @@ export interface ZkAuthConfirmRequest {
 }
 
 export interface ZkPassChallengeRequest {
-  uid: string;
   challengeId: string;
+  factorId: string;
+  walletProofToken: string;
 }
 
 export interface ZkAuthChallengeRequest {
   challengeId: string;
   factorId: string;
+  walletProofToken: string;
 }
 
-export type WalletChallengePurpose = "enroll" | "revoke";
+export type WalletChallengePurpose = "enroll" | "revoke" | "login";
 
-export interface WalletChallengeRequest {
-  address: string;
-  purpose: WalletChallengePurpose;
-}
+export type WalletChallengeRequest =
+  | { address: string; purpose: "enroll" | "revoke" }
+  | { address: string; purpose: "login"; mfaChallengeId: string };
 
 export interface WalletChallengeResponse {
   challengeId: string;
   address: string;
   purpose: WalletChallengePurpose;
+  chainId: number;
   message: string;
   expiresAt: string;
 }
@@ -319,6 +333,7 @@ export interface VerifyWalletChallengeResponse {
   walletProofToken: string;
   purpose: WalletChallengePurpose;
   address: string;
+  mfaChallengeId?: string;
 }
 
 // ─── Response Types ─────────────────────────────────
@@ -328,6 +343,7 @@ export type LoginResponse =
       status: "requires_mfa";
       challengeId: string;
       factors: FactorInfo[];
+      walletChainId: number;
       expiresAt: string;
     }
   | {

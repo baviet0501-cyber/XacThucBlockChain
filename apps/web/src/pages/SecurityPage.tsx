@@ -133,6 +133,8 @@ export function SecurityPage() {
         return "security.statusPendingRevoke";
       case "chain_failed":
         return "security.statusChainFailed";
+      case "upgrade_required":
+        return "security.statusUpgradeRequired";
       default:
         return "security.statusRevoked";
     }
@@ -159,6 +161,8 @@ export function SecurityPage() {
         return "security.statusHint.pending_revoke";
       case "chain_failed":
         return "security.statusHint.chain_failed";
+      case "upgrade_required":
+        return "security.statusHint.upgrade_required";
       default:
         return null;
     }
@@ -166,6 +170,8 @@ export function SecurityPage() {
 
   const activeCount = factors.filter((f) => f.status === "active").length;
   const failedFactors = factors.filter((f) => f.status === "chain_failed");
+  const upgradeFactors = factors.filter((f) => f.status === "upgrade_required");
+  const blocksEnrollment = (type: "zk_passwordless" | "zk_totp") => upgradeFactors.some((factor) => factor.type === type);
   const getEnrollRoute = (factor: FactorInfo) => factor.type === "zk_totp" ? "/enroll/zkauth" : "/enroll/zkpass";
 
   return (
@@ -219,6 +225,31 @@ export function SecurityPage() {
         </Card>
       )}
 
+      {upgradeFactors.length > 0 && (
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>Security upgrade required</CardTitle>
+              <CardDescription>Revoke each legacy on-chain record with the bound MetaMask wallet before enrolling its encrypted replacement.</CardDescription>
+            </div>
+            <Badge variant="danger" dot size="sm">{upgradeFactors.length}</Badge>
+          </CardHeader>
+          <div className="space-y-3">
+            {upgradeFactors.map((factor) => (
+              <div key={`upgrade-${factor.id}`} className="flex items-center justify-between rounded-xl border border-danger-200 bg-danger-50/60 p-4 dark:border-danger-500/20 dark:bg-danger-500/5">
+                <div>
+                  <p className="text-sm font-semibold text-text">{factor.label || factor.type}</p>
+                  <p className="mt-1 text-caption text-text-muted">The previous factor has no wallet-encrypted credential envelope and cannot be used to sign in.</p>
+                </div>
+                <Button variant="danger" size="sm" loading={revoking === factor.id} onClick={() => handleRevoke(factor.id)}>
+                  <Trash2 className="h-3.5 w-3.5" /> Revoke legacy factor
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
       {/* Factors */}
       <Card>
         <CardHeader>
@@ -229,8 +260,8 @@ export function SecurityPage() {
             </CardDescription>
           </div>
           <div className="flex gap-2">
-            <Button size="sm" onClick={() => navigate("/enroll/zkpass")}><Plus className="h-3.5 w-3.5" /> ZKPass</Button>
-            <Button size="sm" variant="secondary" onClick={() => navigate("/enroll/zkauth")}><Plus className="h-3.5 w-3.5" /> zkAuth</Button>
+            <Button size="sm" disabled={blocksEnrollment("zk_passwordless")} onClick={() => navigate("/enroll/zkpass")}><Plus className="h-3.5 w-3.5" /> ZKPass</Button>
+            <Button size="sm" variant="secondary" disabled={blocksEnrollment("zk_totp")} onClick={() => navigate("/enroll/zkauth")}><Plus className="h-3.5 w-3.5" /> zkAuth</Button>
           </div>
         </CardHeader>
 

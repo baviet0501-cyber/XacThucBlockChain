@@ -107,21 +107,23 @@ export function createWalletOperation(
 
 export async function authorizeWallet(
   provider: Eip1193Provider,
-  purpose: "enroll" | "revoke",
+  purpose: "enroll" | "revoke" | "login",
   requiredChainId?: number,
   options: {
     onAbort?: (error: Error) => void;
     onOperation?: (operation: WalletOperation) => void;
+    mfaChallengeId?: string;
   } = {}
 ) {
   const session = await connectMetaMask(provider, requiredChainId);
   const operation = createWalletOperation(provider, session.account, requiredChainId, options.onAbort);
   options.onOperation?.(operation);
   try {
-    const challenge = await operation.run(() => walletProofApi.createChallenge({
-      address: session.account,
-      purpose,
-    }));
+    if (purpose === "login" && !options.mfaChallengeId) throw new Error("MFA challenge ID is required for wallet login");
+    const challengeRequest = purpose === "login"
+      ? { address: session.account, purpose, mfaChallengeId: options.mfaChallengeId! } as const
+      : { address: session.account, purpose } as const;
+    const challenge = await operation.run(() => walletProofApi.createChallenge(challengeRequest));
     const signature = await operation.run(() => signSiweMessage(provider, session.account, challenge.message, requiredChainId));
     const verified = await operation.run(() => walletProofApi.verifyChallenge({
       challengeId: challenge.challengeId,

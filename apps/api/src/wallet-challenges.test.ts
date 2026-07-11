@@ -5,6 +5,7 @@ const configuredChain = vi.hoisted(() => ({ id: 300 }));
 vi.mock("./db/prisma.js", () => ({
   prisma: {
     session: { findFirst: vi.fn() },
+    mfaChallenge: { findUnique: vi.fn() },
     walletBinding: { findUnique: vi.fn() },
   },
 }));
@@ -58,9 +59,17 @@ describe("independent factor wallet challenges", () => {
       revokedAt: null,
       expiresAt: new Date(Date.now() + 60_000),
     });
+    (prisma.mfaChallenge.findUnique as any).mockResolvedValue({
+      id: "550e8400-e29b-41d4-a716-446655440000",
+      userId: "user-1",
+      status: "pending",
+      ipHash: sha256Hex("::ffff:127.0.0.1"),
+      userAgentHash: sha256Hex(userAgent),
+      expiresAt: new Date(Date.now() + 60_000),
+    });
     (prisma.walletBinding.findUnique as any).mockImplementation(async ({ where }: any) => {
       if (where.userId === "user-1" || where.address === account.address.toLowerCase()) {
-        return { id: "binding-1", userId: "user-1", address: account.address.toLowerCase(), status: "active" };
+        return { id: "binding-1", userId: "user-1", address: account.address.toLowerCase(), chainId: 300, status: "active" };
       }
       return null;
     });
@@ -113,7 +122,29 @@ describe("independent factor wallet challenges", () => {
     expect(challenge.body.message).toContain("wallet:revoke");
   });
 
-  it.each(["bind", "login", "rebind"])("does not retain the %s challenge alias", async (purpose) => {
+  it("issues a login-scoped proof tied to the pending MFA challenge", async () => {
+    const mfaChallengeId = "550e8400-e29b-41d4-a716-446655440000";
+    const challenge = await request(app)
+      .post("/v1/wallet/challenges")
+      .set("User-Agent", userAgent)
+      .send({ address: account.address, purpose: "login", mfaChallengeId });
+
+    expect(challenge.status).toBe(201);
+    expect(challenge.body).toMatchObject({ purpose: "login", chainId: 300 });
+    expect(challenge.body.message).toContain("wallet:login");
+    const signature = await account.signMessage({ message: challenge.body.message });
+
+    const verified = await request(app)
+      .post("/v1/wallet/challenges/verify")
+      .set("User-Agent", userAgent)
+      .send({ challengeId: challenge.body.challengeId, address: account.address, signature });
+
+    expect(verified.status).toBe(200);
+    const proof = verifyWalletProof(verified.body.walletProofToken, "login");
+    expect(proof).toMatchObject({ userId: "user-1", mfaChallengeId });
+  });
+
+  it.each(["bind", "rebind"])("does not retain the %s challenge alias", async (purpose) => {
     const response = await request(app)
       .post("/v1/wallet/challenges")
       .set("Authorization", `Bearer ${accessToken}`)

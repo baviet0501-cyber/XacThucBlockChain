@@ -10,11 +10,10 @@ vi.mock("./db/prisma.js", () => {
     authEvent: { create: vi.fn(), update: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), count: vi.fn(), groupBy: vi.fn() },
     auditAnchor: { create: vi.fn(), upsert: vi.fn() },
     contractState: { findMany: vi.fn() },
-    merkleTreeCache: { upsert: vi.fn() },
     walletBinding: { findUnique: vi.fn() },
+    factorCredentialEnvelope: { findUnique: vi.fn(), upsert: vi.fn(), deleteMany: vi.fn() },
     recoveryCode: { createMany: vi.fn(), findMany: vi.fn(), update: vi.fn() },
     credential: { findFirst: vi.fn() },
-    walletCredentialBundle: { deleteMany: vi.fn() },
   };
   return { prisma };
 });
@@ -87,6 +86,7 @@ import { createApp } from "./app.js";
 import { prisma } from "./db/prisma.js";
 import { hashPassword, sha256Hex } from "./security.js";
 import { getStore } from "./store.js";
+import { mintWalletProof, verifyWalletProof, walletProofStoreKey } from "./wallet-tokens.js";
 import { verifyZKPassProof } from "./zkp/passwordless.js";
 import { verifyZkAuthGroth16Proof } from "./zkp/zkauth-proof.js";
 import { chainClient } from "./modules/chain/client.js";
@@ -97,6 +97,16 @@ const zkauthFactorId = "550e8400-e29b-41d4-a716-446655440003";
 const secondZkpassFactorId = "550e8400-e29b-41d4-a716-446655440004";
 const secondZkauthFactorId = "550e8400-e29b-41d4-a716-446655440005";
 const userAgent = "independent-zk-factor-test";
+const encryptedEnvelope = {
+  ciphertext: JSON.stringify({
+    version: "x25519-xsalsa20-poly1305",
+    nonce: "bm9uY2U=",
+    ephemPublicKey: "cHVibGljLWtleQ==",
+    ciphertext: "Y2lwaGVydGV4dA==",
+  }),
+  scheme: "x25519-xsalsa20-poly1305",
+  version: 1,
+};
 
 const proof = {
   pi_a: ["1", "2"] as [string, string],
@@ -145,8 +155,10 @@ describe("independent ZK factor completion", () => {
         userId: user.id,
         type: "zk_passwordless",
         status: "active",
-        label: user.email,
+        label: "ZKPass",
+        zkPassUid: "550e8400-e29b-41d4-a716-446655440099",
         commitment: "123",
+        credentialEnvelope: encryptedEnvelope,
         walletBindingId: binding.id,
         walletBinding: binding,
         createdAt: new Date(),
@@ -158,6 +170,8 @@ describe("independent ZK factor completion", () => {
         status: "active",
         label: "zkAuth-300",
         merkleRoot: "root",
+        zkAuthBaseStep: Math.floor(Date.now() / 30_000) - 1,
+        credentialEnvelope: encryptedEnvelope,
         walletBindingId: binding.id,
         walletBinding: binding,
         createdAt: new Date(),
@@ -182,6 +196,9 @@ describe("independent ZK factor completion", () => {
       Object.values(factors).find((factor: any) => factor.type === where.type && factor.status === "active") ?? null
     );
     (prisma.factor.findUnique as any).mockImplementation(async ({ where }: any) => factors[where.id] ?? null);
+    (prisma.factorCredentialEnvelope.findUnique as any).mockImplementation(async ({ where }: any) =>
+      factors[where.factorId]?.credentialEnvelope ?? null
+    );
     (prisma.walletBinding.findUnique as any).mockImplementation(async ({ where }: any) =>
       where.id === binding.id ? binding : null
     );
@@ -216,6 +233,7 @@ describe("independent ZK factor completion", () => {
     expect(response.body).toMatchObject({
       status: "requires_mfa",
       challengeId,
+      walletChainId: 300,
       factors: [
         { id: zkpassFactorId, type: "zk_passwordless", status: "active" },
         { id: zkauthFactorId, type: "zk_totp", status: "active" },
@@ -224,13 +242,33 @@ describe("independent ZK factor completion", () => {
     return response;
   }
 
+  async function loginWalletProof() {
+    const token = mintWalletProof({
+      purpose: "login",
+      userId: user.id,
+      address: binding.address,
+      challengeId: "550e8400-e29b-41d4-a716-446655440010",
+      mfaChallengeId: challengeId,
+      ipHash: sha256Hex("::ffff:127.0.0.1"),
+      userAgentHash: sha256Hex(userAgent),
+    });
+    const payload = verifyWalletProof(token, "login");
+    await getStore().set(walletProofStoreKey(payload.jti), "1", 60_000);
+    return token;
+  }
+
   async function issueZkpassChallenge() {
     await passwordLogin();
     const response = await request(app)
       .post("/v1/zkpass/challenge")
       .set("User-Agent", userAgent)
-      .send({ challengeId, uid: user.email });
+      .send({ challengeId, factorId: zkpassFactorId, walletProofToken: await loginWalletProof() });
     expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      uid: factors[zkpassFactorId].zkPassUid,
+      commitment: "123",
+      credentialEnvelope: encryptedEnvelope,
+    });
     return response;
   }
 
@@ -239,10 +277,37 @@ describe("independent ZK factor completion", () => {
     const response = await request(app)
       .post("/v1/zkauth/challenge")
       .set("User-Agent", userAgent)
-      .send({ challengeId, factorId: zkauthFactorId });
+      .send({ challengeId, factorId: zkauthFactorId, walletProofToken: await loginWalletProof() });
     expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      merkleRoot: "root",
+      baseStep: factors[zkauthFactorId].zkAuthBaseStep,
+      credentialEnvelope: encryptedEnvelope,
+    });
     return response;
   }
+
+  it("requires and consumes a login wallet proof before returning an encrypted factor envelope", async () => {
+    await passwordLogin();
+    const missing = await request(app)
+      .post("/v1/zkpass/challenge")
+      .set("User-Agent", userAgent)
+      .send({ challengeId, factorId: zkpassFactorId });
+    expect(missing.status).toBe(422);
+
+    const token = await loginWalletProof();
+    const first = await request(app)
+      .post("/v1/zkpass/challenge")
+      .set("User-Agent", userAgent)
+      .send({ challengeId, factorId: zkpassFactorId, walletProofToken: token });
+    const replay = await request(app)
+      .post("/v1/zkpass/challenge")
+      .set("User-Agent", userAgent)
+      .send({ challengeId, factorId: zkpassFactorId, walletProofToken: token });
+
+    expect(first.status).toBe(200);
+    expect(replay.status).toBe(401);
+  });
 
   it("does not overwrite a ZKPass cache challenge from a different request context", async () => {
     const cacheKey = `zkpass:challenge:${challengeId}`;
@@ -252,7 +317,7 @@ describe("independent ZK factor completion", () => {
     const response = await request(app)
       .post("/v1/zkpass/challenge")
       .set("User-Agent", "different-agent")
-      .send({ challengeId, uid: user.email });
+      .send({ challengeId, factorId: zkpassFactorId, walletProofToken: await loginWalletProof() });
 
     expect(response.status).toBe(403);
     expect(await getStore().get(cacheKey)).toBe(cachedChallenge);
@@ -264,7 +329,7 @@ describe("independent ZK factor completion", () => {
     const response = await request(app)
       .post("/v1/zkauth/challenge")
       .set("User-Agent", userAgent)
-      .send({ challengeId, factorId: zkauthFactorId });
+      .send({ challengeId, factorId: zkauthFactorId, walletProofToken: await loginWalletProof() });
 
     expect(response.status).toBe(410);
     expect(await getStore().get(`zkauth:challenge:${challengeId}`)).toBeNull();

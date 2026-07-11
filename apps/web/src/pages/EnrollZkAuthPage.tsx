@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Activity } from "lucide-react";
-import type { EnrollmentMetadataResponse, ZkAuthEnrollRequest, ZkAuthEnrollResponse, ZkProofData } from "@blockchain-mfa/shared";
+import type { EncryptedFactorEnvelope, EnrollmentMetadataResponse, ZkAuthEnrollRequest, ZkAuthEnrollResponse, ZkProofData } from "@blockchain-mfa/shared";
 import { factorApi, zkauthApi } from "../api";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
@@ -8,7 +8,11 @@ import { CodeBlock } from "../components/ui/CodeBlock";
 import { Input } from "../components/ui/Input";
 import { authorizeWallet, injectedMetaMask, registerZkAuthOnChain, type WalletOperation } from "../wallet/mfaFlow";
 import type { Eip1193Provider } from "../wallet/metamask";
-import { saveZkAuthTree } from "../zkp/zkauthStore";
+import {
+  encryptedFactorEnvelope,
+  encryptFactorPayload,
+  getEncryptionPublicKey,
+} from "../wallet/factorEnvelope";
 
 interface WalletAuthorization {
   provider: Eip1193Provider;
@@ -34,6 +38,7 @@ export interface EnrollZkAuthServices {
   authorize(metadata: EnrollmentMetadataResponse): Promise<WalletAuthorization>;
   enrollmentMetadata(): Promise<EnrollmentMetadataResponse>;
   createArtifacts(): Promise<ZkAuthArtifacts>;
+  encrypt(authorization: WalletAuthorization, artifacts: ZkAuthArtifacts): Promise<EncryptedFactorEnvelope>;
   registerOnChain(authorization: WalletAuthorization, metadata: EnrollmentMetadataResponse, merkleRoot: string): Promise<string | undefined>;
   enroll(data: ZkAuthEnrollRequest): Promise<ZkAuthEnrollResponse>;
   buildProof(artifacts: ZkAuthArtifacts, token: string, nonce: string): Promise<{ proof: ZkProofData; timestep: number } | null>;
@@ -47,6 +52,18 @@ const defaultServices: EnrollZkAuthServices = {
     const zkauth = await import("../zkp/zkauth");
     const artifacts = await zkauth.createZkAuthEnrollment();
     return { ...artifacts, qrCode: await zkauth.createQrDataUrl(artifacts.otpauthUri) };
+  },
+  async encrypt({ provider, account, operation }, artifacts) {
+    const publicKey = await operation?.run(() => getEncryptionPublicKey(provider, account))
+      ?? await getEncryptionPublicKey(provider, account);
+    return encryptedFactorEnvelope(encryptFactorPayload(publicKey, {
+      version: 1,
+      factorType: "zk_totp",
+      walletAddress: account,
+      merkleRoot: artifacts.merkleRoot,
+      baseStep: artifacts.baseStep,
+      treeJson: artifacts.treeJson,
+    }));
   },
   registerOnChain({ provider, account, operation }, metadata, merkleRoot) {
     return registerZkAuthOnChain(provider, account, metadata, merkleRoot, operation);
@@ -109,12 +126,14 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
     try {
       let currentConfirmation = confirmation;
       if (!currentConfirmation) {
+        const credentialEnvelope = await services.encrypt(authorization, artifacts);
         const chainTxHash = await services.registerOnChain(authorization, enrollmentMetadata, artifacts.merkleRoot);
         const enrollment = await services.enroll({
           merkleRoot: artifacts.merkleRoot,
           baseStep: artifacts.baseStep,
           circuitVersion: "v1.0.0",
           walletProofToken: authorization.walletProofToken,
+          credentialEnvelope,
           ...(chainTxHash ? { chainTxHash } : {}),
         });
         currentConfirmation = { factorId: enrollment.factorId, nonce: enrollment.confirmationNonce };
@@ -123,7 +142,6 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
       const generated = await services.buildProof(artifacts, token, currentConfirmation.nonce);
       if (!generated) throw new Error("The authenticator code is invalid for this zkAuth tree.");
       await services.confirm({ factorId: currentConfirmation.factorId, timestep: generated.timestep, proof: generated.proof });
-      saveZkAuthTree(artifacts.merkleRoot, artifacts.treeJson);
       setToken("");
       setCompleted(true);
       disposeOperation();

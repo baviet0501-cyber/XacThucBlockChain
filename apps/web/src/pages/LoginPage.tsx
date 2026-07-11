@@ -9,36 +9,57 @@ import { Card } from "../components/ui/Card";
 import { Input } from "../components/ui/Input";
 import { LocaleToggle } from "../components/ui/LocaleToggle";
 import { useI18n } from "../hooks/useI18n";
-import { deriveZkPassSecret } from "../crypto/zkpassSecret";
-import { loadZkAuthTree } from "../zkp/zkauthStore";
+import { authorizeWallet, injectedMetaMask, type WalletOperation } from "../wallet/mfaFlow";
+import type { Eip1193Provider } from "../wallet/metamask";
+import {
+  decryptZkAuthEnvelope,
+  decryptZkPassEnvelope,
+  type ZkAuthFactorPayload,
+  type ZkPassFactorPayload,
+} from "../wallet/factorEnvelope";
 
 type ZkPassProofInput = Pick<ZkPassChallengeResponse, "uid" | "nonce">;
 type ZkAuthProofInput = Pick<ZkAuthChallengeResponse, "merkleRoot" | "nonce" | "timestep">;
 
 export interface IndependentLoginServices {
   login(data: LoginRequest): Promise<LoginResponse>;
-  zkpassChallenge(data: { uid: string; challengeId: string }): Promise<ZkPassChallengeResponse>;
+  authorize(challengeId: string, chainId: number): Promise<{ provider: Eip1193Provider; account: string; walletProofToken: string; operation?: WalletOperation }>;
+  zkpassChallenge(data: { challengeId: string; factorId: string; walletProofToken: string }): Promise<ZkPassChallengeResponse>;
   zkpassVerify(data: { challengeId: string; factorId: string; proof: ZkProofData }): Promise<FactorAuthenticationResponse>;
-  zkauthChallenge(data: { challengeId: string; factorId: string }): Promise<ZkAuthChallengeResponse>;
+  zkauthChallenge(data: { challengeId: string; factorId: string; walletProofToken: string }): Promise<ZkAuthChallengeResponse>;
   zkauthVerify(data: { challengeId: string; factorId: string; timestep: number; proof: ZkProofData }): Promise<FactorAuthenticationResponse>;
-  buildZkPassProof(input: ZkPassProofInput, passphrase: string): Promise<ZkProofData>;
-  buildZkAuthProof(input: ZkAuthProofInput, token: string): Promise<{ proof: ZkProofData; timestep: number } | null>;
+  decryptZkPass(provider: Eip1193Provider, account: string, challenge: ZkPassChallengeResponse): Promise<ZkPassFactorPayload>;
+  decryptZkAuth(provider: Eip1193Provider, account: string, challenge: ZkAuthChallengeResponse): Promise<ZkAuthFactorPayload>;
+  buildZkPassProof(input: ZkPassProofInput, secret: string): Promise<ZkProofData>;
+  buildZkAuthProof(input: ZkAuthProofInput, token: string, treeJson: string): Promise<{ proof: ZkProofData; timestep: number } | null>;
 }
 
 const defaultServices: IndependentLoginServices = {
   login: authApi.login,
+  authorize: (challengeId, chainId) => authorizeWallet(injectedMetaMask(), "login", chainId, { mfaChallengeId: challengeId }),
   zkpassChallenge: zkpassApi.createChallenge,
   zkpassVerify: zkpassApi.verify,
   zkauthChallenge: zkauthApi.createChallenge,
   zkauthVerify: zkauthApi.verify,
-  async buildZkPassProof({ uid, nonce }, passphrase) {
-    const secret = await deriveZkPassSecret(uid, passphrase);
+  async decryptZkPass(provider, account, challenge) {
+    const payload = await decryptZkPassEnvelope(provider, account, challenge.credentialEnvelope.ciphertext);
+    if (payload.uid !== challenge.uid || payload.commitment !== challenge.commitment) {
+      throw new Error("Decrypted ZKPass payload does not match the selected factor");
+    }
+    return payload;
+  },
+  async decryptZkAuth(provider, account, challenge) {
+    const payload = await decryptZkAuthEnvelope(provider, account, challenge.credentialEnvelope.ciphertext);
+    if (payload.merkleRoot !== challenge.merkleRoot || payload.baseStep !== challenge.baseStep) {
+      throw new Error("Decrypted zkAuth payload does not match the selected factor");
+    }
+    return payload;
+  },
+  async buildZkPassProof({ uid, nonce }, secret) {
     const zkp = await import("../zkp");
     return zkp.generateRealZKPassProof(uid, nonce, secret);
   },
-  async buildZkAuthProof(challenge, token) {
-    const treeJson = loadZkAuthTree(challenge.merkleRoot);
-    if (!treeJson) throw new Error("This browser does not have the local zkAuth tree. Re-enroll zkAuth on this device.");
+  async buildZkAuthProof(challenge, token, treeJson) {
     const zkauth = await import("../zkp/zkauth");
     return zkauth.generateZkAuthProofFromTree(treeJson, token, challenge);
   },
@@ -69,7 +90,7 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
   const [challengeId, setChallengeId] = useState<string | null>(null);
   const [factors, setFactors] = useState<FactorInfo[]>([]);
   const [selectedFactorId, setSelectedFactorId] = useState("");
-  const [zkPassphrase, setZkPassphrase] = useState("");
+  const [walletChainId, setWalletChainId] = useState<number | null>(null);
   const [totp, setTotp] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -97,6 +118,7 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
       const activeZkFactors = result.factors.filter((factor) => factor.status === "active" && isZkFactor(factor));
       if (!activeZkFactors.length) throw new Error("No active ZK factor is available for this account.");
       setChallengeId(result.challengeId);
+      setWalletChainId(result.walletChainId);
       setFactors(activeZkFactors);
       setSelectedFactorId(activeZkFactors[0].id);
     } catch (cause) {
@@ -108,20 +130,26 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
 
   const verifySelectedFactor = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!challengeId || !selectedFactor) return;
+    if (!challengeId || !selectedFactor || walletChainId === null) return;
     setLoading(true);
     setError("");
+    let authorization: Awaited<ReturnType<IndependentLoginServices["authorize"]>> | undefined;
+    let result: FactorAuthenticationResponse | undefined;
     try {
+      authorization = await services.authorize(challengeId, walletChainId);
+      const runWithWallet = <T,>(work: () => Promise<T>) => authorization?.operation?.run(work) ?? work();
       if (selectedFactor.type === "zk_passwordless") {
-        const challenge = await services.zkpassChallenge({ uid: email, challengeId });
-        const proof = await services.buildZkPassProof(challenge, zkPassphrase);
-        complete(await services.zkpassVerify({ challengeId, factorId: selectedFactor.id, proof }));
+        const challenge = await runWithWallet(() => services.zkpassChallenge({ challengeId, factorId: selectedFactor.id, walletProofToken: authorization!.walletProofToken }));
+        const payload = await runWithWallet(() => services.decryptZkPass(authorization!.provider, authorization!.account, challenge));
+        const proof = await runWithWallet(() => services.buildZkPassProof(challenge, payload.secret));
+        result = await runWithWallet(() => services.zkpassVerify({ challengeId, factorId: selectedFactor.id, proof }));
       } else {
         if (!/^\d{6}$/.test(totp)) throw new Error("Enter a six-digit authenticator code.");
-        const challenge = await services.zkauthChallenge({ challengeId, factorId: selectedFactor.id });
-        const generated = await services.buildZkAuthProof(challenge, totp);
+        const challenge = await runWithWallet(() => services.zkauthChallenge({ challengeId, factorId: selectedFactor.id, walletProofToken: authorization!.walletProofToken }));
+        const payload = await runWithWallet(() => services.decryptZkAuth(authorization!.provider, authorization!.account, challenge));
+        const generated = await runWithWallet(() => services.buildZkAuthProof(challenge, totp, payload.treeJson));
         if (!generated) throw new Error("The authenticator code is invalid for this zkAuth tree.");
-        complete(await services.zkauthVerify({
+        result = await runWithWallet(() => services.zkauthVerify({
           challengeId,
           factorId: selectedFactor.id,
           timestep: generated.timestep,
@@ -131,8 +159,10 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
     } catch (cause) {
       setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : "Verification failed"));
     } finally {
+      authorization?.operation?.dispose();
       setLoading(false);
     }
+    if (result) complete(result);
   };
 
   if (challengeId && selectedFactor) {
@@ -166,7 +196,6 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
                   onClick={() => {
                     setSelectedFactorId(factor.id);
                     setError("");
-                    setZkPassphrase("");
                     setTotp("");
                   }}
                 >
@@ -177,14 +206,9 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
           )}
           <form className="space-y-4" onSubmit={verifySelectedFactor}>
             {isZkPass ? (
-              <Input
-                label="ZKPass passphrase"
-                type="password"
-                value={zkPassphrase}
-                onChange={(event) => setZkPassphrase(event.target.value)}
-                required
-                hint="Derived locally and never sent to the API."
-              />
+              <p className="rounded-lg border border-border-default bg-surface-card-hover p-3 text-sm text-text-muted">
+                MetaMask will unlock the encrypted ZKPass secret for this sign-in.
+              </p>
             ) : (
               <Input
                 label="Authenticator code"

@@ -7,6 +7,7 @@ import { wrap } from "../middleware/async.js";
 import { sha256Hex } from "../security.js";
 import { getStore } from "../store.js";
 import { beginMfaProofAttempt, completeMfaChallenge } from "./mfa-completion.js";
+import { consumeLoginWalletProof } from "./mfa-wallet.js";
 import {
   AppError,
   ChallengeStatus,
@@ -20,9 +21,10 @@ import {
 } from "../zkp/passwordless.js";
 
 const challengeSchema = z.object({
-  uid: z.string(),
   challengeId: z.string().uuid(),
-});
+  factorId: z.string().uuid(),
+  walletProofToken: z.string().min(1).max(4096),
+}).strict();
 
 const verifyProofSchema = z.object({
   challengeId: z.string().uuid(),
@@ -43,7 +45,7 @@ export function registerZKPassRoutes(router: Router): Router {
   router.post(
     "/zkpass/challenge",
     wrap(async (req, res) => {
-      const { uid, challengeId } = challengeSchema.parse(req.body);
+      const { challengeId, factorId, walletProofToken } = challengeSchema.parse(req.body);
 
       // Verify the challenge exists
       const challenge = await prisma.mfaChallenge.findUnique({
@@ -76,16 +78,25 @@ export function registerZKPassRoutes(router: Router): Router {
       const factor = await prisma.factor.findFirst({
         where: {
           userId: challenge.userId,
+          id: factorId,
           type: FactorType.ZkPasswordless,
           status: FactorStatus.Active,
         },
+        include: { credentialEnvelope: true },
       });
 
-      if (!factor || !factor.commitment) {
+      if (!factor || !factor.commitment || !factor.zkPassUid || !factor.credentialEnvelope) {
         throw new AppError("FACTOR_001", 404, "ZKPass factor not found");
       }
+      await consumeLoginWalletProof({
+        token: walletProofToken,
+        challengeId,
+        userId: challenge.userId,
+        walletBindingId: factor.walletBindingId,
+        req,
+      });
 
-      const canonicalUid = factor.label || uid.trim().toLowerCase();
+      const canonicalUid = factor.zkPassUid;
 
       // Generate a fresh nonce
       const nonce = generateNonce();
@@ -101,6 +112,12 @@ export function registerZKPassRoutes(router: Router): Router {
       res.json({
         nonce,
         uid: canonicalUid,
+        commitment: factor.commitment,
+        credentialEnvelope: {
+          ciphertext: factor.credentialEnvelope.ciphertext,
+          scheme: factor.credentialEnvelope.scheme,
+          version: factor.credentialEnvelope.version,
+        },
         provingKeyURI: "/zkp/passwordless_final.zkey",
         circuitWasmURI: "/zkp/passwordless.wasm",
         expiresAt: new Date(

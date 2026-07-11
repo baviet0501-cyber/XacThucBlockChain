@@ -6,11 +6,11 @@ Prototype MFA that lets an account use independent ZKPass and zkAuth factors wit
 
 1. Register with email, display name, and password only. Registration neither connects MetaMask nor creates a factor.
 2. A password login for an account with no active ZK factor returns an application session with `factorsUsed: 1` and `factorsRequired: 1`.
-3. If one or more ZK factors are active, password verification returns the active-factor list and a short-lived challenge. The user chooses exactly one protocol, either ZKPass or zkAuth, and completes that one proof to obtain the application session. The protocols are not ordered or chained.
+3. If one or more ZK factors are active, password verification returns the active-factor list and a short-lived challenge. The user chooses exactly one protocol, signs a login-scoped SIWE challenge with the bound MetaMask wallet, decrypts that factor's ciphertext with `eth_decrypt`, and completes that one ZK proof. The protocols are not ordered or chained.
 
 ## Wallet-bound independent factors
 
-Users must be authenticated before enrolling or revoking a factor. MetaMask signs a single-use SIWE proof scoped to `enroll` or `revoke`.
+MetaMask signs single-use SIWE proofs scoped to `enroll`, `revoke`, or a pending password-login MFA challenge.
 
 - The first ZKPass or zkAuth enrollment creates the account's MetaMask binding.
 - A later enrollment or either factor's revocation must prove control of that same address; another address is rejected.
@@ -18,7 +18,9 @@ Users must be authenticated before enrolling or revoking a factor. MetaMask sign
 - ZKPass owns a wallet-scoped commitment in `CommitmentRegistry`; zkAuth owns a wallet-scoped Merkle root in `MerkleRootRegistry`.
 - Each factor has its own lifecycle. Revoking ZKPass does not revoke zkAuth, and revoking zkAuth does not revoke ZKPass.
 
-ZKPass derives its secret from the passphrase in the browser. Enrollment uses an authenticated, short-lived, single-use server nonce; the browser returns the Groth16 proof and public values, never the passphrase or derived secret. Keep the passphrase private because it is needed locally for a later ZKPass proof. zkAuth likewise keeps its tree material in the browser for future proofs.
+ZKPass enrollment has no UID or passphrase input. The API creates an opaque UUID and the browser creates a random BN254 secret, proves the resulting commitment, and encrypts the UID/secret payload for the bound MetaMask account. zkAuth encrypts its validated tree payload the same way. The API stores one opaque `x25519-xsalsa20-poly1305` ciphertext per factor and cannot decrypt it; plaintext exists only in browser memory while enrolling or signing in.
+
+The encryption boundary is MetaMask-specific and uses the deprecated `eth_getEncryptionPublicKey` and `eth_decrypt` RPC methods. Unsupported wallets fail closed; the application never falls back to a passphrase or plaintext browser storage.
 
 ## Strict blockchain enrollment
 
@@ -53,7 +55,7 @@ The request response exposes `devOtp` only in development. This is a temporary l
 
 ## Development
 
-Requirements: Node.js 20+, PostgreSQL 14+, and MetaMask only when enrolling or revoking a ZK factor. Strict blockchain checks additionally require a funded wallet on the configured network.
+Requirements: Node.js 20+, PostgreSQL 14+, and a MetaMask version that supports the encryption RPCs for enrolling, revoking, and using a ZK factor. Strict blockchain checks additionally require a funded wallet on the configured network.
 
 ```bash
 npm install
@@ -63,7 +65,7 @@ npm run db:migrate
 npm run dev
 ```
 
-Do not commit `.env` files, private keys, wallet mnemonics, passwords, ZKPass passphrases, ZK secrets, OTPs, or plaintext zkAuth trees.
+Do not commit `.env` files, private keys, wallet mnemonics, passwords, decrypted ZK secrets, OTPs, or plaintext zkAuth trees.
 
 ## Verification
 

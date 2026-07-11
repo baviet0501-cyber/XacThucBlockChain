@@ -21,22 +21,22 @@ Both factors are optional and can be enrolled separately from the authenticated 
 
 ### ZKPass
 
-1. While authenticated, choose Enroll ZKPass and enter a passphrase. Explain that the passphrase-derived secret stays in this browser and is never sent to the API.
-2. The browser requests authenticated public enrollment metadata, obtains a one-time MetaMask SIWE enrollment proof, and derives the commitment locally.
+1. While authenticated, choose Enroll ZKPass. Confirm that there are no UID or passphrase fields.
+2. The API creates an opaque UID; the browser creates a random secret, obtains a one-time MetaMask SIWE enrollment proof, derives the commitment, and encrypts the UID/secret payload for MetaMask.
 3. In strict mode, sign the single `CommitmentRegistry.register` transaction. Wait for its successful receipt, then submit the transaction hash with the ZKPass enrollment request.
-4. Show the active ZKPass factor. Capture the registry address, transaction hash, receipt status, `gasUsed`, and public commitment/UID hash; do not capture the passphrase or secret.
+4. Show the active ZKPass factor and server-side ciphertext record. Capture the registry address, transaction hash, receipt status, `gasUsed`, and public commitment/UID hash; do not capture decrypted payloads.
 
 ### zkAuth
 
 1. While authenticated, choose Enroll zkAuth using the same bound MetaMask address.
-2. The browser requests authenticated public enrollment metadata, obtains a one-time MetaMask SIWE enrollment proof, and creates the local QR/TOTP tree.
+2. The browser requests authenticated public enrollment metadata, obtains a one-time MetaMask SIWE enrollment proof, creates the QR/TOTP tree, and encrypts the validated tree payload for MetaMask before sending ciphertext to the API.
 3. In strict mode, sign the single `MerkleRootRegistry.setRoot` transaction. Wait for its receipt, submit its hash with enrollment, scan the QR code, and confirm the current six-digit authenticator code with the factor-specific proof.
 4. Show that zkAuth becomes active without changing ZKPass. Capture the root transaction evidence with the TOTP secret redacted.
 
 ## Selected-factor login walkthrough
 
 1. Enter email/password for an account with active factors.
-2. Show the returned factor picker and choose ZKPass. Enter the local passphrase and complete only the ZKPass proof to reach the application session.
+2. Show the returned factor picker and choose ZKPass. Sign the login SIWE prompt, approve the MetaMask decrypt prompt, and complete only the ZKPass proof to reach the application session.
 3. Sign out, repeat the password login, choose zkAuth, and complete only the zkAuth proof using the local tree and current authenticator code.
 4. Explain that login uses exactly one selected protocol, ZKPass OR zkAuth. It never decrypts a shared bundle or chains both proofs.
 
@@ -57,8 +57,8 @@ Both factors are optional and can be enrolled separately from the authenticated 
 
 - Reject a later enrollment or revoke proof from a wallet address other than the existing binding.
 - Reject expired or replayed SIWE proofs, wrong chain, and account/network changes during enrollment.
-- Reject a wrong ZKPass passphrase/proof and a wrong or expired zkAuth TOTP/tree/proof.
-- Confirm that ZKPass passphrase/secret, zkAuth tree/TOTP secret, wallet private key, and witnesses never appear in API requests or logs.
+- Reject a wrong wallet, malformed/decryption-mismatched ZKPass payload/proof, and a wrong or expired zkAuth TOTP/tree/proof.
+- Confirm that decrypted ZKPass secret, zkAuth tree/TOTP secret, wallet private key, and witnesses never appear in API requests or logs; only ciphertext is stored.
 - Confirm that one active factor does not require the other factor's proof at login or revocation.
 
 ## Evidence and closing

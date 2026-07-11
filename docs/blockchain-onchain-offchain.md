@@ -9,6 +9,7 @@ email/password registration
   -> password login
      -> no active ZK factor: application session (1/1)
      -> active ZK factor(s): choose ZKPass OR zkAuth
+        -> login SIWE + MetaMask eth_decrypt
         -> one factor-specific Groth16 proof
         -> application session
 ```
@@ -17,7 +18,7 @@ Dang ky khong yeu cau MetaMask, wallet, hay ZK factor. Neu tai khoan co factor Z
 
 ## Rang buoc MetaMask
 
-Sau khi dang nhap, factor enroll va revoke dung SIWE wallet proof mot lan, duoc rang buoc voi user, dia chi, IP/User-Agent, muc dich (`enroll` hoac `revoke`), va TTL.
+Enroll, revoke, va moi lan dung ZK factor deu co SIWE wallet proof mot lan, duoc rang buoc voi user, dia chi, IP/User-Agent, muc dich (`enroll`, `revoke`, hoac `login`), MFA challenge, va TTL.
 
 - Factor dau tien tao `WalletBinding` cho mot dia chi MetaMask duy nhat cua tai khoan.
 - Factor thu hai phai dung cung dia chi da bind; mot dia chi khac bi tu choi.
@@ -50,11 +51,11 @@ Sau khi dang nhap, factor enroll va revoke dung SIWE wallet proof mot lan, duoc 
 
 | Noi luu tru | Du lieu va trach nhiem |
 | --- | --- |
-| API/database | Password credential hash, session, `WalletBinding`, public commitment/root, factor lifecycle, receipt/transaction metadata, reset-OTP hash, va audit event. |
+| API/database | Password credential hash, session, `WalletBinding`, public commitment/root, factor lifecycle, ciphertext rieng cua tung factor, receipt/transaction metadata, reset-OTP hash, va audit event. |
 | On-chain | Wallet-scoped ZKPass commitment hoac zkAuth Merkle root, va audit anchor cong khai. |
-| Browser/MetaMask | MetaMask private key, ZKPass passphrase va secret da derive, zkAuth tree/TOTP material, plaintext witness, va du lieu proving tam thoi. |
+| Browser/MetaMask | MetaMask private key, ZKPass UID/secret da giai ma, zkAuth tree/TOTP material da giai ma, plaintext witness, va du lieu proving tam thoi. |
 
-ZKPass secret duoc derive chi o client tu passphrase. Passphrase va secret khong duoc gui den API, log, hay luu trong database. API chi nhan gia tri cong khai can thiet va proof de verify. zkAuth tree cung la du lieu browser-local can cho proof trong tuong lai.
+ZKPass UID duoc API sinh ngau nhien, con ZK secret duoc browser sinh bang CSPRNG. ZKPass payload va zkAuth tree payload duoc ma hoa rieng cho public encryption key cua MetaMask; API chi luu ciphertext. Khi login, SIWE xac nhan dung wallet binding, sau do `eth_decrypt` mo dung payload trong bo nho de tao proof. Khong co passphrase fallback va khong luu plaintext tree trong `localStorage`.
 
 ## Enroll va revoke factor
 
@@ -77,7 +78,8 @@ Chi trong development, response request reset moi co `devOtp`; day la disclosure
 
 ## Gioi han bao mat
 
-- MetaMask va browser la ranh gioi cho private key, ZKPass passphrase/secret, va zkAuth tree. API khong nhan cac secret nay.
+- MetaMask va browser la ranh gioi cho private key va plaintext ZK payload. API nhan ciphertext nhung khong nhan secret/tree da giai ma.
+- `eth_getEncryptionPublicKey` va `eth_decrypt` la RPC MetaMask da deprecated; prototype fail closed neu wallet khong ho tro.
 - Groth16 duoc verify o API; registry on-chain quan ly ownership cua commitment/root cong khai, khong la verifier trustless cua toan bo proof.
 - Browser proving tai WASM/zkey lon va ton CPU/RAM; can benchmark tren thiet bi muc tieu.
 - Mat wallet da bind khong co rebind path. Day la gioi han co chu y cua prototype hien tai.

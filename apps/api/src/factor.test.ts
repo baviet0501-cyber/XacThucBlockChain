@@ -3,8 +3,8 @@ import { encodeFunctionData } from "viem";
 
 const chainMode = vi.hoisted(() => ({ enabled: false, strict: false, realProofs: false, chainId: 300 }));
 
-vi.mock("./db/prisma.js", () => ({
-  prisma: {
+vi.mock("./db/prisma.js", () => {
+  const prisma = {
     user: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
     credential: { findFirst: vi.fn() },
     factor: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
@@ -13,13 +13,14 @@ vi.mock("./db/prisma.js", () => ({
     authEvent: { create: vi.fn(), update: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), count: vi.fn(), groupBy: vi.fn() },
     auditAnchor: { upsert: vi.fn() },
     contractState: { findMany: vi.fn() },
-    merkleTreeCache: { upsert: vi.fn() },
     walletBinding: { findUnique: vi.fn(), create: vi.fn(), findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
-    walletCredentialBundle: { upsert: vi.fn(), deleteMany: vi.fn() },
+    factorCredentialEnvelope: { upsert: vi.fn(), deleteMany: vi.fn() },
     recoveryCode: { createMany: vi.fn(), findMany: vi.fn(), updateMany: vi.fn(), deleteMany: vi.fn() },
-    $transaction: vi.fn(async (callback: any) => callback()),
-  },
-}));
+    $transaction: vi.fn(),
+  };
+  prisma.$transaction = vi.fn(async (callback: any) => callback(prisma));
+  return { prisma };
+});
 
 vi.mock("./config.js", () => ({
   config: {
@@ -72,6 +73,16 @@ import { chainClient } from "./modules/chain/client.js";
 const address = "0x1111111111111111111111111111111111111111";
 const otherAddress = "0x2222222222222222222222222222222222222222";
 const userAgent = "factor-test-agent";
+const encryptedEnvelope = {
+  ciphertext: JSON.stringify({
+    version: "x25519-xsalsa20-poly1305",
+    nonce: Buffer.alloc(24).toString("base64"),
+    ephemPublicKey: Buffer.alloc(32).toString("base64"),
+    ciphertext: Buffer.alloc(16).toString("base64"),
+  }),
+  scheme: "x25519-xsalsa20-poly1305",
+  version: 1,
+};
 const commitmentEnrollmentAbi = [{
   type: "function",
   name: "register",
@@ -167,12 +178,13 @@ describe("independent wallet-scoped ZK factors", () => {
     return token;
   }
 
-  async function enrollmentChallenge(uid = "user@example.com") {
+  async function enrollmentChallenge() {
     const response = await request(app)
       .post("/v1/factors/zkpass/enrollment/challenge")
       .set("Authorization", `Bearer ${accessToken}`)
-      .send({ uid });
+      .send({});
     expect(response.status).toBe(200);
+    expect(response.body.uid).toMatch(/^[0-9a-f-]{36}$/i);
     const proof = {
         pi_a: ["0", "0"],
         pi_b: [["0", "0"], ["0", "0"]],
@@ -181,9 +193,15 @@ describe("independent wallet-scoped ZK factors", () => {
       };
     return {
       enrollmentId: response.body.enrollmentId as string,
+      uid: response.body.uid as string,
       nonce: response.body.nonce as string,
       proof,
-      enrollment: { enrollmentId: response.body.enrollmentId as string, proof },
+      enrollment: {
+        uid: response.body.uid as string,
+        enrollmentId: response.body.enrollmentId as string,
+        proof,
+        credentialEnvelope: encryptedEnvelope,
+      },
     };
   }
 
@@ -193,7 +211,6 @@ describe("independent wallet-scoped ZK factors", () => {
       .set("Authorization", `Bearer ${accessToken}`)
       .set("User-Agent", userAgent)
       .send({
-        uid: "user@example.com",
         commitment: "123",
         circuitVersion: "v1.0.0",
         walletProofToken: await walletProof("enroll"),
@@ -212,6 +229,7 @@ describe("independent wallet-scoped ZK factors", () => {
         baseStep: Math.floor(Date.now() / 30_000),
         circuitVersion: "v1.0.0",
         walletProofToken: await walletProof("enroll"),
+        credentialEnvelope: encryptedEnvelope,
       });
     expect(zkauth.status).toBe(201);
     expect(prisma.walletBinding.create).toHaveBeenCalledTimes(1);
@@ -247,20 +265,43 @@ describe("independent wallet-scoped ZK factors", () => {
           pi_c: ["0", "0"],
           pub_signals: ["not-a-commitment"],
         },
+        credentialEnvelope: encryptedEnvelope,
       });
 
     expect(response.status).toBe(401);
     expect(prisma.factor.create).not.toHaveBeenCalled();
   });
 
+  it("rejects a malformed encrypted factor envelope as client input", async () => {
+    const challenge = await enrollmentChallenge();
+    const response = await request(app)
+      .post("/v1/factors/zkpass/enroll")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .set("User-Agent", userAgent)
+      .send({
+        uid: challenge.uid,
+        commitment: "123",
+        circuitVersion: "v1.0.0",
+        walletProofToken: await walletProof("enroll"),
+        enrollmentId: challenge.enrollmentId,
+        proof: challenge.proof,
+        credentialEnvelope: { ...encryptedEnvelope, ciphertext: "{}" },
+      });
+
+    expect(response.status).toBe(422);
+    expect(response.body.error).toBe("Invalid encrypted factor envelope");
+    expect(prisma.factor.create).not.toHaveBeenCalled();
+  });
+
   it("issues a user-bound ZKPass enrollment challenge that can be used once", async () => {
     const challenge = await enrollmentChallenge();
     const payload = {
-      uid: "user@example.com",
+      uid: challenge.uid,
       commitment: "123",
       circuitVersion: "v1.0.0",
       enrollmentId: challenge.enrollmentId,
       proof: challenge.proof,
+      credentialEnvelope: encryptedEnvelope,
     };
 
     const enrolled = await request(app)
@@ -276,7 +317,7 @@ describe("independent wallet-scoped ZK factors", () => {
 
     expect(enrolled.status).toBe(201);
     expect(replayed.status).toBe(410);
-    expect(verifyZKPassProof).toHaveBeenCalledWith(challenge.proof, "user@example.com", challenge.nonce, "123");
+    expect(verifyZKPassProof).toHaveBeenCalledWith(challenge.proof, challenge.uid, challenge.nonce, "123");
   });
 
   it("persists the configured chain ID on a first wallet binding", async () => {
@@ -286,7 +327,6 @@ describe("independent wallet-scoped ZK factors", () => {
       .set("Authorization", `Bearer ${accessToken}`)
       .set("User-Agent", userAgent)
       .send({
-        uid: "user@example.com",
         commitment: "123",
         circuitVersion: "v1.0.0",
         walletProofToken: await walletProof("enroll"),
@@ -304,7 +344,6 @@ describe("independent wallet-scoped ZK factors", () => {
       .set("Authorization", `Bearer ${accessToken}`)
       .set("User-Agent", userAgent)
       .send({
-        uid: "user@example.com",
         commitment: "123",
         circuitVersion: "v1.0.0",
         walletProofToken: await walletProof("enroll", otherAddress),
@@ -322,7 +361,6 @@ describe("independent wallet-scoped ZK factors", () => {
       .set("Authorization", `Bearer ${accessToken}`)
       .set("User-Agent", userAgent)
       .send({
-        uid: "user@example.com",
         commitment: "123",
         circuitVersion: "v1.0.0",
         walletProofToken: await walletProof("enroll"),
@@ -355,6 +393,9 @@ describe("independent wallet-scoped ZK factors", () => {
       where: { id: "factor-1" },
       data: expect.objectContaining({ status: "revoked" }),
     }));
+    expect(prisma.factorCredentialEnvelope.deleteMany).toHaveBeenCalledWith({
+      where: { factorId: "factor-1" },
+    });
   });
 
   it("publishes only enrollment metadata to authenticated users", async () => {
@@ -414,12 +455,13 @@ describe("independent wallet-scoped ZK factors", () => {
     chainMode.strict = true;
     chainMode.realProofs = true;
     const txHash = `0x${"1".repeat(64)}`;
+    const enrollment = await enrollmentChallenge();
     (chainClient.commitmentRegistry.verify as any).mockResolvedValue(true);
     (chainClient.waitForTx as any).mockResolvedValue({
       status: "success",
       from: address,
       to: chainClient.registryAddresses.commitment,
-      input: zkpassRegistrationInput(),
+      input: zkpassRegistrationInput(123, enrollment.uid),
     });
 
     const response = await request(app)
@@ -427,11 +469,10 @@ describe("independent wallet-scoped ZK factors", () => {
       .set("Authorization", `Bearer ${accessToken}`)
       .set("User-Agent", userAgent)
       .send({
-        uid: "user@example.com",
         commitment: "123",
         circuitVersion: "v1.0.0",
         walletProofToken: await walletProof("enroll"),
-        ...(await enrollmentChallenge()).enrollment,
+        ...enrollment.enrollment,
         chainTxHash: txHash,
       });
 
@@ -451,7 +492,6 @@ describe("independent wallet-scoped ZK factors", () => {
       .set("Authorization", `Bearer ${accessToken}`)
       .set("User-Agent", userAgent)
       .send({
-        uid: "user@example.com",
         commitment: "123",
         circuitVersion: "v1.0.0",
         walletProofToken: await walletProof("enroll"),
@@ -479,7 +519,6 @@ describe("independent wallet-scoped ZK factors", () => {
       .set("Authorization", `Bearer ${accessToken}`)
       .set("User-Agent", userAgent)
       .send({
-        uid: "user@example.com",
         commitment: "123",
         circuitVersion: "v1.0.0",
         walletProofToken: await walletProof("enroll"),
@@ -509,7 +548,6 @@ describe("independent wallet-scoped ZK factors", () => {
       .set("Authorization", `Bearer ${accessToken}`)
       .set("User-Agent", userAgent)
       .send({
-        uid: "user@example.com",
         commitment: "123",
         circuitVersion: "v1.0.0",
         walletProofToken: await walletProof("enroll"),
@@ -541,6 +579,7 @@ describe("independent wallet-scoped ZK factors", () => {
         baseStep: Math.floor(Date.now() / 30_000),
         circuitVersion: "v1.0.0",
         walletProofToken: await walletProof("enroll"),
+        credentialEnvelope: encryptedEnvelope,
         chainTxHash: txHash,
       });
 
@@ -570,6 +609,7 @@ describe("independent wallet-scoped ZK factors", () => {
         baseStep: Math.floor(Date.now() / 30_000),
         circuitVersion: "v1.0.0",
         walletProofToken: await walletProof("enroll"),
+        credentialEnvelope: encryptedEnvelope,
         chainTxHash: txHash,
       });
 

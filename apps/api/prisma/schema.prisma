@@ -26,6 +26,7 @@ enum FactorStatus {
   pending_chain_confirm
   pending_revoke
   chain_failed
+  upgrade_required
   active
   revoked
 }
@@ -105,12 +106,14 @@ model Factor {
   circuitVersion   String?
   verifierContract String?
   commitment       String?
+  zkPassUid        String?       @unique
   publicKey        String?
   walletBindingId  String?
   chainTxHash      String?
 
   // zkAuth
   merkleRoot     String?
+  zkAuthBaseStep Int?
   treeStorageUri String?
   lastUsedStep   Int?
 
@@ -121,6 +124,7 @@ model Factor {
   updatedAt     DateTime       @updatedAt
   user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   walletBinding WalletBinding? @relation(fields: [walletBindingId], references: [id], onDelete: SetNull)
+  credentialEnvelope FactorCredentialEnvelope?
 
   @@unique([userId, type])
   @@index([userId, type, status])
@@ -149,21 +153,20 @@ model WalletBinding {
   createdAt        DateTime                @default(now())
   updatedAt        DateTime                @updatedAt
   user             User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
-  credentialBundle WalletCredentialBundle?
   factors          Factor[]
 
   @@index([status])
 }
 
-model WalletCredentialBundle {
+model FactorCredentialEnvelope {
   id         String        @id @default(uuid())
-  bindingId  String        @unique
+  factorId   String        @unique
   ciphertext String
   scheme     String
   version    Int
   createdAt  DateTime      @default(now())
   updatedAt  DateTime      @updatedAt
-  binding    WalletBinding @relation(fields: [bindingId], references: [id], onDelete: Cascade)
+  factor     Factor        @relation(fields: [factorId], references: [id], onDelete: Cascade)
 }
 
 model RecoveryCode {
@@ -293,14 +296,4 @@ model ContractState {
   version      String
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
-}
-
-model MerkleTreeCache {
-  id         String   @id @default(uuid())
-  factorId   String   @unique
-  root       String
-  treeJson   String
-  storageUri String?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
 }

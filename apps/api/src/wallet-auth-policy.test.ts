@@ -11,9 +11,7 @@ vi.mock("./db/prisma.js", () => ({
     authEvent: { create: vi.fn(), update: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), count: vi.fn(), groupBy: vi.fn() },
     auditAnchor: { upsert: vi.fn() },
     contractState: { findMany: vi.fn() },
-    merkleTreeCache: { upsert: vi.fn() },
     walletBinding: { findUnique: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn(), upsert: vi.fn() },
-    walletCredentialBundle: { upsert: vi.fn(), deleteMany: vi.fn() },
     recoveryCode: { createMany: vi.fn(), findMany: vi.fn(), updateMany: vi.fn(), deleteMany: vi.fn() },
   },
 }));
@@ -130,7 +128,11 @@ describe("independent ZK authentication policy", () => {
     });
 
     expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({ status: "requires_mfa", factors: [{ id: "zkp" }, { id: "zka" }] });
+    expect(response.body).toMatchObject({
+      status: "requires_mfa",
+      walletChainId: 300,
+      factors: [{ id: "zkp" }, { id: "zka" }],
+    });
     expect(prisma.session.create).not.toHaveBeenCalled();
   });
 

@@ -2,7 +2,7 @@ import jwt, { type SignOptions } from "jsonwebtoken";
 import { config } from "./config.js";
 import { randomId } from "./security.js";
 
-export type WalletChallengePurpose = "enroll" | "revoke";
+export type WalletChallengePurpose = "enroll" | "revoke" | "login";
 
 export interface WalletProofPayload {
   scope: "wallet:proof";
@@ -12,6 +12,7 @@ export interface WalletProofPayload {
   challengeId: string;
   ipHash: string;
   userAgentHash: string;
+  mfaChallengeId?: string;
   jti: string;
 }
 
@@ -48,6 +49,7 @@ export function verifyWalletProof(
     !payload.challengeId ||
     !payload.ipHash ||
     !payload.userAgentHash ||
+    (requestedPurpose === "login" && !payload.mfaChallengeId) ||
     !payload.jti
   ) {
     throw new Error("Invalid wallet proof scope or purpose");

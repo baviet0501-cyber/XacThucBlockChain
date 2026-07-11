@@ -15,6 +15,12 @@ const proof = {
   pi_c: ["0", "0"] as [string, string],
   pub_signals: ["1", "2", "3", "4"],
 };
+const credentialEnvelope = {
+  ciphertext: "encrypted-factor",
+  scheme: "x25519-xsalsa20-poly1305" as const,
+  version: 1 as const,
+};
+const walletAddress = "0x1111111111111111111111111111111111111111";
 
 declare global {
   interface Window {
@@ -61,30 +67,43 @@ export function mountLogin(mode: "both" | "zkpass") {
     login: async () => ({
       status: "requires_mfa",
       challengeId: "11111111-1111-4111-8111-111111111111",
+      walletChainId: 300,
       factors: mode === "both" ? [factor("zkpass", "zk_passwordless"), factor("zkauth", "zk_totp")] : [factor("zkpass", "zk_passwordless")],
       expiresAt: "2026-07-11T01:00:00.000Z",
     }),
-    zkpassChallenge: async () => { harness.calls.push("zkpass.challenge"); return { nonce: "1", uid: "user@example.test", provingKeyURI: "", circuitWasmURI: "", expiresAt: "" }; },
+    authorize: async () => {
+      harness.calls.push("wallet:login");
+      return { provider: {} as any, account: walletAddress, walletProofToken: "wallet-login-proof", operation: { run: (work: () => Promise<unknown>) => work(), dispose: () => harness.calls.push("wallet.dispose") } as any };
+    },
+    zkpassChallenge: async () => { harness.calls.push("zkpass.challenge"); return { nonce: "1", uid: "550e8400-e29b-41d4-a716-446655440099", commitment: "1", credentialEnvelope, provingKeyURI: "", circuitWasmURI: "", expiresAt: "" }; },
     zkpassVerify: async () => { harness.calls.push("zkpass.verify"); return { status: "authenticated", accessToken: "token", user: { id: "user", email: "user@example.test", displayName: "User", roles: ["member"], mfaEnabled: true, createdAt: "", lastLoginAt: null } }; },
-    zkauthChallenge: async () => { harness.calls.push("zkauth.challenge"); return { nonce: "2", timestep: 3, merkleRoot: "4", expiresAt: "" }; },
+    zkauthChallenge: async () => { harness.calls.push("zkauth.challenge"); return { nonce: "2", timestep: 3, merkleRoot: "4", baseStep: 3, credentialEnvelope, expiresAt: "" }; },
     zkauthVerify: async () => { harness.calls.push("zkauth.verify"); return { status: "authenticated", accessToken: "token", user: { id: "user", email: "user@example.test", displayName: "User", roles: ["member"], mfaEnabled: true, createdAt: "", lastLoginAt: null } }; },
+    decryptZkPass: async () => { harness.calls.push("wallet:decrypt-zkpass"); return { version: 1, factorType: "zk_passwordless", walletAddress, uid: "550e8400-e29b-41d4-a716-446655440099", secret: "1", commitment: "1" }; },
+    decryptZkAuth: async () => { harness.calls.push("wallet:decrypt-zkauth"); return { version: 1, factorType: "zk_totp", walletAddress, merkleRoot: "4", baseStep: 3, treeJson: "{}" }; },
     buildZkPassProof: async () => { harness.calls.push("zkpass.proof"); return proof; },
     buildZkAuthProof: async () => { harness.calls.push("zkauth.proof"); return { proof, timestep: 3 }; },
   };
   render(<LoginPage services={services} onLogin={() => harness.calls.push("onLogin")} />);
 }
 
-const authorization = { provider: {} as any, account: "0x1111111111111111111111111111111111111111", walletProofToken: "wallet-proof" };
+const authorization = { provider: {} as any, account: walletAddress, walletProofToken: "wallet-proof" };
 export function mountZkPassEnrollment() {
   const harness = state();
+  const walletAuthorization = {
+    ...authorization,
+    operation: { dispose: () => harness.calls.push("wallet.dispose") },
+  };
   const services: EnrollZkPassServices = {
-    authorize: async () => { harness.calls.push("wallet:enroll"); return authorization; },
+    authorize: async () => { harness.calls.push("wallet:enroll"); return walletAuthorization as any; },
     enrollmentMetadata: async () => { harness.calls.push("enrollment.metadata"); return factorApi.enrollmentMetadata(); },
     enrollmentChallenge: async () => {
       harness.calls.push("zkpass.enrollment-challenge");
-      return { enrollmentId: "enrollment-challenge", nonce: "4", expiresAt: "2026-07-11T01:00:00.000Z" };
+      return { enrollmentId: "enrollment-challenge", uid: "550e8400-e29b-41d4-a716-446655440099", nonce: "4", expiresAt: "2026-07-11T01:00:00.000Z" };
     },
+    generateSecret: () => { harness.calls.push("zkpass.secret"); return "1"; },
     buildProof: async () => { harness.calls.push("zkpass.proof"); return { commitment: "1", proof }; },
+    encrypt: async () => { harness.calls.push("wallet:encrypt-zkpass"); return credentialEnvelope; },
     registerOnChain: async () => { harness.calls.push("zkpass.transaction"); return `0x${"a".repeat(64)}`; },
     enroll: async (data) => { harness.calls.push("zkpass.enroll"); harness.enrollments.push(data); return { factorId: "factor", status: "active" }; },
   };
@@ -104,6 +123,7 @@ export function mountZkAuthEnrollment(mode: "success" | "retry" = "success") {
     authorize: async () => { harness.calls.push("wallet:enroll"); return walletAuthorization as any; },
     enrollmentMetadata: async () => { harness.calls.push("enrollment.metadata"); return factorApi.enrollmentMetadata(); },
     createArtifacts: async () => { harness.calls.push("zkauth.artifacts"); return { treeJson: "{}", merkleRoot: "2", baseStep: 3, otpauthUri: "otpauth://test", qrCode: "data:image/png;base64,AA==" }; },
+    encrypt: async () => { harness.calls.push("wallet:encrypt-zkauth"); return credentialEnvelope; },
     registerOnChain: async () => { harness.calls.push("zkauth.transaction"); return `0x${"b".repeat(64)}`; },
     enroll: async (data) => { harness.calls.push("zkauth.enroll"); harness.enrollments.push(data); return { factorId: "factor", status: "pending", confirmationNonce: "4" as any }; },
     buildProof: async () => { harness.calls.push("zkauth.proof"); return { proof, timestep: 3 }; },

@@ -8,11 +8,13 @@ import { AppError, ChallengeStatus, FactorType, FactorStatus } from "@blockchain
 import { createZkAuthChallenge } from "../zkp/zkauth.js";
 import { normalizeZkAuthPublicSignals, verifyZkAuthGroth16Proof } from "../zkp/zkauth-proof.js";
 import { beginMfaProofAttempt, completeMfaChallenge } from "./mfa-completion.js";
+import { consumeLoginWalletProof } from "./mfa-wallet.js";
 
 const challengeSchema = z.object({
   challengeId: z.string().uuid(),
   factorId: z.string().uuid(),
-});
+  walletProofToken: z.string().min(1).max(4096),
+}).strict();
 
 const proofSchema = z.object({
   pi_a: z.tuple([z.string(), z.string()]),
@@ -33,7 +35,7 @@ export function registerZkAuthRoutes(router: Router): Router {
   router.post(
     "/zkauth/challenge",
     wrap(async (req, res) => {
-      const { challengeId, factorId } = challengeSchema.parse(req.body);
+      const { challengeId, factorId, walletProofToken } = challengeSchema.parse(req.body);
 
       const challenge = await prisma.mfaChallenge.findUnique({
         where: { id: challengeId },
@@ -65,10 +67,18 @@ export function registerZkAuthRoutes(router: Router): Router {
           type: FactorType.ZkTotp,
           status: FactorStatus.Active,
         },
+        include: { credentialEnvelope: true },
       });
-      if (!factor || !factor.merkleRoot) {
+      if (!factor || !factor.merkleRoot || factor.zkAuthBaseStep === null || !factor.credentialEnvelope) {
         throw new AppError("FACTOR_001", 404, "zkAuth factor not found");
       }
+      await consumeLoginWalletProof({
+        token: walletProofToken,
+        challengeId,
+        userId: challenge.userId,
+        walletBindingId: factor.walletBindingId,
+        req,
+      });
 
       const { nonce, timestep } = createZkAuthChallenge();
 
@@ -83,6 +93,12 @@ export function registerZkAuthRoutes(router: Router): Router {
         nonce,
         timestep,
         merkleRoot: factor.merkleRoot,
+        baseStep: factor.zkAuthBaseStep,
+        credentialEnvelope: {
+          ciphertext: factor.credentialEnvelope.ciphertext,
+          scheme: factor.credentialEnvelope.scheme,
+          version: factor.credentialEnvelope.version,
+        },
         expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
       });
     })

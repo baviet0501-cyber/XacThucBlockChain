@@ -8,6 +8,7 @@ import { chainClient } from "./chain/client.js";
 import {
   createRecoveryCodes,
   createRecoveryCodeHash,
+  randomId,
   randomToken,
   sha256Hex,
 } from "../security.js";
@@ -17,6 +18,7 @@ import { verifyWalletProof, walletProofStoreKey } from "../wallet-tokens.js";
 import { generateNonce, verifyZKPassProof } from "../zkp/passwordless.js";
 import { verifyZkAuthGroth16Proof } from "../zkp/zkauth-proof.js";
 import { AppError, FactorType, FactorStatus, ZK_TOTP_TIMESTEPS } from "@blockchain-mfa/shared";
+import { parseEncryptedFactorEnvelope } from "../factor-envelope.js";
 
 const ZKPASS_REAL_CIRCUIT_VERSION = "v1.0.0";
 const ZKAUTH_CONFIRMATION_TTL_MS = 5 * 60 * 1000;
@@ -182,8 +184,12 @@ const proofSchema = z.object({
   pub_signals: z.array(z.string()),
 });
 
-const zkpassEnrollmentChallengeSchema = z.object({
-  uid: z.string().trim().min(3).max(100),
+const zkpassEnrollmentChallengeSchema = z.object({}).strict();
+
+const encryptedEnvelopeSchema = z.object({
+  ciphertext: z.string().min(1),
+  scheme: z.literal("x25519-xsalsa20-poly1305"),
+  version: z.literal(1),
 }).strict();
 
 const zkpassEnrollSchema = z.object({
@@ -195,6 +201,7 @@ const zkpassEnrollSchema = z.object({
   walletProofToken: z.string().min(1).max(4096),
   enrollmentId: z.string().regex(/^[a-f0-9]{32,128}$/i),
   proof: proofSchema,
+  credentialEnvelope: encryptedEnvelopeSchema,
   chainTxHash: z.string().regex(TX_HASH_PATTERN).optional(),
 }).strict();
 
@@ -204,6 +211,7 @@ const zkauthEnrollSchema = z.object({
   circuitVersion: z.string(),
   verifierAddress: z.string().optional(),
   walletProofToken: z.string().min(1).max(4096),
+  credentialEnvelope: encryptedEnvelopeSchema,
   chainTxHash: z.string().regex(TX_HASH_PATTERN).optional(),
 }).strict();
 
@@ -217,7 +225,8 @@ function isEnrollmentBusy(status: string): boolean {
   return (
     status === FactorStatus.Active ||
     status === FactorStatus.PendingChainConfirm ||
-    status === FactorStatus.PendingRevoke
+    status === FactorStatus.PendingRevoke ||
+    status === "upgrade_required"
   );
 }
 
@@ -277,6 +286,19 @@ async function requireWalletProofForFactor(
   });
 }
 
+async function revokeFactorAndDeleteEnvelope(factorId: string): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    await tx.factor.update({
+      where: { id: factorId },
+      data: {
+        status: FactorStatus.Revoked,
+        revokedAt: new Date(),
+      },
+    });
+    await tx.factorCredentialEnvelope.deleteMany({ where: { factorId } });
+  });
+}
+
 export function registerFactorRoutes(router: Router): Router {
   router.get(
     "/factors/enrollment/metadata",
@@ -300,21 +322,22 @@ export function registerFactorRoutes(router: Router): Router {
     "/factors/zkpass/enrollment/challenge",
     authGuard,
     wrap(async (req, res) => {
-      const { uid } = zkpassEnrollmentChallengeSchema.parse(req.body);
+      zkpassEnrollmentChallengeSchema.parse(req.body);
       const enrollmentId = randomToken(32);
+      const uid = randomId();
       const nonce = generateNonce();
       const expiresAt = new Date(Date.now() + ZKPASS_ENROLLMENT_TTL_MS);
       await getStore().set(
         zkpassEnrollmentKey(enrollmentId),
         JSON.stringify({
           userId: req.user!.userId,
-          uid: canonicalizeUid(uid),
+          uid,
           nonce,
         }),
         ZKPASS_ENROLLMENT_TTL_MS
       );
 
-      res.json({ enrollmentId, nonce, expiresAt: expiresAt.toISOString() });
+      res.json({ enrollmentId, uid, nonce, expiresAt: expiresAt.toISOString() });
     })
   );
 
@@ -332,6 +355,7 @@ export function registerFactorRoutes(router: Router): Router {
               FactorStatus.PendingChainConfirm,
               FactorStatus.PendingRevoke,
               FactorStatus.ChainFailed,
+              "upgrade_required",
             ],
           },
         },
@@ -358,8 +382,12 @@ export function registerFactorRoutes(router: Router): Router {
     "/factors/zkpass/enroll",
     authGuard,
     wrap(async (req, res) => {
-      const { uid, commitment, publicKey, circuitVersion, verifierAddress, walletProofToken, enrollmentId, proof, chainTxHash } =
+      const { uid, commitment, publicKey, circuitVersion, verifierAddress, walletProofToken, enrollmentId, proof, credentialEnvelope, chainTxHash } =
         zkpassEnrollSchema.parse(req.body);
+      const storedEnvelope = parseEncryptedFactorEnvelope(credentialEnvelope.ciphertext);
+      if (storedEnvelope.scheme !== credentialEnvelope.scheme || storedEnvelope.version !== credentialEnvelope.version) {
+        throw new AppError("AUTH_004", 422, "Encrypted factor envelope metadata mismatch");
+      }
       const enrollmentData = await getStore().take(zkpassEnrollmentKey(enrollmentId));
       if (!enrollmentData) {
         throw new AppError("AUTH_007", 410, "ZKPass enrollment challenge expired or was already used");
@@ -427,14 +455,16 @@ export function registerFactorRoutes(router: Router): Router {
         ? FactorStatus.PendingChainConfirm
         : FactorStatus.Active;
 
-      const factor = existing
-        ? await prisma.factor.update({
+      const factor = await prisma.$transaction(async (tx) => {
+        const saved = existing
+        ? await tx.factor.update({
             where: { id: existing.id },
             data: {
               status: initialStatus,
               confirmedAt: chainClient.enabled ? null : new Date(),
               revokedAt: null,
-              label: uid,
+              label: "ZKPass",
+              zkPassUid: canonicalUid,
               commitment,
               publicKey: publicKey ?? null,
               circuitVersion,
@@ -443,13 +473,14 @@ export function registerFactorRoutes(router: Router): Router {
               chainTxHash: chainTxHash ?? null,
             },
           })
-        : await prisma.factor.create({
+        : await tx.factor.create({
             data: {
               userId: req.user!.userId,
               type: FactorType.ZkPasswordless,
               status: initialStatus,
               confirmedAt: chainClient.enabled ? null : new Date(),
-              label: uid,
+              label: "ZKPass",
+              zkPassUid: canonicalUid,
               commitment,
               publicKey,
               circuitVersion,
@@ -458,6 +489,13 @@ export function registerFactorRoutes(router: Router): Router {
               chainTxHash: chainTxHash ?? null,
             },
           });
+        await tx.factorCredentialEnvelope.upsert({
+          where: { factorId: saved.id },
+          update: storedEnvelope,
+          create: { factorId: saved.id, ...storedEnvelope },
+        });
+        return saved;
+      });
 
       if (chainClient.enabled) {
         try {
@@ -508,8 +546,13 @@ export function registerFactorRoutes(router: Router): Router {
         circuitVersion,
         verifierAddress,
         walletProofToken,
+        credentialEnvelope,
         chainTxHash,
       } = zkauthEnrollSchema.parse(req.body);
+      const storedEnvelope = parseEncryptedFactorEnvelope(credentialEnvelope.ciphertext);
+      if (storedEnvelope.scheme !== credentialEnvelope.scheme || storedEnvelope.version !== credentialEnvelope.version) {
+        throw new AppError("AUTH_004", 422, "Encrypted factor envelope metadata mismatch");
+      }
       const binding = await requireWalletProofForFactor(req.user!.userId, walletProofToken, "enroll", req);
       const chainId = config.chainId;
 
@@ -531,8 +574,9 @@ export function registerFactorRoutes(router: Router): Router {
         ? FactorStatus.PendingChainConfirm
         : FactorStatus.Pending;
 
-      const factor = existing
-        ? await prisma.factor.update({
+      const factor = await prisma.$transaction(async (tx) => {
+        const saved = existing
+        ? await tx.factor.update({
             where: { id: existing.id },
             data: {
               status: initialStatus,
@@ -540,6 +584,7 @@ export function registerFactorRoutes(router: Router): Router {
               revokedAt: null,
               label: `zkAuth-${chainId}`,
               merkleRoot,
+              zkAuthBaseStep: baseStep,
               treeStorageUri: null,
               circuitVersion,
               verifierContract: verifierAddress,
@@ -552,7 +597,7 @@ export function registerFactorRoutes(router: Router): Router {
               chainTxHash: chainTxHash ?? null,
             },
           })
-        : await prisma.factor.create({
+        : await tx.factor.create({
             data: {
               userId: req.user!.userId,
               type: FactorType.ZkTotp,
@@ -560,6 +605,7 @@ export function registerFactorRoutes(router: Router): Router {
               confirmedAt: null,
               label: `zkAuth-${chainId}`,
               merkleRoot,
+              zkAuthBaseStep: baseStep,
               treeStorageUri: null,
               circuitVersion,
               verifierContract: verifierAddress,
@@ -572,6 +618,13 @@ export function registerFactorRoutes(router: Router): Router {
               chainTxHash: chainTxHash ?? null,
             },
           });
+        await tx.factorCredentialEnvelope.upsert({
+          where: { factorId: saved.id },
+          update: storedEnvelope,
+          create: { factorId: saved.id, ...storedEnvelope },
+        });
+        return saved;
+      });
 
       if (chainClient.enabled) {
         try {
@@ -787,13 +840,7 @@ export function registerFactorRoutes(router: Router): Router {
             }
           }
 
-          await prisma.factor.update({
-            where: { id },
-            data: {
-              status: FactorStatus.Revoked,
-              revokedAt: new Date(),
-            },
-          });
+          await revokeFactorAndDeleteEnvelope(id);
         } catch (err) {
           await prisma.factor.update({
             where: { id },
@@ -802,13 +849,7 @@ export function registerFactorRoutes(router: Router): Router {
           throw err;
         }
       } else {
-        await prisma.factor.update({
-          where: { id },
-          data: {
-            status: FactorStatus.Revoked,
-            revokedAt: new Date(),
-          },
-        });
+        await revokeFactorAndDeleteEnvelope(id);
       }
 
       res.json({ message: "factor_revoked" });

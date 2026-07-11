@@ -272,12 +272,13 @@ export function registerAuthRoutes(router: Router): Router {
           ua
         );
 
-        const response: LoginResponse = {
+        const response = {
           status: "requires_mfa",
           challengeId: challenge.id,
           factors: activeZkFactors.map(toFactorInfo),
+          walletChainId: activeZkFactors[0].walletBinding?.chainId ?? config.chainId,
           expiresAt: challenge.expiresAt.toISOString(),
-        };
+        } as const;
 
         res.json(response);
       } else {

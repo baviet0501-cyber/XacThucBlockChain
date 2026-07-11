@@ -8,11 +8,13 @@ test("a factor picker verifies ZKPass without invoking zkAuth", async ({ page })
   await page.getByLabel("Password").fill("SecurePass123");
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.getByRole("button", { name: "ZKPass", exact: true }).click();
-  await page.getByLabel("ZKPass passphrase", { exact: true }).fill("local-only-passphrase");
   await page.getByRole("button", { name: "Verify with ZKPass" }).click();
 
   const calls = await page.evaluate(() => window.__independentZkHarness!.calls);
-  expect(calls).toEqual(["zkpass.challenge", "zkpass.proof", "zkpass.verify", "onLogin"]);
+  expect(calls).toEqual([
+    "wallet:login", "zkpass.challenge", "wallet:decrypt-zkpass",
+    "zkpass.proof", "zkpass.verify", "wallet.dispose", "onLogin",
+  ]);
 });
 
 test("a factor picker verifies zkAuth without invoking ZKPass", async ({ page }) => {
@@ -27,7 +29,10 @@ test("a factor picker verifies zkAuth without invoking ZKPass", async ({ page })
   await page.getByRole("button", { name: "Verify with zkAuth" }).click();
 
   const calls = await page.evaluate(() => window.__independentZkHarness!.calls);
-  expect(calls).toEqual(["zkauth.challenge", "zkauth.proof", "zkauth.verify", "onLogin"]);
+  expect(calls).toEqual([
+    "wallet:login", "zkauth.challenge", "wallet:decrypt-zkauth",
+    "zkauth.proof", "zkauth.verify", "wallet.dispose", "onLogin",
+  ]);
 });
 
 test("a single active factor presents only that protocol", async ({ page }) => {
@@ -85,6 +90,23 @@ test("Security fetches enrollment metadata before revoking a factor", async ({ p
   await expect.poll(() => metadataCalls).toEqual(["/v1/factors/enrollment/metadata"]);
 });
 
+test("Security blocks re-enrollment until a legacy factor is revoked", async ({ page }) => {
+  await page.route("**/v1/factors", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({
+      factors: [{ id: "legacy-zkpass", type: "zk_passwordless", status: "upgrade_required", label: "ZKPass", walletBound: true, confirmedAt: null, createdAt: "2026-07-11T00:00:00.000Z" }],
+      mfaRequired: false,
+    }),
+  }));
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx")).mountSecurity());
+
+  await expect(page.getByText("Security upgrade required")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Revoke legacy factor" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "ZKPass", exact: true })).toBeDisabled();
+});
+
 test("ZKPass enrollment sends only a ZKPass proof and its own registry receipt", async ({ page }) => {
   const apiCalls: string[] = [];
   await page.route("**/v1/factors/enrollment/metadata", (route) => {
@@ -99,16 +121,13 @@ test("ZKPass enrollment sends only a ZKPass proof and its own registry receipt",
   await page.goto("/");
   await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx")).mountZkPassEnrollment());
 
-  await page.getByLabel("UID").fill("user@example.test");
-  await page.getByLabel("ZKPass passphrase", { exact: true }).fill("local-only-passphrase");
-  await page.getByLabel("Confirm ZKPass passphrase").fill("local-only-passphrase");
   await page.getByRole("button", { name: "Enroll ZKPass" }).click();
 
   await expect.poll(() => page.evaluate(() => window.__independentZkHarness!.calls)).toEqual(
-    ["enrollment.metadata", "wallet:enroll", "zkpass.enrollment-challenge", "zkpass.proof", "zkpass.transaction", "zkpass.enroll"]
+    ["enrollment.metadata", "wallet:enroll", "zkpass.enrollment-challenge", "zkpass.secret", "zkpass.proof", "wallet:encrypt-zkpass", "zkpass.transaction", "zkpass.enroll", "wallet.dispose"]
   );
   const state = await page.evaluate(() => window.__independentZkHarness!);
-  expect(state.calls).toEqual(["enrollment.metadata", "wallet:enroll", "zkpass.enrollment-challenge", "zkpass.proof", "zkpass.transaction", "zkpass.enroll"]);
+  expect(state.calls).toEqual(["enrollment.metadata", "wallet:enroll", "zkpass.enrollment-challenge", "zkpass.secret", "zkpass.proof", "wallet:encrypt-zkpass", "zkpass.transaction", "zkpass.enroll", "wallet.dispose"]);
   expect(state.enrollments).toEqual([expect.objectContaining({
     walletProofToken: "wallet-proof",
     chainTxHash: "0x" + "a".repeat(64),
@@ -138,7 +157,7 @@ test("zkAuth enrollment sends only a zkAuth proof and its own registry receipt",
   await page.getByRole("button", { name: "Confirm zkAuth" }).click();
 
   const state = await page.evaluate(() => window.__independentZkHarness!);
-  expect(state.calls).toEqual(["enrollment.metadata", "wallet:enroll", "zkauth.artifacts", "zkauth.transaction", "zkauth.enroll", "zkauth.proof", "zkauth.confirm:1", "wallet.dispose"]);
+  expect(state.calls).toEqual(["enrollment.metadata", "wallet:enroll", "zkauth.artifacts", "wallet:encrypt-zkauth", "zkauth.transaction", "zkauth.enroll", "zkauth.proof", "zkauth.confirm:1", "wallet.dispose"]);
   expect(state.enrollments).toEqual([expect.objectContaining({ walletProofToken: "wallet-proof", chainTxHash: "0x" + "b".repeat(64) })]);
   expect(apiCalls).toEqual(["/v1/factors/enrollment/metadata"]);
 });
@@ -160,7 +179,7 @@ test("zkAuth retries only the confirmation proof after an invalid confirmation",
 
   const state = await page.evaluate(() => window.__independentZkHarness!);
   expect(state.calls).toEqual([
-    "enrollment.metadata", "wallet:enroll", "zkauth.artifacts", "zkauth.transaction", "zkauth.enroll",
+    "enrollment.metadata", "wallet:enroll", "zkauth.artifacts", "wallet:encrypt-zkauth", "zkauth.transaction", "zkauth.enroll",
     "zkauth.proof", "zkauth.confirm:1", "zkauth.proof", "zkauth.confirm:2", "wallet.dispose",
   ]);
 });

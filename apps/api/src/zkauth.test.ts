@@ -5,7 +5,6 @@ vi.mock("./db/prisma.js", () => ({
     user: { findUnique: vi.fn() },
     factor: { findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), findMany: vi.fn() },
     recoveryCode: { createMany: vi.fn() },
-    merkleTreeCache: { upsert: vi.fn() },
   },
 }));
 
