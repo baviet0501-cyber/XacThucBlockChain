@@ -43,12 +43,16 @@ test("a single active factor presents only that protocol", async ({ page }) => {
 });
 
 test("Security exposes separate ZKPass and zkAuth enrollment actions", async ({ page }) => {
+  const calls: string[] = [];
   await page.route("**/v1/factors", (route) => route.fulfill({
     status: 200,
     contentType: "application/json",
     body: JSON.stringify({ factors: [], mfaRequired: false }),
   }));
-  await page.route("**/v1/blockchain/status", (route) => route.fulfill({ status: 403, body: "{}" }));
+  await page.route("**/v1/blockchain/status", (route) => {
+    calls.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ status: 403, body: "{}" });
+  });
   await page.goto("/");
   await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx")).mountSecurity());
 
@@ -57,9 +61,20 @@ test("Security exposes separate ZKPass and zkAuth enrollment actions", async ({ 
   await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx")).mountSecurity());
   await page.getByRole("button", { name: "zkAuth", exact: true }).click();
   await expect(page.getByTestId("location")).toHaveText("/enroll/zkauth");
+  expect(calls).not.toContain("/v1/blockchain/status");
 });
 
 test("ZKPass enrollment sends only a ZKPass proof and its own registry receipt", async ({ page }) => {
+  const apiCalls: string[] = [];
+  await page.route("**/v1/factors/enrollment/metadata", (route) => {
+    apiCalls.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+      chainId: 300,
+      requiresClientTransactions: true,
+      commitmentRegistryAddress: "0x0000000000000000000000000000000000000001",
+      merkleRootRegistryAddress: "0x0000000000000000000000000000000000000002",
+    }) });
+  });
   await page.goto("/");
   await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx")).mountZkPassEnrollment());
 
@@ -69,11 +84,22 @@ test("ZKPass enrollment sends only a ZKPass proof and its own registry receipt",
   await page.getByRole("button", { name: "Enroll ZKPass" }).click();
 
   const state = await page.evaluate(() => window.__independentZkHarness!);
-  expect(state.calls).toEqual(["wallet:enroll", "zkpass.proof", "zkpass.transaction", "zkpass.enroll"]);
+  expect(state.calls).toEqual(["enrollment.metadata", "wallet:enroll", "zkpass.proof", "zkpass.transaction", "zkpass.enroll"]);
   expect(state.enrollments).toEqual([expect.objectContaining({ walletProofToken: "wallet-proof", chainTxHash: "0x" + "a".repeat(64) })]);
+  expect(apiCalls).toEqual(["/v1/factors/enrollment/metadata"]);
 });
 
 test("zkAuth enrollment sends only a zkAuth proof and its own registry receipt", async ({ page }) => {
+  const apiCalls: string[] = [];
+  await page.route("**/v1/factors/enrollment/metadata", (route) => {
+    apiCalls.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+      chainId: 300,
+      requiresClientTransactions: true,
+      commitmentRegistryAddress: "0x0000000000000000000000000000000000000001",
+      merkleRootRegistryAddress: "0x0000000000000000000000000000000000000002",
+    }) });
+  });
   await page.goto("/");
   await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx")).mountZkAuthEnrollment());
 
@@ -83,6 +109,29 @@ test("zkAuth enrollment sends only a zkAuth proof and its own registry receipt",
   await page.getByRole("button", { name: "Confirm zkAuth" }).click();
 
   const state = await page.evaluate(() => window.__independentZkHarness!);
-  expect(state.calls).toEqual(["wallet:enroll", "zkauth.artifacts", "zkauth.transaction", "zkauth.enroll", "zkauth.proof", "zkauth.confirm"]);
+  expect(state.calls).toEqual(["enrollment.metadata", "wallet:enroll", "zkauth.artifacts", "zkauth.transaction", "zkauth.enroll", "zkauth.proof", "zkauth.confirm"]);
   expect(state.enrollments).toEqual([expect.objectContaining({ walletProofToken: "wallet-proof", chainTxHash: "0x" + "b".repeat(64) })]);
+  expect(apiCalls).toEqual(["/v1/factors/enrollment/metadata"]);
+});
+
+test("wallet operations and transaction configuration follow enrollment metadata chainId", async ({ page }) => {
+  await page.goto("/");
+  const result = await page.evaluate(async () => {
+    const { chainForEnrollmentMetadata, createWalletOperation } = await import("/src/wallet/mfaFlow.ts");
+    const provider = {
+      request: async ({ method }: { method: string }) => {
+        if (method === "eth_accounts") return ["0x1111111111111111111111111111111111111111"];
+        if (method === "eth_chainId") return "0x539";
+        throw new Error(`unexpected ${method}`);
+      },
+      on() {},
+      removeListener() {},
+    };
+    const metadata = { chainId: 1337, requiresClientTransactions: true };
+    const operation = createWalletOperation(provider, "0x1111111111111111111111111111111111111111", metadata.chainId);
+    await operation.checkpoint();
+    operation.dispose();
+    return chainForEnrollmentMetadata(metadata).id;
+  });
+  expect(result).toBe(1337);
 });

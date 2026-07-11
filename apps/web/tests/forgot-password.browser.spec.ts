@@ -16,6 +16,15 @@ test("password reset exposes a development OTP only when supplied by the API", a
   expect(state.resetConfirmation).toEqual({ email: "user@example.test", otp: "123456", password: "NewSecurePass123" });
 });
 
+test("password reset hides a development OTP when the API omits it", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx")).mountForgotPassword(false));
+
+  await page.getByLabel("Email").fill("user@example.test");
+  await page.getByRole("button", { name: "Request reset code" }).click();
+  await expect(page.getByText(/Development OTP:/)).toHaveCount(0);
+});
+
 test("the application has no lost-wallet recovery route", async ({ page }) => {
   await page.route("**/v1/auth/refresh", (route) => route.fulfill({ status: 401, body: "{}" }));
   await page.goto("/recover-wallet");

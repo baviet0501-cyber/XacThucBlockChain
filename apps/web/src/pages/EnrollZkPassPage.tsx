@@ -19,7 +19,7 @@ interface WalletAuthorization {
 }
 
 export interface EnrollZkPassServices {
-  authorize(): Promise<WalletAuthorization>;
+  authorize(metadata: EnrollmentMetadataResponse): Promise<WalletAuthorization>;
   enrollmentMetadata(): Promise<EnrollmentMetadataResponse>;
   buildProof(uid: string, passphrase: string): Promise<{ commitment: string; proof: ZkProofData }>;
   registerOnChain(authorization: WalletAuthorization, metadata: EnrollmentMetadataResponse, commitment: string, uidHash: string): Promise<string | undefined>;
@@ -27,7 +27,7 @@ export interface EnrollZkPassServices {
 }
 
 const defaultServices: EnrollZkPassServices = {
-  authorize: () => authorizeWallet(injectedMetaMask(), "enroll"),
+  authorize: (metadata) => authorizeWallet(injectedMetaMask(), "enroll", metadata.chainId),
   enrollmentMetadata: factorApi.enrollmentMetadata,
   async buildProof(uid, passphrase) {
     const secret = await deriveZkPassSecret(uid, passphrase);
@@ -62,8 +62,8 @@ export function EnrollZkPassPage({ services = defaultServices }: { services?: En
     setError("");
     let authorization: WalletAuthorization | undefined;
     try {
-      authorization = await services.authorize();
       const metadata = await services.enrollmentMetadata();
+      authorization = await services.authorize(metadata);
       const { commitment } = await services.buildProof(uid, passphrase);
       const chainTxHash = await services.registerOnChain(
         authorization,

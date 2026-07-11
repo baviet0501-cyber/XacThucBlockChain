@@ -4,14 +4,13 @@ import {
   parseAbi,
   toHex,
   type Address,
+  type Chain,
   type Hash,
 } from "viem";
-import { zkSyncSepoliaTestnet } from "viem/chains";
 import { walletProofApi } from "../api";
 import type { EnrollmentMetadataResponse } from "@blockchain-mfa/shared";
 import {
   connectMetaMask,
-  MFA_CHAIN_ID,
   observeMetaMask,
   signSiweMessage,
   type Eip1193Provider,
@@ -39,6 +38,7 @@ export interface WalletOperation {
 export function createWalletOperation(
   provider: Eip1193Provider,
   expectedAccount: string,
+  requiredChainId?: number,
   onAbort?: (error: Error) => void
 ): WalletOperation {
   const account = expectedAccount.toLowerCase();
@@ -55,6 +55,7 @@ export function createWalletOperation(
   };
   const unsubscribe = observeMetaMask(
     provider,
+    requiredChainId,
     () => abort("Wallet enrollment operation aborted after wallet account or chain changed"),
     (error) => abort(`Wallet enrollment operation aborted after malformed wallet event: ${error.message}`)
   );
@@ -89,8 +90,8 @@ export function createWalletOperation(
         abort("Wallet enrollment operation aborted because the active account changed");
         throw new Error(abortReason);
       }
-      if (activeChain !== MFA_CHAIN_ID) {
-        abort("Wallet enrollment operation aborted because chain 300 is no longer active");
+      if (requiredChainId !== undefined && activeChain !== requiredChainId) {
+        abort(`Wallet enrollment operation aborted because chain ${requiredChainId} is no longer active`);
         throw new Error(abortReason);
       }
     },
@@ -107,20 +108,21 @@ export function createWalletOperation(
 export async function authorizeWallet(
   provider: Eip1193Provider,
   purpose: "enroll" | "revoke",
+  requiredChainId?: number,
   options: {
     onAbort?: (error: Error) => void;
     onOperation?: (operation: WalletOperation) => void;
   } = {}
 ) {
-  const session = await connectMetaMask(provider);
-  const operation = createWalletOperation(provider, session.account, options.onAbort);
+  const session = await connectMetaMask(provider, requiredChainId);
+  const operation = createWalletOperation(provider, session.account, requiredChainId, options.onAbort);
   options.onOperation?.(operation);
   try {
     const challenge = await operation.run(() => walletProofApi.createChallenge({
       address: session.account,
       purpose,
     }));
-    const signature = await operation.run(() => signSiweMessage(provider, session.account, challenge.message));
+    const signature = await operation.run(() => signSiweMessage(provider, session.account, challenge.message, requiredChainId));
     const verified = await operation.run(() => walletProofApi.verifyChallenge({
       challengeId: challenge.challengeId,
       address: session.account,
@@ -162,6 +164,7 @@ async function waitForReceipt(
 async function submitRegistryTransaction(
   provider: Eip1193Provider,
   account: string,
+  metadata: EnrollmentMetadataResponse,
   address: string,
   abi: typeof commitmentAbi | typeof merkleRootAbi,
   functionName: "register" | "setRoot",
@@ -169,7 +172,7 @@ async function submitRegistryTransaction(
   operation?: WalletOperation
 ): Promise<Hash> {
   const transport = custom(provider);
-  const walletClient = createWalletClient({ account: account as Address, chain: zkSyncSepoliaTestnet, transport });
+  const walletClient = createWalletClient({ account: account as Address, chain: chainForEnrollmentMetadata(metadata), transport });
   await operation?.checkpoint();
   const hash = await walletClient.writeContract({
     address: address as Address,
@@ -182,6 +185,19 @@ async function submitRegistryTransaction(
     throw new Error("Registry transaction reverted");
   }
   return hash;
+}
+
+/** Constructs the EIP-1193 transaction context from trusted enrollment metadata. */
+export function chainForEnrollmentMetadata(metadata: Pick<EnrollmentMetadataResponse, "chainId">): Chain {
+  if (!Number.isSafeInteger(metadata.chainId) || metadata.chainId < 1) {
+    throw new Error("Enrollment metadata has an invalid chain ID");
+  }
+  return {
+    id: metadata.chainId,
+    name: `Enrollment chain ${metadata.chainId}`,
+    nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+    rpcUrls: { default: { http: [] }, public: { http: [] } },
+  };
 }
 
 export async function registerZkPassOnChain(
@@ -197,6 +213,7 @@ export async function registerZkPassOnChain(
   return submitRegistryTransaction(
     provider,
     account,
+    metadata,
     metadata.commitmentRegistryAddress,
     commitmentAbi,
     "register",
@@ -217,6 +234,7 @@ export async function registerZkAuthOnChain(
   return submitRegistryTransaction(
     provider,
     account,
+    metadata,
     metadata.merkleRootRegistryAddress,
     merkleRootAbi,
     "setRoot",

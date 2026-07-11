@@ -21,19 +21,12 @@ import { Badge } from "../components/ui/Badge";
 import { EmptyState } from "../components/ui/EmptyState";
 import { Skeleton } from "../components/ui/Skeleton";
 import { toast } from "../components/ui/Toast";
-import { blockchainApi, factorApi } from "../api";
+import { factorApi } from "../api";
 import { authorizeWallet, injectedMetaMask } from "../wallet/mfaFlow";
 import type { FactorInfo } from "@blockchain-mfa/shared";
 import { useI18n } from "../hooks/useI18n";
 import type { LocaleKey } from "../i18n/en";
 import { cn } from "../lib/cn";
-import type { BlockchainStatusResponse } from "@blockchain-mfa/shared";
-
-const KNOWN_TESTNET_CHAIN_IDS = new Set([300, 11155111, 11155420, 17000, 80002, 421614, 84532]);
-
-function isKnownTestnetChain(chainId: number | null) {
-  return chainId !== null && KNOWN_TESTNET_CHAIN_IDS.has(chainId);
-}
 
 export function SecurityPage() {
   const POLL_INTERVAL_MS = 4000;
@@ -42,7 +35,6 @@ export function SecurityPage() {
   const [factors, setFactors] = useState<FactorInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [revoking, setRevoking] = useState<string | null>(null);
-  const [blockchainStatus, setBlockchainStatus] = useState<BlockchainStatusResponse | null>(null);
 
   const fetchFactors = async () => {
     try {
@@ -57,15 +49,6 @@ export function SecurityPage() {
 
   useEffect(() => {
     fetchFactors();
-  }, []);
-
-  useEffect(() => {
-    blockchainApi
-      .status()
-      .then(setBlockchainStatus)
-      .catch(() => {
-        setBlockchainStatus(null);
-      });
   }, []);
 
   useEffect(() => {
@@ -182,11 +165,6 @@ export function SecurityPage() {
 
   const activeCount = factors.filter((f) => f.status === "active").length;
   const failedFactors = factors.filter((f) => f.status === "chain_failed");
-  const chainBadgeKey: LocaleKey = blockchainStatus?.connected && isKnownTestnetChain(blockchainStatus.chainId)
-    ? "demo.badge.testnet"
-    : blockchainStatus?.anchorMode === "evm"
-      ? "demo.badge.evm"
-      : "demo.badge.blockchain";
   const getEnrollRoute = (factor: FactorInfo) => factor.type === "zk_totp" ? "/enroll/zkauth" : "/enroll/zkpass";
 
   return (
@@ -196,56 +174,6 @@ export function SecurityPage() {
         <h1 className="text-title text-text">{t("security.title")}</h1>
         <p className="mt-1 text-sm text-text-muted">{t("security.subtitle")}</p>
       </div>
-
-      {blockchainStatus && (
-        <Card>
-          <CardHeader>
-            <div>
-              <CardTitle>{t("security.blockchainStatus")}</CardTitle>
-              <CardDescription>
-                {t("security.blockchainStatusDesc")}
-              </CardDescription>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Badge
-                variant={blockchainStatus.connected ? "success" : "warning"}
-                dot
-                size="sm"
-              >
-                {blockchainStatus.connected
-                  ? t("security.chainConnected")
-                  : blockchainStatus.anchorMode === "simulated"
-                    ? t("security.chainSimulated")
-                    : t("security.chainOffline")}
-              </Badge>
-              <Badge
-                variant={chainBadgeKey === "demo.badge.testnet" ? "info" : "neutral"}
-                size="sm"
-              >
-                {t(chainBadgeKey)}
-              </Badge>
-            </div>
-          </CardHeader>
-          <div className="mb-3 flex flex-wrap gap-2">
-            <Badge variant="success" size="sm">{t("demo.badge.zkpassRealProof")}</Badge>
-            <Badge variant="neutral" size="sm">{t("demo.badge.zkpassStubDisabled")}</Badge>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <StatusStat
-              label={t("security.blockchainMode")}
-              value={blockchainStatus.anchorMode}
-            />
-            <StatusStat
-              label={t("security.blockchainContracts")}
-              value={String(blockchainStatus.contracts.length)}
-            />
-            <StatusStat
-              label={t("security.blockchainHeight")}
-              value={blockchainStatus.blockNumber?.toString() ?? "—"}
-            />
-          </div>
-        </Card>
-      )}
 
       {failedFactors.length > 0 && (
         <Card>
@@ -420,17 +348,6 @@ export function SecurityPage() {
           />
         </div>
       </Card>
-    </div>
-  );
-}
-
-function StatusStat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-xl border border-border-default bg-surface-card-hover p-4">
-      <p className="text-micro uppercase tracking-wide text-text-subtle">
-        {label}
-      </p>
-      <p className="mt-1 text-sm font-semibold text-text">{value}</p>
     </div>
   );
 }

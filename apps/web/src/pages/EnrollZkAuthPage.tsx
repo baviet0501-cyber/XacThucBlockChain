@@ -26,7 +26,7 @@ interface ZkAuthArtifacts {
 }
 
 export interface EnrollZkAuthServices {
-  authorize(): Promise<WalletAuthorization>;
+  authorize(metadata: EnrollmentMetadataResponse): Promise<WalletAuthorization>;
   enrollmentMetadata(): Promise<EnrollmentMetadataResponse>;
   createArtifacts(): Promise<ZkAuthArtifacts>;
   registerOnChain(authorization: WalletAuthorization, metadata: EnrollmentMetadataResponse, merkleRoot: string): Promise<string | undefined>;
@@ -36,7 +36,7 @@ export interface EnrollZkAuthServices {
 }
 
 const defaultServices: EnrollZkAuthServices = {
-  authorize: () => authorizeWallet(injectedMetaMask(), "enroll"),
+  authorize: (metadata) => authorizeWallet(injectedMetaMask(), "enroll", metadata.chainId),
   enrollmentMetadata: factorApi.enrollmentMetadata,
   async createArtifacts() {
     const zkauth = await import("../zkp/zkauth");
@@ -61,6 +61,7 @@ const defaultServices: EnrollZkAuthServices = {
 export function EnrollZkAuthPage({ services = defaultServices }: { services?: EnrollZkAuthServices } = {}) {
   const [artifacts, setArtifacts] = useState<ZkAuthArtifacts | null>(null);
   const [authorization, setAuthorization] = useState<WalletAuthorization | null>(null);
+  const [enrollmentMetadata, setEnrollmentMetadata] = useState<EnrollmentMetadataResponse | null>(null);
   const [token, setToken] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -71,9 +72,11 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
     setError("");
     let nextAuthorization: WalletAuthorization | undefined;
     try {
-      nextAuthorization = await services.authorize();
+      const metadata = await services.enrollmentMetadata();
+      nextAuthorization = await services.authorize(metadata);
       const nextArtifacts = await services.createArtifacts();
       setAuthorization(nextAuthorization);
+      setEnrollmentMetadata(metadata);
       setArtifacts(nextArtifacts);
     } catch (cause) {
       nextAuthorization?.operation?.dispose();
@@ -85,12 +88,11 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
 
   const confirm = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!artifacts || !authorization) return;
+    if (!artifacts || !authorization || !enrollmentMetadata) return;
     setLoading(true);
     setError("");
     try {
-      const metadata = await services.enrollmentMetadata();
-      const chainTxHash = await services.registerOnChain(authorization, metadata, artifacts.merkleRoot);
+      const chainTxHash = await services.registerOnChain(authorization, enrollmentMetadata, artifacts.merkleRoot);
       const enrollment = await services.enroll({
         merkleRoot: artifacts.merkleRoot,
         baseStep: artifacts.baseStep,

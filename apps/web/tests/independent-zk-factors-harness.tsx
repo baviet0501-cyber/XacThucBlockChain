@@ -2,6 +2,7 @@ import React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { I18nProvider } from "../src/hooks/useI18n";
+import { factorApi } from "../src/api";
 import { EnrollZkAuthPage, type EnrollZkAuthServices } from "../src/pages/EnrollZkAuthPage";
 import { EnrollZkPassPage, type EnrollZkPassServices } from "../src/pages/EnrollZkPassPage";
 import { ForgotPasswordPage, type ForgotPasswordServices } from "../src/pages/ForgotPasswordPage";
@@ -74,18 +75,11 @@ export function mountLogin(mode: "both" | "zkpass") {
 }
 
 const authorization = { provider: {} as any, account: "0x1111111111111111111111111111111111111111", walletProofToken: "wallet-proof" };
-const metadata = {
-  chainId: 300,
-  requiresClientTransactions: true,
-  commitmentRegistryAddress: "0x0000000000000000000000000000000000000001",
-  merkleRootRegistryAddress: "0x0000000000000000000000000000000000000002",
-};
-
 export function mountZkPassEnrollment() {
   const harness = state();
   const services: EnrollZkPassServices = {
     authorize: async () => { harness.calls.push("wallet:enroll"); return authorization; },
-    enrollmentMetadata: async () => metadata,
+    enrollmentMetadata: async () => { harness.calls.push("enrollment.metadata"); return factorApi.enrollmentMetadata(); },
     buildProof: async () => { harness.calls.push("zkpass.proof"); return { commitment: "1", proof }; },
     registerOnChain: async () => { harness.calls.push("zkpass.transaction"); return `0x${"a".repeat(64)}`; },
     enroll: async (data) => { harness.calls.push("zkpass.enroll"); harness.enrollments.push(data); return { factorId: "factor", status: "active" }; },
@@ -97,7 +91,7 @@ export function mountZkAuthEnrollment() {
   const harness = state();
   const services: EnrollZkAuthServices = {
     authorize: async () => { harness.calls.push("wallet:enroll"); return authorization; },
-    enrollmentMetadata: async () => metadata,
+    enrollmentMetadata: async () => { harness.calls.push("enrollment.metadata"); return factorApi.enrollmentMetadata(); },
     createArtifacts: async () => { harness.calls.push("zkauth.artifacts"); return { treeJson: "{}", merkleRoot: "2", baseStep: 3, otpauthUri: "otpauth://test", qrCode: "data:image/png;base64,AA==" }; },
     registerOnChain: async () => { harness.calls.push("zkauth.transaction"); return `0x${"b".repeat(64)}`; },
     enroll: async (data) => { harness.calls.push("zkauth.enroll"); harness.enrollments.push(data); return { factorId: "factor", status: "pending", confirmationNonce: "4" as any }; },
@@ -107,10 +101,13 @@ export function mountZkAuthEnrollment() {
   render(<EnrollZkAuthPage services={services} />);
 }
 
-export function mountForgotPassword() {
+export function mountForgotPassword(includeDevOtp = true) {
   const harness = state();
   const services: ForgotPasswordServices = {
-    request: async () => { harness.calls.push("password-reset.request"); return { status: "accepted", devOtp: "123456" }; },
+    request: async () => {
+      harness.calls.push("password-reset.request");
+      return includeDevOtp ? { status: "accepted", devOtp: "123456" } : { status: "accepted" };
+    },
     confirm: async (data) => { harness.calls.push("password-reset.confirm"); harness.resetConfirmation = data; return { status: "password_reset" }; },
   };
   render(<ForgotPasswordPage services={services} />);
