@@ -26,7 +26,7 @@ interface Step {
 }
 
 const icons = [UserPlus, Smartphone, KeyRound, Fingerprint, ScrollText];
-const paths = ["/register", "/enroll/totp", "/login", "/enroll/zkpass", "/audit"];
+const paths = ["/register", "/enroll/zkauth", "/login", "/enroll/zkpass", "/audit"];
 
 export function OnboardingPage() {
   const { t } = useI18n();

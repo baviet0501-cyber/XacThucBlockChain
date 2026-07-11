@@ -4,7 +4,7 @@ import {
   LayoutDashboard,
   ShieldCheck,
   ScrollText,
-  WalletCards,
+  Fingerprint,
   ChevronLeft,
   X,
   Smartphone,
@@ -35,8 +35,8 @@ const mainNav: NavItem[] = [
 ];
 
 const enrollNav: NavItem[] = [
-  { to: "/enroll/totp", labelKey: "nav.enrollTotp", icon: Smartphone },
-  { to: "/enroll/wallet-mfa", labelKey: "nav.walletMfa", icon: WalletCards },
+  { to: "/enroll/zkpass", labelKey: "nav.enrollZkpass", icon: Fingerprint },
+  { to: "/enroll/zkauth", labelKey: "nav.enrollZkauth", icon: Smartphone },
 ];
 
 const groups: NavGroup[] = [

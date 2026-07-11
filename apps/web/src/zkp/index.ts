@@ -1,4 +1,4 @@
-/** Wallet-bound ZKPass browser proof generation. Real Groth16 only. */
+/** Browser-local ZKPass proof generation. Real Groth16 only. */
 import { sha256Hex } from "../crypto";
 
 export interface ZKPassProof {

@@ -9,7 +9,6 @@ import { Card } from "../components/ui/Card";
 import { Input } from "../components/ui/Input";
 import { LocaleToggle } from "../components/ui/LocaleToggle";
 import { useI18n } from "../hooks/useI18n";
-import { setWalletSetupContext } from "../wallet/setupContext";
 
 export interface RegisterPageServices {
   register(data: RegisterRequest): Promise<RegisterResponse>;
@@ -33,12 +32,8 @@ export function RegisterPage({ services = defaultServices }: { services?: Regist
     const submittedPassword = password;
     setPassword("");
     try {
-      const result = await services.register({ email, password: submittedPassword, displayName });
-      if (result.status !== "requires_wallet_enrollment" || !result.setupToken) {
-        throw new Error("Wallet enrollment context was not returned");
-      }
-      setWalletSetupContext(result.setupToken);
-      navigate("/enroll/wallet-mfa", { replace: true });
+      await services.register({ email, password: submittedPassword, displayName });
+      navigate("/login", { replace: true });
     } catch (cause) {
       setError((cause as { error?: string })?.error || (cause instanceof Error ? cause.message : t("register.failed")));
     } finally {

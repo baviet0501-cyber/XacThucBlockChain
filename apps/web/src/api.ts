@@ -13,6 +13,15 @@ import type {
   ZkAuthEnrollResponse,
   ZkAuthConfirmRequest,
   ZkAuthTreeResponse,
+  ZkPassChallengeRequest,
+  ZkPassChallengeResponse,
+  ZkAuthChallengeRequest,
+  ZkAuthChallengeResponse,
+  FactorAuthenticationResponse,
+  PasswordResetRequest,
+  PasswordResetRequestResponse,
+  PasswordResetConfirmRequest,
+  EnrollmentMetadataResponse,
   AuditEventResponse,
   AuditStatsResponse,
   BlockchainStatusResponse,
@@ -22,11 +31,6 @@ import type {
   WalletChallengeResponse,
   VerifyWalletChallengeRequest,
   VerifyWalletChallengeResponse,
-  WalletMfaEnrollChallengeResponse,
-  WalletMfaPrepareRequest,
-  WalletMfaPrepareResponse,
-  WalletMfaCompleteRequest,
-  WalletMfaStartResponse,
   ZkProofData,
 } from "@blockchain-mfa/shared";
 
@@ -143,7 +147,7 @@ export const authApi = {
     request<{ user: PublicUser; factors: FactorInfo[]; activeSessions: number }>("/auth/me"),
 };
 
-export const walletMfaApi = {
+export const walletProofApi = {
   createChallenge: (data: WalletChallengeRequest) =>
     request<WalletChallengeResponse>("/wallet/challenges", {
       method: "POST",
@@ -156,53 +160,6 @@ export const walletMfaApi = {
       body: JSON.stringify(data),
     }),
 
-  enrollChallenge: (data: { walletProofToken: string; recoveryToken?: string }) =>
-    request<WalletMfaEnrollChallengeResponse>("/factors/wallet-mfa/enroll/challenge", {
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-
-  prepare: (data: WalletMfaPrepareRequest & { recoveryToken?: string }) =>
-    request<WalletMfaPrepareResponse>("/factors/wallet-mfa/enroll/prepare", {
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-
-  complete: (data: WalletMfaCompleteRequest & { recoveryToken?: string }) =>
-    request<{ status: "active"; recoveryCodes: string[] }>("/factors/wallet-mfa/enroll/complete", {
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-
-  start: (data: { walletProofToken: string }) =>
-    request<WalletMfaStartResponse>("/auth/wallet/start", {
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-
-  verifyZkpass: (data: { flowId: string; proof: ZkProofData }) =>
-    request<{ status: "requires_zkauth"; timestep: number; nonce: string; merkleRoot: string }>(
-      "/auth/wallet/verify-zkpass",
-      { method: "POST", body: JSON.stringify(data) }
-    ),
-
-  verifyZkauth: (data: { flowId: string; proof: ZkProofData }) =>
-    request<{ accessToken: string; user: PublicUser }>("/auth/wallet/verify-zkauth", {
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-
-  recoveryStart: (data: { email: string; password: string; recoveryCode: string }) =>
-    request<{ recoveryToken: string; scope: "wallet:rebind" }>("/auth/recovery/start", {
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-
-  recoveryRebind: (data: { recoveryToken: string; walletProofToken: string }) =>
-    request<{ status: "requires_enrollment"; setupToken: string; walletAddress: string }>(
-      "/auth/recovery/rebind",
-      { method: "POST", body: JSON.stringify(data) }
-    ),
 };
 
 // ─── Factor API ─────────────────────────────────────
@@ -210,6 +167,9 @@ export const walletMfaApi = {
 export const factorApi = {
   list: () =>
     request<{ factors: FactorInfo[]; mfaRequired: boolean }>("/factors"),
+
+  enrollmentMetadata: () =>
+    request<EnrollmentMetadataResponse>("/factors/enrollment/metadata"),
 
   totpEnroll: (data: TotpEnrollRequest = {}) =>
     request<{ factorId: string; secret: string; qrCode: string }>("/factors/totp/enroll", {
@@ -223,29 +183,73 @@ export const factorApi = {
       { method: "POST", body: JSON.stringify(data) }
     ),
 
-  zkpassEnroll: (data: ZkPassEnrollRequest) =>
+  revoke: (id: string, walletProofToken: string) =>
+    request<{ message: string }>(`/factors/${id}`, {
+      method: "DELETE",
+      body: JSON.stringify({ walletProofToken }),
+    }),
+};
+
+export const zkpassApi = {
+  enroll: (data: ZkPassEnrollRequest) =>
     request<{ factorId: string; status: string }>("/factors/zkpass/enroll", {
       method: "POST",
       body: JSON.stringify(data),
     }),
 
-  zkauthEnroll: (data: ZkAuthEnrollRequest) =>
+  createChallenge: (data: ZkPassChallengeRequest) =>
+    request<ZkPassChallengeResponse>("/zkpass/challenge", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  verify: (data: { challengeId: string; factorId: string; proof: ZkProofData }) =>
+    request<FactorAuthenticationResponse>("/zkpass/verify", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+};
+
+export const zkauthApi = {
+  enroll: (data: ZkAuthEnrollRequest) =>
     request<ZkAuthEnrollResponse>("/factors/zkauth/enroll", {
       method: "POST",
       body: JSON.stringify(data),
     }),
 
-  zkauthConfirm: (data: ZkAuthConfirmRequest) =>
+  confirm: (data: ZkAuthConfirmRequest) =>
     request<{ status: string; recoveryCodes: string[] }>("/factors/zkauth/confirm", {
       method: "POST",
       body: JSON.stringify(data),
     }),
 
-  zkauthTree: () =>
-    request<ZkAuthTreeResponse>("/factors/zkauth/tree"),
+  tree: () => request<ZkAuthTreeResponse>("/factors/zkauth/tree"),
 
-  revoke: (id: string) =>
-    request<{ message: string }>(`/factors/${id}`, { method: "DELETE" }),
+  createChallenge: (data: ZkAuthChallengeRequest) =>
+    request<ZkAuthChallengeResponse>("/zkauth/challenge", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  verify: (data: { challengeId: string; factorId: string; timestep: number; proof: ZkProofData }) =>
+    request<FactorAuthenticationResponse>("/zkauth/verify", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+};
+
+export const passwordResetApi = {
+  request: (data: PasswordResetRequest) =>
+    request<PasswordResetRequestResponse>("/auth/password-reset/request", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  confirm: (data: PasswordResetConfirmRequest) =>
+    request<{ status: "password_reset" }>("/auth/password-reset/confirm", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
 };
 
 // ─── Audit API ──────────────────────────────────────

@@ -195,6 +195,30 @@ describe("independent wallet-scoped ZK factors", () => {
     }));
   });
 
+  it("publishes only enrollment metadata to authenticated users", async () => {
+    const unauthenticated = await request(app).get("/v1/factors/enrollment/metadata");
+    expect(unauthenticated.status).toBe(401);
+
+    const simulated = await request(app)
+      .get("/v1/factors/enrollment/metadata")
+      .set("Authorization", `Bearer ${accessToken}`);
+    expect(simulated.status).toBe(200);
+    expect(simulated.body).toEqual({ chainId: 300, requiresClientTransactions: false });
+
+    chainMode.enabled = true;
+    chainMode.strict = true;
+    const strict = await request(app)
+      .get("/v1/factors/enrollment/metadata")
+      .set("Authorization", `Bearer ${accessToken}`);
+    expect(strict.status).toBe(200);
+    expect(strict.body).toEqual({
+      chainId: 300,
+      requiresClientTransactions: true,
+      commitmentRegistryAddress: chainClient.registryAddresses.commitment,
+      merkleRootRegistryAddress: chainClient.registryAddresses.merkleRoot,
+    });
+  });
+
   it("confirms strict ZKPass enrollment against the bound wallet without a server registration write", async () => {
     chainMode.enabled = true;
     chainMode.strict = true;

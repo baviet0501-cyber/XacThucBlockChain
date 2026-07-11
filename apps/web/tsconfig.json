@@ -13,7 +13,8 @@
     "noEmit": true,
     "baseUrl": ".",
     "paths": {
-      "@/*": ["src/*"]
+      "@/*": ["src/*"],
+      "@blockchain-mfa/shared": ["../../packages/shared/src/index.ts"]
     }
   },
   "include": ["src"]

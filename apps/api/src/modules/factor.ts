@@ -211,6 +211,24 @@ async function requireWalletProofForFactor(
 
 export function registerFactorRoutes(router: Router): Router {
   router.get(
+    "/factors/enrollment/metadata",
+    authGuard,
+    wrap(async (_req, res) => {
+      const requiresClientTransactions = config.isStrictBlockchainMode;
+      res.json({
+        chainId: config.chainId,
+        requiresClientTransactions,
+        ...(requiresClientTransactions
+          ? {
+              commitmentRegistryAddress: chainClient.registryAddresses.commitment,
+              merkleRootRegistryAddress: chainClient.registryAddresses.merkleRoot,
+            }
+          : {}),
+      });
+    })
+  );
+
+  router.get(
     "/factors",
     authGuard,
     wrap(async (req, res) => {

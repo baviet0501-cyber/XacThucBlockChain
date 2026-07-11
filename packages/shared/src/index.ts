@@ -254,6 +254,34 @@ export interface ZkAuthTreeResponse {
   storageUri: string | null;
 }
 
+export interface EnrollmentMetadataResponse {
+  chainId: number;
+  requiresClientTransactions: boolean;
+  commitmentRegistryAddress?: string;
+  merkleRootRegistryAddress?: string;
+}
+
+export interface ZkPassChallengeResponse {
+  nonce: string;
+  uid: string;
+  provingKeyURI: string;
+  circuitWasmURI: string;
+  expiresAt: string;
+}
+
+export interface ZkAuthChallengeResponse {
+  nonce: string;
+  timestep: number;
+  merkleRoot: string;
+  expiresAt: string;
+}
+
+export interface FactorAuthenticationResponse {
+  status: "authenticated";
+  accessToken: string;
+  user: PublicUser;
+}
+
 export interface ZkAuthConfirmRequest {
   factorId: string;
   timestep: number;

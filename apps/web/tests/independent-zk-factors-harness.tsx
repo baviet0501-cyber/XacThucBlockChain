@@ -1,0 +1,126 @@
+import React from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { I18nProvider } from "../src/hooks/useI18n";
+import { EnrollZkAuthPage, type EnrollZkAuthServices } from "../src/pages/EnrollZkAuthPage";
+import { EnrollZkPassPage, type EnrollZkPassServices } from "../src/pages/EnrollZkPassPage";
+import { ForgotPasswordPage, type ForgotPasswordServices } from "../src/pages/ForgotPasswordPage";
+import { LoginPage, type IndependentLoginServices } from "../src/pages/LoginPage";
+import { SecurityPage } from "../src/pages/SecurityPage";
+
+const proof = {
+  pi_a: ["0", "0"] as [string, string],
+  pi_b: [["0", "0"], ["0", "0"]] as [[string, string], [string, string]],
+  pi_c: ["0", "0"] as [string, string],
+  pub_signals: ["1", "2", "3", "4"],
+};
+
+declare global {
+  interface Window {
+    __independentZkHarness?: {
+      calls: string[];
+      enrollments: unknown[];
+      resetConfirmation?: unknown;
+    };
+  }
+}
+
+let root: Root | null = null;
+
+function state() {
+  const value = { calls: [] as string[], enrollments: [] as unknown[] };
+  window.__independentZkHarness = value;
+  return value;
+}
+
+function render(element: React.ReactElement) {
+  root?.unmount();
+  document.body.innerHTML = '<div id="independent-zk-harness"></div>';
+  root = createRoot(document.getElementById("independent-zk-harness")!);
+  root.render(<MemoryRouter><I18nProvider>{element}</I18nProvider></MemoryRouter>);
+}
+
+function LocationProbe() {
+  return <div data-testid="location">{useLocation().pathname}</div>;
+}
+
+const factor = (id: string, type: "zk_passwordless" | "zk_totp") => ({
+  id,
+  type,
+  status: "active",
+  label: type === "zk_passwordless" ? "ZKPass" : "zkAuth",
+  walletBound: true,
+  confirmedAt: null,
+  createdAt: "2026-07-11T00:00:00.000Z",
+} as const);
+
+export function mountLogin(mode: "both" | "zkpass") {
+  const harness = state();
+  const services: IndependentLoginServices = {
+    login: async () => ({
+      status: "requires_mfa",
+      challengeId: "11111111-1111-4111-8111-111111111111",
+      factors: mode === "both" ? [factor("zkpass", "zk_passwordless"), factor("zkauth", "zk_totp")] : [factor("zkpass", "zk_passwordless")],
+      expiresAt: "2026-07-11T01:00:00.000Z",
+    }),
+    zkpassChallenge: async () => { harness.calls.push("zkpass.challenge"); return { nonce: "1", uid: "user@example.test", provingKeyURI: "", circuitWasmURI: "", expiresAt: "" }; },
+    zkpassVerify: async () => { harness.calls.push("zkpass.verify"); return { status: "authenticated", accessToken: "token", user: { id: "user", email: "user@example.test", displayName: "User", roles: ["member"], mfaEnabled: true, createdAt: "", lastLoginAt: null } }; },
+    zkauthChallenge: async () => { harness.calls.push("zkauth.challenge"); return { nonce: "2", timestep: 3, merkleRoot: "4", expiresAt: "" }; },
+    zkauthVerify: async () => { harness.calls.push("zkauth.verify"); return { status: "authenticated", accessToken: "token", user: { id: "user", email: "user@example.test", displayName: "User", roles: ["member"], mfaEnabled: true, createdAt: "", lastLoginAt: null } }; },
+    buildZkPassProof: async () => { harness.calls.push("zkpass.proof"); return proof; },
+    buildZkAuthProof: async () => { harness.calls.push("zkauth.proof"); return { proof, timestep: 3 }; },
+  };
+  render(<LoginPage services={services} onLogin={() => harness.calls.push("onLogin")} />);
+}
+
+const authorization = { provider: {} as any, account: "0x1111111111111111111111111111111111111111", walletProofToken: "wallet-proof" };
+const metadata = {
+  chainId: 300,
+  requiresClientTransactions: true,
+  commitmentRegistryAddress: "0x0000000000000000000000000000000000000001",
+  merkleRootRegistryAddress: "0x0000000000000000000000000000000000000002",
+};
+
+export function mountZkPassEnrollment() {
+  const harness = state();
+  const services: EnrollZkPassServices = {
+    authorize: async () => { harness.calls.push("wallet:enroll"); return authorization; },
+    enrollmentMetadata: async () => metadata,
+    buildProof: async () => { harness.calls.push("zkpass.proof"); return { commitment: "1", proof }; },
+    registerOnChain: async () => { harness.calls.push("zkpass.transaction"); return `0x${"a".repeat(64)}`; },
+    enroll: async (data) => { harness.calls.push("zkpass.enroll"); harness.enrollments.push(data); return { factorId: "factor", status: "active" }; },
+  };
+  render(<EnrollZkPassPage services={services} />);
+}
+
+export function mountZkAuthEnrollment() {
+  const harness = state();
+  const services: EnrollZkAuthServices = {
+    authorize: async () => { harness.calls.push("wallet:enroll"); return authorization; },
+    enrollmentMetadata: async () => metadata,
+    createArtifacts: async () => { harness.calls.push("zkauth.artifacts"); return { treeJson: "{}", merkleRoot: "2", baseStep: 3, otpauthUri: "otpauth://test", qrCode: "data:image/png;base64,AA==" }; },
+    registerOnChain: async () => { harness.calls.push("zkauth.transaction"); return `0x${"b".repeat(64)}`; },
+    enroll: async (data) => { harness.calls.push("zkauth.enroll"); harness.enrollments.push(data); return { factorId: "factor", status: "pending", confirmationNonce: "4" as any }; },
+    buildProof: async () => { harness.calls.push("zkauth.proof"); return { proof, timestep: 3 }; },
+    confirm: async () => { harness.calls.push("zkauth.confirm"); return { status: "active" }; },
+  };
+  render(<EnrollZkAuthPage services={services} />);
+}
+
+export function mountForgotPassword() {
+  const harness = state();
+  const services: ForgotPasswordServices = {
+    request: async () => { harness.calls.push("password-reset.request"); return { status: "accepted", devOtp: "123456" }; },
+    confirm: async (data) => { harness.calls.push("password-reset.confirm"); harness.resetConfirmation = data; return { status: "password_reset" }; },
+  };
+  render(<ForgotPasswordPage services={services} />);
+}
+
+export function mountSecurity() {
+  state();
+  render(<Routes>
+    <Route path="/" element={<SecurityPage />} />
+    <Route path="/enroll/zkpass" element={<LocationProbe />} />
+    <Route path="/enroll/zkauth" element={<LocationProbe />} />
+  </Routes>);
+}

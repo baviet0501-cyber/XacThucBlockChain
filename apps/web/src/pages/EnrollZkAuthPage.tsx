@@ -1,0 +1,136 @@
+import React, { useState } from "react";
+import { Activity } from "lucide-react";
+import type { EnrollmentMetadataResponse, ZkAuthEnrollRequest, ZkAuthEnrollResponse, ZkProofData } from "@blockchain-mfa/shared";
+import { factorApi, zkauthApi } from "../api";
+import { Button } from "../components/ui/Button";
+import { Card } from "../components/ui/Card";
+import { CodeBlock } from "../components/ui/CodeBlock";
+import { Input } from "../components/ui/Input";
+import { authorizeWallet, injectedMetaMask, registerZkAuthOnChain, type WalletOperation } from "../wallet/mfaFlow";
+import type { Eip1193Provider } from "../wallet/metamask";
+import { saveZkAuthTree } from "../zkp/zkauthStore";
+
+interface WalletAuthorization {
+  provider: Eip1193Provider;
+  account: string;
+  walletProofToken: string;
+  operation?: WalletOperation;
+}
+
+interface ZkAuthArtifacts {
+  treeJson: string;
+  merkleRoot: string;
+  baseStep: number;
+  otpauthUri: string;
+  qrCode: string;
+}
+
+export interface EnrollZkAuthServices {
+  authorize(): Promise<WalletAuthorization>;
+  enrollmentMetadata(): Promise<EnrollmentMetadataResponse>;
+  createArtifacts(): Promise<ZkAuthArtifacts>;
+  registerOnChain(authorization: WalletAuthorization, metadata: EnrollmentMetadataResponse, merkleRoot: string): Promise<string | undefined>;
+  enroll(data: ZkAuthEnrollRequest): Promise<ZkAuthEnrollResponse>;
+  buildProof(artifacts: ZkAuthArtifacts, token: string, nonce: string): Promise<{ proof: ZkProofData; timestep: number } | null>;
+  confirm(data: { factorId: string; timestep: number; proof: ZkProofData }): Promise<{ status: string }>;
+}
+
+const defaultServices: EnrollZkAuthServices = {
+  authorize: () => authorizeWallet(injectedMetaMask(), "enroll"),
+  enrollmentMetadata: factorApi.enrollmentMetadata,
+  async createArtifacts() {
+    const zkauth = await import("../zkp/zkauth");
+    const artifacts = await zkauth.createZkAuthEnrollment();
+    return { ...artifacts, qrCode: await zkauth.createQrDataUrl(artifacts.otpauthUri) };
+  },
+  registerOnChain({ provider, account, operation }, metadata, merkleRoot) {
+    return registerZkAuthOnChain(provider, account, metadata, merkleRoot, operation);
+  },
+  enroll: zkauthApi.enroll,
+  async buildProof(artifacts, token, nonce) {
+    const zkauth = await import("../zkp/zkauth");
+    return zkauth.generateZkAuthProofFromTree(artifacts.treeJson, token, {
+      merkleRoot: artifacts.merkleRoot,
+      nonce,
+      timestep: Math.floor(Date.now() / 30_000),
+    });
+  },
+  confirm: zkauthApi.confirm,
+};
+
+export function EnrollZkAuthPage({ services = defaultServices }: { services?: EnrollZkAuthServices } = {}) {
+  const [artifacts, setArtifacts] = useState<ZkAuthArtifacts | null>(null);
+  const [authorization, setAuthorization] = useState<WalletAuthorization | null>(null);
+  const [token, setToken] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [completed, setCompleted] = useState(false);
+
+  const prepare = async () => {
+    setLoading(true);
+    setError("");
+    let nextAuthorization: WalletAuthorization | undefined;
+    try {
+      nextAuthorization = await services.authorize();
+      const nextArtifacts = await services.createArtifacts();
+      setAuthorization(nextAuthorization);
+      setArtifacts(nextArtifacts);
+    } catch (cause) {
+      nextAuthorization?.operation?.dispose();
+      setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : "zkAuth setup failed"));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const confirm = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!artifacts || !authorization) return;
+    setLoading(true);
+    setError("");
+    try {
+      const metadata = await services.enrollmentMetadata();
+      const chainTxHash = await services.registerOnChain(authorization, metadata, artifacts.merkleRoot);
+      const enrollment = await services.enroll({
+        merkleRoot: artifacts.merkleRoot,
+        baseStep: artifacts.baseStep,
+        circuitVersion: "v1.0.0",
+        walletProofToken: authorization.walletProofToken,
+        ...(chainTxHash ? { chainTxHash } : {}),
+      });
+      const generated = await services.buildProof(artifacts, token, enrollment.confirmationNonce);
+      if (!generated) throw new Error("The authenticator code is invalid for this zkAuth tree.");
+      await services.confirm({ factorId: enrollment.factorId, timestep: generated.timestep, proof: generated.proof });
+      saveZkAuthTree(artifacts.merkleRoot, artifacts.treeJson);
+      setToken("");
+      setCompleted(true);
+    } catch (cause) {
+      setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : "zkAuth enrollment failed"));
+    } finally {
+      authorization.operation?.dispose();
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="mx-auto max-w-2xl animate-fade-in">
+      <div className="mb-8"><h1 className="text-title text-text">Enroll zkAuth</h1><p className="mt-1 text-sm text-text-muted">Generate a browser-local TOTP tree, then activate its independent Merkle-root factor.</p></div>
+      <Card padding="lg">
+        {completed ? (
+          <div className="space-y-4 text-center"><Activity className="mx-auto h-10 w-10 text-accent-green-500" /><h2 className="text-subtitle text-text">zkAuth is active</h2><p className="text-sm text-text-muted">This browser keeps the local tree needed for future zkAuth proofs.</p></div>
+        ) : !artifacts ? (
+          <div className="space-y-5 text-center"><Activity className="mx-auto h-10 w-10 text-primary-500" /><p className="text-sm text-text-muted">MetaMask signs an enrollment proof before this browser creates the local zkAuth tree.</p><Button className="w-full" size="lg" loading={loading} onClick={prepare}>Prepare zkAuth</Button>{error && <p role="alert" className="text-sm text-danger-600">{error}</p>}</div>
+        ) : (
+          <form className="space-y-5" onSubmit={confirm}>
+            <p className="text-sm text-text-muted">Scan this code with an authenticator app, then confirm its current six-digit code.</p>
+            <div className="flex justify-center"><img src={artifacts.qrCode} alt="zkAuth QR code" className="h-48 w-48 rounded-xl bg-white p-3" /></div>
+            <CodeBlock value={artifacts.otpauthUri} label="Authenticator URI" />
+            <Input label="Authenticator code" inputMode="numeric" maxLength={6} value={token} onChange={(event) => setToken(event.target.value.replace(/\D/g, "").slice(0, 6))} required />
+            {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
+            <Button type="submit" className="w-full" size="lg" loading={loading} disabled={token.length !== 6}>Confirm zkAuth</Button>
+          </form>
+        )}
+      </Card>
+    </div>
+  );
+}

@@ -22,6 +22,7 @@ import { EmptyState } from "../components/ui/EmptyState";
 import { Skeleton } from "../components/ui/Skeleton";
 import { toast } from "../components/ui/Toast";
 import { blockchainApi, factorApi } from "../api";
+import { authorizeWallet, injectedMetaMask } from "../wallet/mfaFlow";
 import type { FactorInfo } from "@blockchain-mfa/shared";
 import { useI18n } from "../hooks/useI18n";
 import type { LocaleKey } from "../i18n/en";
@@ -32,10 +33,6 @@ const KNOWN_TESTNET_CHAIN_IDS = new Set([300, 11155111, 11155420, 17000, 80002, 
 
 function isKnownTestnetChain(chainId: number | null) {
   return chainId !== null && KNOWN_TESTNET_CHAIN_IDS.has(chainId);
-}
-
-function isWalletBoundZkFactor(factor: FactorInfo) {
-  return factor.walletBound && (factor.type === "zk_passwordless" || factor.type === "zk_totp");
 }
 
 export function SecurityPage() {
@@ -86,13 +83,17 @@ export function SecurityPage() {
 
   const handleRevoke = async (id: string) => {
     setRevoking(id);
+    let operation: Awaited<ReturnType<typeof authorizeWallet>>["operation"] | undefined;
     try {
-      await factorApi.revoke(id);
+      const authorization = await authorizeWallet(injectedMetaMask(), "revoke");
+      operation = authorization.operation;
+      await factorApi.revoke(id, authorization.walletProofToken);
       toast(t("security.factorRevoked"), "success");
       fetchFactors();
     } catch (err: any) {
       toast(err.error || t("security.revokeFailed"), "error");
     } finally {
+      operation?.dispose();
       setRevoking(null);
     }
   };
@@ -181,13 +182,12 @@ export function SecurityPage() {
 
   const activeCount = factors.filter((f) => f.status === "active").length;
   const failedFactors = factors.filter((f) => f.status === "chain_failed");
-  const hasWalletBoundFactors = factors.some(isWalletBoundZkFactor);
   const chainBadgeKey: LocaleKey = blockchainStatus?.connected && isKnownTestnetChain(blockchainStatus.chainId)
     ? "demo.badge.testnet"
     : blockchainStatus?.anchorMode === "evm"
       ? "demo.badge.evm"
       : "demo.badge.blockchain";
-  const getEnrollRoute = () => "/enroll/wallet-mfa";
+  const getEnrollRoute = (factor: FactorInfo) => factor.type === "zk_totp" ? "/enroll/zkauth" : "/enroll/zkpass";
 
   return (
     <div className="space-y-8 animate-fade-in">
@@ -280,7 +280,7 @@ export function SecurityPage() {
                 <Button
                   size="sm"
                   variant="secondary"
-                  onClick={() => navigate(getEnrollRoute())}
+                  onClick={() => navigate(getEnrollRoute(factor))}
                 >
                   {t("security.retryEnroll")}
                 </Button>
@@ -299,20 +299,11 @@ export function SecurityPage() {
               {t("security.activeCount", { n: activeCount })}
             </CardDescription>
           </div>
-          <Button size="sm" onClick={() => navigate("/enroll/wallet-mfa")}>
-            <Plus className="h-3.5 w-3.5" />
-            {t("security.addFactor")}
-          </Button>
-        </CardHeader>
-
-        {hasWalletBoundFactors && (
-          <div className="mb-4 flex flex-col gap-3 rounded-xl border border-primary-200 bg-primary-50/60 p-4 dark:border-primary-500/20 dark:bg-primary-500/5 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-sm text-text-muted">{t("security.walletMfaAtomicGuidance")}</p>
-            <Button size="sm" variant="secondary" onClick={() => navigate("/recover-wallet")}>
-              {t("security.recoverRebind")}
-            </Button>
+          <div className="flex gap-2">
+            <Button size="sm" onClick={() => navigate("/enroll/zkpass")}><Plus className="h-3.5 w-3.5" /> ZKPass</Button>
+            <Button size="sm" variant="secondary" onClick={() => navigate("/enroll/zkauth")}><Plus className="h-3.5 w-3.5" /> zkAuth</Button>
           </div>
-        )}
+        </CardHeader>
 
         {loading ? (
           <div className="space-y-4">
@@ -326,7 +317,7 @@ export function SecurityPage() {
             title={t("security.noFactors")}
             description={t("security.noFactorsDesc")}
             action={
-              <Button size="sm" onClick={() => navigate("/enroll/totp")}>
+              <Button size="sm" onClick={() => navigate("/enroll/zkpass")}>
                 <Plus className="h-3.5 w-3.5" />
                 {t("security.enrollFactor")}
               </Button>
@@ -380,7 +371,7 @@ export function SecurityPage() {
                   </div>
                 </div>
 
-                {f.status === "active" && !isWalletBoundZkFactor(f) && (
+                {f.status === "active" && (
                   <Button
                     variant="danger"
                     size="sm"
