@@ -2,47 +2,27 @@
   "network": "zkSyncTestnet",
   "chainId": 300,
   "contracts": {
-    "AuthAuditTrail": "0x4350902ebA12DE31463914C9b86702DE52612dFe",
-    "CommitmentRegistry": "0x08530699f798Fdb3B7f9edaaE6c8A5AfDFa2626c",
-    "MerkleRootRegistry": "0x5e6c0633325a7159759B8D73b62Ac920eEF6A056"
-  },
-  "transactions": {
-    "AuthAuditTrail": {
-      "hash": "0xa37c7d0505183db3e42a2270191dd14c449e6cc82c722890172e3e43523f5b43",
-      "blockNumber": 7842664,
-      "gasUsed": "135146",
-      "feeEth": "0.00000337865"
-    },
-    "CommitmentRegistry": {
-      "hash": "0x09ef72dd6e153fa05a6ad562a839212f00c426754cec78e733cd7a141bc39741",
-      "blockNumber": 7842667,
-      "gasUsed": "118068",
-      "feeEth": "0.0000029517"
-    },
-    "MerkleRootRegistry": {
-      "hash": "0x6cef3d7a40f451bc82efcad357d1579ce21904153278def433d931809959d82a",
-      "blockNumber": 7842668,
-      "gasUsed": "118036",
-      "feeEth": "0.0000029509"
-    }
+    "AuthAuditTrail": "0xd1eedfbcF376818a9bdaf9a9B7ad157a8C69E749",
+    "CommitmentRegistry": "0x220A5D0ca2E6631b3537f15aAf908D44e7243908",
+    "MerkleRootRegistry": "0xAFB3924101313f26499735bAA6F87d3314D2D66F"
   },
   "verified": [
     {
       "name": "AuthAuditTrail",
-      "address": "0x4350902ebA12DE31463914C9b86702DE52612dFe",
-      "status": "verify_skipped: Command failed: C:\\Users\\ADMIN\\AppData\\Local\\hardhat-nodejs\\Cache\\compilers-v2\\zksolc\\zksolc-v1.5.16"
+      "address": "0xd1eedfbcF376818a9bdaf9a9B7ad157a8C69E749",
+      "status": "verify_skipped: verify timeout"
     },
     {
       "name": "CommitmentRegistry",
-      "address": "0x08530699f798Fdb3B7f9edaaE6c8A5AfDFa2626c",
-      "status": "verify_skipped: Command failed: C:\\Users\\ADMIN\\AppData\\Local\\hardhat-nodejs\\Cache\\compilers-v2\\zksolc\\zksolc-v1.5.16"
+      "address": "0x220A5D0ca2E6631b3537f15aAf908D44e7243908",
+      "status": "verify_skipped: Axios error (code: ENOTFOUND) during the contract verification request\n Reason: undefined"
     },
     {
       "name": "MerkleRootRegistry",
-      "address": "0x5e6c0633325a7159759B8D73b62Ac920eEF6A056",
-      "status": "verify_skipped: Command failed: C:\\Users\\ADMIN\\AppData\\Local\\hardhat-nodejs\\Cache\\compilers-v2\\zksolc\\zksolc-v1.5.16"
+      "address": "0xAFB3924101313f26499735bAA6F87d3314D2D66F",
+      "status": "verify_skipped: verify timeout"
     }
   ],
   "deployer": "0xaab70715D40403eb43842CCB813b805EFAc69496",
-  "timestamp": "2026-07-10T05:23:04.570Z"
+  "timestamp": "2026-07-11T14:03:13.277Z"
 }
