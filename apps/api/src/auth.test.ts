@@ -230,6 +230,8 @@ describe("Auth API", () => {
             userId: where.userId,
             revokedAt: null,
             expiresAt: new Date(Date.now() + 60_000),
+            factorsUsed: 1,
+            factorsRequired: 1,
           });
         });
       (prisma.session.updateMany as any)
@@ -276,6 +278,10 @@ describe("Auth API", () => {
 
       expect(refreshRes.status).toBe(200);
       expect(refreshRes.body.accessToken).toBeTypeOf("string");
+      expect((prisma.session.create as any).mock.calls[1][0].data).toMatchObject({
+        factorsUsed: 1,
+        factorsRequired: 1,
+      });
       const rotatedCookie = refreshRes.headers["set-cookie"]?.[0];
       expect(rotatedCookie).toContain("refreshToken=");
 

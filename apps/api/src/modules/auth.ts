@@ -712,7 +712,9 @@ export function registerAuthRoutes(router: Router): Router {
           payload.email,
           payload.roles,
           ip,
-          ua
+          ua,
+          sourceSession.factorsUsed,
+          sourceSession.factorsRequired
         );
 
         setRefreshCookie(res, tokens.refreshToken);
