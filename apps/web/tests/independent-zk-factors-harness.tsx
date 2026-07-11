@@ -131,10 +131,6 @@ export function mountZkPassEnrollment(options: EnrollmentFactorScenario = {}) {
     resolveFirstList = resolve;
   });
   if (options.deferFirstList) harness.resolveFactorList = resolveFirstList;
-  const walletAuthorization = {
-    ...authorization,
-    operation: { dispose: () => harness.calls.push("wallet.dispose") },
-  };
   const services: EnrollZkPassServices = {
     listFactors: async () => {
       harness.calls.push("factors.list");
@@ -157,7 +153,13 @@ export function mountZkPassEnrollment(options: EnrollmentFactorScenario = {}) {
         mfaRequired: responseStatus === "active",
       };
     },
-    authorize: async () => { harness.calls.push("wallet:enroll"); return walletAuthorization as any; },
+    authorize: async () => {
+      harness.calls.push("wallet:enroll");
+      return {
+        ...authorization,
+        operation: { dispose: () => harness.calls.push("wallet.dispose") },
+      } as any;
+    },
     enrollmentMetadata: async () => { harness.calls.push("enrollment.metadata"); return factorApi.enrollmentMetadata(); },
     enrollmentChallenge: async () => {
       harness.calls.push("zkpass.enrollment-challenge");
@@ -188,12 +190,6 @@ export function mountZkAuthEnrollment(options: EnrollmentFactorScenario & {
   });
   if (options.deferFirstList) harness.resolveFactorList = resolveFirstList;
   let confirmationAttempts = 0;
-  const walletAuthorization = {
-    ...authorization,
-    operation: {
-      dispose: () => harness.calls.push("wallet.dispose"),
-    },
-  };
   const services: EnrollZkAuthServices = {
     listFactors: async () => {
       harness.calls.push("factors.list");
@@ -216,7 +212,13 @@ export function mountZkAuthEnrollment(options: EnrollmentFactorScenario & {
         mfaRequired: responseStatus === "active",
       };
     },
-    authorize: async () => { harness.calls.push("wallet:enroll"); return walletAuthorization as any; },
+    authorize: async () => {
+      harness.calls.push("wallet:enroll");
+      return {
+        ...authorization,
+        operation: { dispose: () => harness.calls.push("wallet.dispose") },
+      } as any;
+    },
     enrollmentMetadata: async () => { harness.calls.push("enrollment.metadata"); return factorApi.enrollmentMetadata(); },
     createArtifacts: async () => { harness.calls.push("zkauth.artifacts"); return { treeJson: "{}", merkleRoot: "2", baseStep: 3, otpauthUri: "otpauth://test", qrCode: "data:image/png;base64,AA==" }; },
     encrypt: async () => { harness.calls.push("wallet:encrypt-zkauth"); return credentialEnvelope; },

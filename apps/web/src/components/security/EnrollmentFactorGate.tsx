@@ -56,6 +56,11 @@ function factorPresentation(
         description: "Revoke the legacy factor in Security before enrolling its encrypted replacement.",
         action: "manage" as const,
       };
+    case "revoked":
+      return {
+        title: `${protocol} enrollment is unavailable`,
+        description: "This revoked factor is no longer available for enrollment actions.",
+      };
     default:
       return {
         title: `${protocol} enrollment is unavailable`,
@@ -72,6 +77,40 @@ export function EnrollmentFactorGate({
   onManage,
   children,
 }: EnrollmentFactorGateProps) {
+  const [pendingFocus, setPendingFocus] = React.useState<"reload" | "restart" | null>(null);
+  const errorHeadingRef = React.useRef<HTMLHeadingElement>(null);
+  const factorHeadingRef = React.useRef<HTMLHeadingElement>(null);
+  const enrollmentRef = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    if (!pendingFocus) return;
+
+    let focusTarget: HTMLElement | null = null;
+    if (view.kind === "factor" && pendingFocus === "reload") {
+      focusTarget = factorHeadingRef.current;
+    } else if (view.kind === "load_error" && pendingFocus === "reload") {
+      focusTarget = errorHeadingRef.current;
+    } else if (view.kind === "enrollment") {
+      focusTarget = enrollmentRef.current?.querySelector<HTMLElement>(
+        "button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex='-1'])"
+      ) ?? null;
+    }
+
+    if (!focusTarget) return;
+    focusTarget.focus();
+    setPendingFocus(null);
+  }, [pendingFocus, view]);
+
+  const reload = () => {
+    setPendingFocus("reload");
+    onReload();
+  };
+
+  const restart = () => {
+    setPendingFocus("restart");
+    onRestart();
+  };
+
   if (view.kind === "loading") {
     return <Card padding="lg">
       <div className="space-y-4" role="status" aria-live="polite" aria-busy="true">
@@ -86,29 +125,35 @@ export function EnrollmentFactorGate({
     return <Card padding="lg">
       <div className="space-y-4 text-center">
         <ShieldAlert className="mx-auto h-10 w-10 text-danger-600" />
-        <h2 className="text-subtitle text-text">Unable to load {protocol} status</h2>
+        <h2 ref={errorHeadingRef} tabIndex={-1} className="text-subtitle text-text">
+          Unable to load {protocol} status
+        </h2>
         <p role="alert" className="text-sm text-danger-600">{view.message}</p>
-        <Button className="w-full" onClick={onReload}>Try again</Button>
+        <Button className="w-full" onClick={reload}>Try again</Button>
       </div>
     </Card>;
   }
 
-  if (view.kind === "enrollment") return <>{children}</>;
+  if (view.kind === "enrollment") {
+    return <div ref={enrollmentRef} className="contents">{children}</div>;
+  }
 
   const presentation = factorPresentation(protocol, view.factor.status);
 
   return <Card padding="lg">
-    <div className="space-y-4 text-center">
+    <div className="space-y-4 text-center" role="status" aria-live="polite">
       {presentation.tone === "success" && (
         <CheckCircle2 className="mx-auto h-10 w-10 text-accent-green-500" />
       )}
-      <h2 className="text-subtitle text-text">{presentation.title}</h2>
+      <h2 ref={factorHeadingRef} tabIndex={-1} className="text-subtitle text-text">
+        {presentation.title}
+      </h2>
       <p className="text-sm text-text-muted">{presentation.description}</p>
       {presentation.action === "restart" && (
-        <Button className="w-full" onClick={onRestart}>Restart enrollment</Button>
+        <Button className="w-full" onClick={restart}>Restart enrollment</Button>
       )}
       {presentation.action === "reload" && (
-        <Button className="w-full" onClick={onReload}>Reload status</Button>
+        <Button className="w-full" onClick={reload}>Reload status</Button>
       )}
       {presentation.action === "manage" && (
         <Button className="w-full" onClick={onManage}>Manage in Security</Button>

@@ -110,12 +110,12 @@ test("Security blocks re-enrollment until a legacy factor is revoked", async ({ 
 test("active enrollment routes show status instead of enrollment controls", async ({ page }) => {
   await page.goto("/");
   await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))
-    .mountZkPassEnrollment({ factorStatus: "active" as any }));
+    .mountZkPassEnrollment({ factorStatus: "active" }));
   await expect(page.getByRole("heading", { name: "ZKPass is active" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Enroll ZKPass" })).toHaveCount(0);
 
   await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))
-    .mountZkAuthEnrollment({ factorStatus: "active" as any }));
+    .mountZkAuthEnrollment({ factorStatus: "active" }));
   await expect(page.getByRole("heading", { name: "zkAuth is active" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Prepare zkAuth" })).toHaveCount(0);
 });
@@ -123,21 +123,27 @@ test("active enrollment routes show status instead of enrollment controls", asyn
 test("retryable factor statuses restart failed ZKPass enrollment", async ({ page }) => {
   await page.goto("/");
   await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))
-    .mountZkPassEnrollment({ factorStatus: "chain_failed" as any }));
+    .mountZkPassEnrollment({ factorStatus: "chain_failed" }));
 
-  await expect(page.getByRole("heading", { name: "ZKPass blockchain enrollment failed" })).toBeVisible();
+  const heading = page.getByRole("heading", { name: "ZKPass blockchain enrollment failed" });
+  await expect(heading).toBeVisible();
+  await expect(heading).not.toBeFocused();
   await page.getByRole("button", { name: "Restart enrollment" }).click();
-  await expect(page.getByRole("button", { name: "Enroll ZKPass" })).toBeVisible();
+  const enrollButton = page.getByRole("button", { name: "Enroll ZKPass" });
+  await expect(enrollButton).toBeVisible();
+  await expect(enrollButton).toBeFocused();
 });
 
 test("retryable factor statuses restart pending zkAuth confirmation", async ({ page }) => {
   await page.goto("/");
   await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))
-    .mountZkAuthEnrollment({ factorStatus: "pending" as any }));
+    .mountZkAuthEnrollment({ factorStatus: "pending" }));
 
   await expect(page.getByRole("heading", { name: "zkAuth confirmation is pending" })).toBeVisible();
   await page.getByRole("button", { name: "Restart enrollment" }).click();
-  await expect(page.getByRole("button", { name: "Prepare zkAuth" })).toBeVisible();
+  const prepareButton = page.getByRole("button", { name: "Prepare zkAuth" });
+  await expect(prepareButton).toBeVisible();
+  await expect(prepareButton).toBeFocused();
 });
 
 test("retryable factor statuses reset zkAuth client state and dispose its wallet operation", async ({ page }) => {
@@ -155,33 +161,65 @@ test("retryable factor statuses reset zkAuth client state and dispose its wallet
   await page.getByRole("button", { name: "Confirm zkAuth" }).click();
   await expect(page.getByRole("alert")).toContainText("invalid confirmation");
 
-  await page.evaluate(() => window.__independentZkHarness!.showEnrollmentFactorStatus!("pending" as any));
+  await page.evaluate(() => window.__independentZkHarness!.showEnrollmentFactorStatus!("pending"));
   await expect(page.getByRole("heading", { name: "zkAuth confirmation is pending" })).toBeVisible();
   await page.getByRole("button", { name: "Restart enrollment" }).click();
 
-  await expect(page.getByRole("button", { name: "Prepare zkAuth" })).toBeVisible();
+  const prepareButton = page.getByRole("button", { name: "Prepare zkAuth" });
+  await expect(prepareButton).toBeVisible();
+  await expect(prepareButton).toBeFocused();
   await expect(page.getByRole("alert")).toHaveCount(0);
-  const calls = await page.evaluate(() => window.__independentZkHarness!.calls);
+  let calls = await page.evaluate(() => window.__independentZkHarness!.calls);
   expect(calls.filter((call) => call === "wallet.dispose")).toHaveLength(1);
+
+  await prepareButton.click();
+  await expect(page.getByAltText("zkAuth QR code")).toBeVisible();
+  const token = page.getByLabel("Authenticator code");
+  await expect(token).toHaveValue("");
+  await token.fill("654321");
+  await page.getByRole("button", { name: "Confirm zkAuth" }).click();
+  await expect(page.getByRole("heading", { name: "zkAuth is active" })).toBeVisible();
+
+  calls = await page.evaluate(() => window.__independentZkHarness!.calls);
+  expect(calls.filter((call) => call === "wallet:encrypt-zkauth")).toHaveLength(2);
+  expect(calls.filter((call) => call === "zkauth.transaction")).toHaveLength(2);
+  expect(calls.filter((call) => call === "zkauth.enroll")).toHaveLength(2);
+  expect(calls.filter((call) => call === "wallet.dispose")).toHaveLength(2);
 });
 
 test("pending blockchain confirmation reloads ZKPass status", async ({ page }) => {
   await page.goto("/");
   await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))
-    .mountZkPassEnrollment({ factorStatus: "pending_chain_confirm" as any }));
+    .mountZkPassEnrollment({ factorStatus: "pending_chain_confirm" }));
 
-  await expect(page.getByRole("heading", { name: "ZKPass is waiting for blockchain confirmation" })).toBeVisible();
+  const heading = page.getByRole("heading", { name: "ZKPass is waiting for blockchain confirmation" });
+  await expect(heading).toBeVisible();
+  await expect(heading).not.toBeFocused();
   await page.getByRole("button", { name: "Reload status" }).click();
   await expect.poll(() => page.evaluate(() => window.__independentZkHarness!.calls
     .filter((call) => call === "factors.list").length)).toBe(2);
+  await expect(heading).toBeFocused();
+  const result = page.getByRole("status");
+  await expect(result).toContainText("ZKPass is waiting for blockchain confirmation");
+  await expect(result).toHaveAttribute("aria-live", "polite");
 });
 
 test("directs enrollment to Security for pending ZKPass revocation", async ({ page }) => {
   await page.goto("/");
   await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))
-    .mountZkPassEnrollment({ factorStatus: "pending_revoke" as any }));
+    .mountZkPassEnrollment({ factorStatus: "pending_revoke" }));
 
   await expect(page.getByRole("heading", { name: "ZKPass revocation is in progress" })).toBeVisible();
+  await page.getByRole("button", { name: "Manage in Security" }).click();
+  await expect(page.getByTestId("location")).toHaveText("/security");
+});
+
+test("directs enrollment to Security for pending zkAuth revocation", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))
+    .mountZkAuthEnrollment({ factorStatus: "pending_revoke" }));
+
+  await expect(page.getByRole("heading", { name: "zkAuth revocation is in progress" })).toBeVisible();
   await page.getByRole("button", { name: "Manage in Security" }).click();
   await expect(page.getByTestId("location")).toHaveText("/security");
 });
@@ -189,7 +227,7 @@ test("directs enrollment to Security for pending ZKPass revocation", async ({ pa
 test("directs enrollment to Security for ZKPass security upgrades", async ({ page }) => {
   await page.goto("/");
   await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))
-    .mountZkPassEnrollment({ factorStatus: "upgrade_required" as any }));
+    .mountZkPassEnrollment({ factorStatus: "upgrade_required" }));
 
   await expect(page.getByRole("heading", { name: "ZKPass requires a security upgrade" })).toBeVisible();
   await page.getByRole("button", { name: "Manage in Security" }).click();
@@ -237,8 +275,8 @@ test("the newest factor response wins when list requests resolve out of order", 
   await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))
     .mountZkPassEnrollment({
       deferFirstList: true,
-      firstListStatus: "none" as any,
-      factorStatus: "active" as any,
+      firstListStatus: "none",
+      factorStatus: "active",
       strictMode: true,
     }));
 
