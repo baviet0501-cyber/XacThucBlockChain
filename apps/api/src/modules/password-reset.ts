@@ -73,7 +73,7 @@ export function registerPasswordResetRoutes(router: Router): Router {
       const user = await prisma.user.findUnique({ where: { email: input.email } });
       if (!user) throw invalidResetCode();
 
-      await prisma.$transaction(async (tx) => {
+      const reset = await prisma.$transaction(async (tx) => {
         const now = new Date();
         const otp = await tx.passwordResetOtp.findFirst({
           where: {
@@ -84,7 +84,7 @@ export function registerPasswordResetRoutes(router: Router): Router {
           },
           orderBy: { createdAt: "desc" },
         });
-        if (!otp) throw invalidResetCode();
+        if (!otp) return false;
 
         if (!(await verifyPassword(input.otp, otp.otpHash))) {
           await tx.passwordResetOtp.updateMany({
@@ -96,7 +96,7 @@ export function registerPasswordResetRoutes(router: Router): Router {
             },
             data: { attempts: { increment: 1 } },
           });
-          throw invalidResetCode();
+          return false;
         }
 
         const consumed = await tx.passwordResetOtp.updateMany({
@@ -108,7 +108,7 @@ export function registerPasswordResetRoutes(router: Router): Router {
           },
           data: { consumedAt: now },
         });
-        if (consumed.count !== 1) throw invalidResetCode();
+        if (consumed.count !== 1) return false;
 
         const passwordHash = await hashPassword(input.password);
         await tx.credential.updateMany({
@@ -119,7 +119,9 @@ export function registerPasswordResetRoutes(router: Router): Router {
           where: { userId: user.id, revokedAt: null },
           data: { revokedAt: now },
         });
+        return true;
       });
+      if (!reset) throw invalidResetCode();
 
       res.json({ status: "password_reset" });
     })

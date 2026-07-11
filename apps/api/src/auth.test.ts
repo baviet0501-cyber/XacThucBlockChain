@@ -218,6 +218,7 @@ describe("Auth API", () => {
         });
       (prisma.user.update as any).mockResolvedValue({});
       (prisma.session.create as any).mockResolvedValue({});
+      (prisma.walletBinding.findUnique as any).mockResolvedValue(null);
       (prisma.session.findFirst as any)
         .mockImplementationOnce((args: any) => Promise.resolve({ id: firstSessionId, userId: args.where.userId, revokedAt: null, expiresAt: new Date(Date.now() + 60_000) }))
         .mockImplementationOnce((args: any) => Promise.resolve({ id: args.where.id, userId: args.where.userId, revokedAt: null, expiresAt: new Date(Date.now() + 60_000) }));
@@ -236,6 +237,10 @@ describe("Auth API", () => {
       firstSessionId = (prisma.session.create as any).mock.calls[0][0].data.id;
       expect(firstSessionId).toBeTypeOf("string");
       expect((prisma.session.create as any).mock.calls[0][0].data.id).toBe(firstSessionId);
+      expect((prisma.session.create as any).mock.calls[0][0].data).toMatchObject({
+        factorsUsed: 1,
+        factorsRequired: 1,
+      });
       const loginCookie = loginRes.headers["set-cookie"]?.[0];
       expect(loginCookie).toContain("refreshToken=");
 

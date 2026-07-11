@@ -172,7 +172,9 @@ async function createTokens(
   email: string,
   roles: string[],
   ip: string,
-  userAgent: string
+  userAgent: string,
+  factorsUsed = 2,
+  factorsRequired = 2
 ): Promise<AuthTokens & { sessionId: string }> {
   const sessionId = randomId();
   const ipHash = sha256Hex(ip || "unknown");
@@ -189,8 +191,8 @@ async function createTokens(
         userId,
         tokenHash: sha256Hex(refreshToken),
 
-      factorsUsed: 2,
-      factorsRequired: 2,
+      factorsUsed,
+      factorsRequired,
       ipHash,
       userAgentHash: uaHash,
       expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
@@ -345,7 +347,7 @@ export function registerAuthRoutes(router: Router): Router {
         res.json(response);
       } else {
         // No MFA — direct login
-        const tokens = await createTokens(user.id, user.email, user.roles, ip, ua);
+        const tokens = await createTokens(user.id, user.email, user.roles, ip, ua, 1, 1);
         await prisma.user.update({
           where: { id: user.id },
           data: { lastLoginAt: new Date() },
@@ -684,13 +686,10 @@ export function registerAuthRoutes(router: Router): Router {
             userId: payload.userId,
             revokedAt: null,
             expiresAt: { gt: new Date() },
-            factorsUsed: 2,
-            factorsRequired: 2,
           },
         });
-        const binding = await prisma.walletBinding.findUnique({ where: { userId: payload.userId } });
-        if (!sourceSession || binding?.status !== "active") {
-          throw new AppError("AUTH_001", 401, "Wallet MFA session required");
+        if (!sourceSession) {
+          throw new AppError("AUTH_001", 401, "Session not found or revoked");
         }
 
         const revoked = await prisma.session.updateMany({

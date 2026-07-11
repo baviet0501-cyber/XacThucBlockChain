@@ -163,6 +163,18 @@ describe("Password reset API", () => {
     return ((Number.parseInt(otp, 10) + 1) % 1_000_000).toString().padStart(6, "0");
   }
 
+  function rollBackTransactionsOnError() {
+    prismaMock.$transaction.mockImplementation(async (callback: (tx: typeof prismaMock) => unknown) => {
+      const snapshot = resetOtp ? { ...resetOtp } : null;
+      try {
+        return await callback(prismaMock);
+      } catch (error) {
+        resetOtp = snapshot;
+        throw error;
+      }
+    });
+  }
+
   it("consumes a reset OTP once and revokes all sessions", async () => {
     const requested = await requestReset();
     expect(requested.status).toBe(202);
@@ -196,7 +208,8 @@ describe("Password reset API", () => {
     expect(prismaMock.session.updateMany).not.toHaveBeenCalled();
   });
 
-  it("allows four incorrect OTP attempts before locking a fresh OTP on the fifth", async () => {
+  it("allows four incorrect OTP attempts before a valid confirmation", async () => {
+    rollBackTransactionsOnError();
     const requested = await requestReset();
     expect(requested.status).toBe(202);
     const wrongOtp = incorrectOtp(requested.body.devOtp);
@@ -208,7 +221,10 @@ describe("Password reset API", () => {
 
     const accepted = await confirmReset(member.email, requested.body.devOtp);
     expect(accepted.status).toBe(200);
+  });
 
+  it("locks a reset OTP after the fifth incorrect attempt", async () => {
+    rollBackTransactionsOnError();
     const fresh = await requestReset();
     expect(fresh.status).toBe(202);
     const freshWrongOtp = incorrectOtp(fresh.body.devOtp);
@@ -220,7 +236,7 @@ describe("Password reset API", () => {
 
     const locked = await confirmReset(member.email, fresh.body.devOtp);
     expect(locked.status).toBe(401);
-    expect(prismaMock.session.updateMany).toHaveBeenCalledTimes(1);
+    expect(prismaMock.session.updateMany).not.toHaveBeenCalled();
   });
 
   it("returns dev OTPs only for known accounts in development", async () => {
