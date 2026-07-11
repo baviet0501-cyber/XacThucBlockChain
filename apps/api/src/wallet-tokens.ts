@@ -10,7 +10,6 @@ export interface WalletProofPayload {
   userId: string;
   address: string;
   challengeId: string;
-  mfaChallengeId?: string;
   ipHash: string;
   userAgentHash: string;
   jti: string;

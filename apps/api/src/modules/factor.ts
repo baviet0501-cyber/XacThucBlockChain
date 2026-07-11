@@ -19,10 +19,11 @@ import { config } from "../config.js";
 import { getStore } from "../store.js";
 import { verifyWalletProof, walletProofStoreKey } from "../wallet-tokens.js";
 import { verifyZkAuthGroth16Proof } from "../zkp/zkauth-proof.js";
-import { AppError, FactorType, FactorStatus, ZK_TOTP_TIMESTEPS, normalizeZkPassUid } from "@blockchain-mfa/shared";
+import { AppError, FactorType, FactorStatus, ZK_TOTP_TIMESTEPS } from "@blockchain-mfa/shared";
 
 const ZKPASS_REAL_CIRCUIT_VERSION = "v1.0.0";
 const ZKAUTH_CONFIRMATION_TTL_MS = 5 * 60 * 1000;
+const TX_HASH_PATTERN = /^0x[0-9a-fA-F]{64}$/;
 
 function isBlockchainFactor(type: string): boolean {
   return type === FactorType.ZkPasswordless || type === FactorType.ZkTotp;
@@ -55,6 +56,35 @@ async function chainStateMatches(check: () => Promise<boolean>): Promise<boolean
     return await check();
   } catch {
     return false;
+  }
+}
+
+function sameAddress(left: string | null | undefined, right: string | null | undefined): boolean {
+  return Boolean(left && right && left.toLowerCase() === right.toLowerCase());
+}
+
+async function confirmWalletScopedEnrollment(input: {
+  action: string;
+  transactionHash?: string;
+  walletAddress: string;
+  registryAddress: string | null;
+  isActive: () => Promise<boolean>;
+}) {
+  if (await chainStateMatches(input.isActive)) return;
+  if (!input.transactionHash) {
+    throw new AppError("BLOCKCHAIN_001", 422, `${input.action} transaction from the bound wallet is required`);
+  }
+  const receipt = await chainClient.waitForTx(input.transactionHash as `0x${string}`);
+  if (
+    !receipt ||
+    receipt.status !== "success" ||
+    !sameAddress(receipt.from, input.walletAddress) ||
+    !sameAddress(receipt.to, input.registryAddress)
+  ) {
+    throw new AppError("BLOCKCHAIN_002", 409, `${input.action} transaction was not confirmed for the bound wallet`);
+  }
+  if (!await chainStateMatches(input.isActive)) {
+    throw new AppError("BLOCKCHAIN_002", 409, `${input.action} is not active for the bound wallet`);
   }
 }
 
@@ -94,6 +124,7 @@ const zkpassEnrollSchema = z.object({
   circuitVersion: z.string(),
   verifierAddress: z.string().optional(),
   walletProofToken: z.string().min(1).max(4096),
+  chainTxHash: z.string().regex(TX_HASH_PATTERN).optional(),
 });
 
 const zkauthEnrollSchema = z.object({
@@ -102,6 +133,7 @@ const zkauthEnrollSchema = z.object({
   circuitVersion: z.string(),
   verifierAddress: z.string().optional(),
   walletProofToken: z.string().min(1).max(4096),
+  chainTxHash: z.string().regex(TX_HASH_PATTERN).optional(),
 }).strict();
 
 const proofSchema = z.object({
@@ -351,7 +383,7 @@ export function registerFactorRoutes(router: Router): Router {
     "/factors/zkpass/enroll",
     authGuard,
     wrap(async (req, res) => {
-      const { uid, commitment, publicKey, circuitVersion, verifierAddress, walletProofToken } =
+      const { uid, commitment, publicKey, circuitVersion, verifierAddress, walletProofToken, chainTxHash } =
         zkpassEnrollSchema.parse(req.body);
       const binding = await requireWalletProofForFactor(req.user!.userId, walletProofToken, "enroll", req);
 
@@ -421,6 +453,7 @@ export function registerFactorRoutes(router: Router): Router {
               circuitVersion,
               verifierContract: verifierAddress,
               walletBindingId: binding.id,
+              chainTxHash: chainTxHash ?? null,
             },
           })
         : await prisma.factor.create({
@@ -435,6 +468,7 @@ export function registerFactorRoutes(router: Router): Router {
               circuitVersion,
               verifierContract: verifierAddress,
               walletBindingId: binding.id,
+              chainTxHash: chainTxHash ?? null,
             },
           });
 
@@ -442,16 +476,13 @@ export function registerFactorRoutes(router: Router): Router {
         try {
           const isRegistered = async () =>
             await chainClient.commitmentRegistry.verify(commitment, binding.address) === true;
-          if (!await chainStateMatches(isRegistered)) {
-            await waitForChainWrite(
-              "commitmentRegistry.register",
-              () => chainClient.commitmentRegistry.register({
-                commitment,
-                uidHash: sha256Hex(normalizeZkPassUid(uid)),
-              }),
-              isRegistered
-            );
-          }
+          await confirmWalletScopedEnrollment({
+            action: "Commitment registry enrollment",
+            transactionHash: chainTxHash,
+            walletAddress: binding.address,
+            registryAddress: chainClient.registryAddresses.commitment,
+            isActive: isRegistered,
+          });
           await prisma.factor.update({
             where: { id: factor.id },
             data: {
@@ -488,6 +519,7 @@ export function registerFactorRoutes(router: Router): Router {
         circuitVersion,
         verifierAddress,
         walletProofToken,
+        chainTxHash,
       } = zkauthEnrollSchema.parse(req.body);
       const binding = await requireWalletProofForFactor(req.user!.userId, walletProofToken, "enroll", req);
       const chainId = config.chainId;
@@ -528,6 +560,7 @@ export function registerFactorRoutes(router: Router): Router {
               keySalt: null,
               lastUsedStep: null,
               walletBindingId: binding.id,
+              chainTxHash: chainTxHash ?? null,
             },
           })
         : await prisma.factor.create({
@@ -547,6 +580,7 @@ export function registerFactorRoutes(router: Router): Router {
               keySalt: null,
               lastUsedStep: null,
               walletBindingId: binding.id,
+              chainTxHash: chainTxHash ?? null,
             },
           });
 
@@ -554,13 +588,13 @@ export function registerFactorRoutes(router: Router): Router {
         try {
           const isRegistered = async () =>
             await chainClient.merkleRootRegistry.verifyActiveRoot(merkleRoot, binding.address) === true;
-          if (!await chainStateMatches(isRegistered)) {
-            await waitForChainWrite(
-              "merkleRootRegistry.setRoot",
-              () => chainClient.merkleRootRegistry.setRoot({ root: merkleRoot }),
-              isRegistered
-            );
-          }
+          await confirmWalletScopedEnrollment({
+            action: "Merkle root enrollment",
+            transactionHash: chainTxHash,
+            walletAddress: binding.address,
+            registryAddress: chainClient.registryAddresses.merkleRoot,
+            isActive: isRegistered,
+          });
           await prisma.factor.update({
             where: { id: factor.id },
             data: { status: FactorStatus.Pending, confirmedAt: null },

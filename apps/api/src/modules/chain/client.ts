@@ -32,16 +32,6 @@ const configuredChain = defineChain({
 const COMMITMENT_REGISTRY_ABI = [
   {
     type: "function",
-    name: "register",
-    inputs: [
-      { name: "commitment", type: "bytes32" },
-      { name: "uidHash", type: "bytes32" },
-    ],
-    outputs: [],
-    stateMutability: "nonpayable",
-  },
-  {
-    type: "function",
     name: "revoke",
     inputs: [
       { name: "user", type: "address" },
@@ -78,13 +68,6 @@ const MERKLE_ROOT_REGISTRY_ABI = [
       { name: "usedCount", type: "uint256" },
     ],
     stateMutability: "view",
-  },
-  {
-    type: "function",
-    name: "setRoot",
-    inputs: [{ name: "root", type: "bytes32" }],
-    outputs: [],
-    stateMutability: "nonpayable",
   },
   {
     type: "function",
@@ -292,21 +275,6 @@ export const chainClient = {
 
   // ── CommitmentRegistry (ZKPass) ───────────────────
   commitmentRegistry: {
-    /** Register a ZKPass commitment on-chain. Returns tx hash or null. */
-    async register(args: { commitment: string; uidHash: string }): Promise<`0x${string}` | null> {
-      const address = getCommitmentRegistryAddress();
-      if (!address) return null;
-      const hash = await getWalletClient().writeContract({
-        address: address as `0x${string}`,
-        abi: COMMITMENT_REGISTRY_ABI,
-        functionName: "register",
-        args: [padBytes32(args.commitment), normalizeUidHash(args.uidHash)],
-        account: getAccount(),
-        chain: configuredChain,
-      });
-      return hash;
-    },
-
     /** Revoke a ZKPass commitment on-chain. Returns tx hash or null. */
     async revoke(commitment: string, user: string = getAccount().address): Promise<`0x${string}` | null> {
       const address = getCommitmentRegistryAddress();
@@ -341,20 +309,6 @@ export const chainClient = {
 
   // ── MerkleRootRegistry (zkAuth) ───────────────────
   merkleRootRegistry: {
-    /** Anchor a zkAuth Merkle root on-chain. Returns tx hash or null. */
-    async setRoot(args: { root: string }): Promise<`0x${string}` | null> {
-      const address = getMerkleRootRegistryAddress();
-      if (!address) return null;
-      return getWalletClient().writeContract({
-        address: address as `0x${string}`,
-        abi: MERKLE_ROOT_REGISTRY_ABI,
-        functionName: "setRoot",
-        args: [padBytes32(args.root)],
-        account: getAccount(),
-        chain: configuredChain,
-      });
-    },
-
     /** Revoke a Merkle root. Returns tx hash or null. */
     async revokeRoot(root: string, user: string = getAccount().address): Promise<`0x${string}` | null> {
       const address = getMerkleRootRegistryAddress();

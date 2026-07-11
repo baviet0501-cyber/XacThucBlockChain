@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const chainMode = vi.hoisted(() => ({ enabled: false, strict: false, realProofs: false }));
+
 vi.mock("./db/prisma.js", () => ({
   prisma: {
     user: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
@@ -31,17 +33,28 @@ vi.mock("./config.js", () => ({
     isDev: true,
     hasChainConfig: false,
     get allowDevStubs() { return true; },
-    get isStrictBlockchainMode() { return false; },
-    get isRealZkPassProofMode() { return false; },
+    get isStrictBlockchainMode() { return chainMode.strict; },
+    get isRealZkPassProofMode() { return chainMode.realProofs; },
   },
+}));
+
+vi.mock("./zkp/passwordless.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  hasVerificationKey: vi.fn(() => true),
+  isDecimalFieldElement: vi.fn(() => true),
 }));
 
 vi.mock("./modules/chain/client.js", () => ({
   chainClient: {
-    get enabled() { return false; },
-    commitmentRegistry: { verify: vi.fn(async () => null), register: vi.fn(), revoke: vi.fn() },
-    merkleRootRegistry: { verifyActiveRoot: vi.fn(async () => null), setRoot: vi.fn(), revokeRoot: vi.fn() },
+    get enabled() { return chainMode.enabled; },
+    commitmentRegistry: { verify: vi.fn(async () => null), revoke: vi.fn() },
+    merkleRootRegistry: { verifyActiveRoot: vi.fn(async () => null), revokeRoot: vi.fn() },
     auditTrail: { anchorEvent: vi.fn(async () => null) },
+    waitForTx: vi.fn(),
+    registryAddresses: {
+      commitment: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      merkleRoot: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    },
   },
 }));
 
@@ -51,6 +64,7 @@ import { prisma } from "./db/prisma.js";
 import { getStore } from "./store.js";
 import { sha256Hex, signAccessToken } from "./security.js";
 import { mintWalletProof, verifyWalletProof, walletProofStoreKey } from "./wallet-tokens.js";
+import { chainClient } from "./modules/chain/client.js";
 
 const address = "0x1111111111111111111111111111111111111111";
 const otherAddress = "0x2222222222222222222222222222222222222222";
@@ -68,6 +82,9 @@ describe("independent wallet-scoped ZK factors", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    chainMode.enabled = false;
+    chainMode.strict = false;
+    chainMode.realProofs = false;
     binding = null;
     (prisma.session.findFirst as any).mockResolvedValue({
       id: "session-1",
@@ -89,6 +106,8 @@ describe("independent wallet-scoped ZK factors", () => {
       binding = { id: "binding-1", ...data };
       return binding;
     });
+    (chainClient.commitmentRegistry.verify as any).mockResolvedValue(null);
+    (chainClient.merkleRootRegistry.verifyActiveRoot as any).mockResolvedValue(null);
     app = createApp();
   });
 
@@ -174,5 +193,93 @@ describe("independent wallet-scoped ZK factors", () => {
       where: { id: "factor-1" },
       data: expect.objectContaining({ status: "revoked" }),
     }));
+  });
+
+  it("confirms strict ZKPass enrollment against the bound wallet without a server registration write", async () => {
+    chainMode.enabled = true;
+    chainMode.strict = true;
+    chainMode.realProofs = true;
+    const txHash = `0x${"1".repeat(64)}`;
+    (chainClient.commitmentRegistry.verify as any)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    (chainClient.waitForTx as any).mockResolvedValue({
+      status: "success",
+      from: address,
+      to: chainClient.registryAddresses.commitment,
+    });
+
+    const response = await request(app)
+      .post("/v1/factors/zkpass/enroll")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .set("User-Agent", userAgent)
+      .send({
+        uid: "user@example.com",
+        commitment: "123",
+        circuitVersion: "v1.0.0",
+        walletProofToken: await walletProof("enroll"),
+        chainTxHash: txHash,
+      });
+
+    expect(response.status).toBe(201);
+    expect(chainClient.commitmentRegistry.verify).toHaveBeenNthCalledWith(1, "123", address);
+    expect(chainClient.commitmentRegistry.verify).toHaveBeenNthCalledWith(2, "123", address);
+  });
+
+  it("confirms strict zkAuth enrollment against the bound wallet without a server root write", async () => {
+    chainMode.enabled = true;
+    chainMode.strict = true;
+    const txHash = `0x${"2".repeat(64)}`;
+    (chainClient.merkleRootRegistry.verifyActiveRoot as any)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    (chainClient.waitForTx as any).mockResolvedValue({
+      status: "success",
+      from: address,
+      to: chainClient.registryAddresses.merkleRoot,
+    });
+
+    const response = await request(app)
+      .post("/v1/factors/zkauth/enroll")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .set("User-Agent", userAgent)
+      .send({
+        merkleRoot: "456",
+        baseStep: Math.floor(Date.now() / 30_000),
+        circuitVersion: "v1.0.0",
+        walletProofToken: await walletProof("enroll"),
+        chainTxHash: txHash,
+      });
+
+    expect(response.status).toBe(201);
+    expect(chainClient.merkleRootRegistry.verifyActiveRoot).toHaveBeenNthCalledWith(1, "456", address);
+    expect(chainClient.merkleRootRegistry.verifyActiveRoot).toHaveBeenNthCalledWith(2, "456", address);
+  });
+
+  it("revokes the selected factor under the same bound wallet identity in strict mode", async () => {
+    chainMode.enabled = true;
+    chainMode.strict = true;
+    binding = { id: "binding-1", userId: "user-1", address, status: "active" };
+    (prisma.factor.findUnique as any).mockResolvedValue({
+      id: "factor-1",
+      userId: "user-1",
+      type: "zk_passwordless",
+      status: "active",
+      walletBindingId: "binding-1",
+      commitment: "123",
+    });
+    (chainClient.commitmentRegistry.verify as any).mockResolvedValue(true);
+    (chainClient.commitmentRegistry.revoke as any).mockResolvedValue(`0x${"3".repeat(64)}`);
+    (chainClient.waitForTx as any).mockResolvedValue({ status: "success" });
+
+    const response = await request(app)
+      .delete("/v1/factors/factor-1")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .set("User-Agent", userAgent)
+      .send({ walletProofToken: await walletProof("revoke") });
+
+    expect(response.status).toBe(200);
+    expect(chainClient.commitmentRegistry.revoke).toHaveBeenCalledWith("123", address);
+    expect(chainClient.commitmentRegistry.verify).toHaveBeenCalledWith("123", address);
   });
 });

@@ -266,15 +266,11 @@ export interface ZkAuthChallengeRequest {
   factorId: string;
 }
 
-// Legacy values remain in the shared client contract until the web migration lands.
-// The API itself accepts only `enroll` and `revoke` wallet challenges.
-export type WalletChallengePurpose = "enroll" | "revoke" | "bind" | "login" | "rebind";
+export type WalletChallengePurpose = "enroll" | "revoke";
 
 export interface WalletChallengeRequest {
   address: string;
   purpose: WalletChallengePurpose;
-  mfaChallengeId?: string;
-  recoveryToken?: string;
 }
 
 export interface WalletChallengeResponse {
@@ -295,56 +291,6 @@ export interface VerifyWalletChallengeResponse {
   walletProofToken: string;
   purpose: WalletChallengePurpose;
   address: string;
-}
-
-export interface WalletMfaEnrollChallengeResponse {
-  enrollmentId: string;
-  userId: string;
-  address: string;
-  uid: string;
-  zkpassNonce: string;
-  zkauthNonce: string;
-}
-
-export interface WalletMfaPrepareRequest {
-  enrollmentId: string;
-  walletProofToken: string;
-  ciphertext: string;
-  commitment: string;
-  merkleRoot: string;
-  baseStep: number;
-  zkauthTimestep: number;
-  zkpassProof: ZkProofData;
-  zkauthProof: ZkProofData;
-  zkpassCircuitVersion: "v1.0.0";
-  zkauthCircuitVersion: "v1.0.0";
-}
-
-export interface WalletMfaPrepareResponse {
-  enrollmentId: string;
-  walletAddress: string;
-  chainId: 300;
-  requiresTransactions: boolean;
-  commitment: string;
-  uidHash: string;
-  merkleRoot: string;
-  commitmentRegistryAddress?: string;
-  merkleRootRegistryAddress?: string;
-}
-
-export interface WalletMfaCompleteRequest {
-  enrollmentId: string;
-  commitmentTxHash?: string;
-  rootTxHash?: string;
-}
-
-export interface WalletMfaStartResponse {
-  flowId: string;
-  encryptedBundle: string;
-  scheme: "x25519-xsalsa20-poly1305";
-  version: 1;
-  zkpass: { uid: string; nonce: string; commitment: string };
-  zkauth: { nonce: string; merkleRoot: string; timestep: number };
 }
 
 // ─── Response Types ─────────────────────────────────
