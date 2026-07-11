@@ -70,7 +70,6 @@ async function confirmWalletScopedEnrollment(input: {
   registryAddress: string | null;
   isActive: () => Promise<boolean>;
 }) {
-  if (await chainStateMatches(input.isActive)) return;
   if (!input.transactionHash) {
     throw new AppError("BLOCKCHAIN_001", 422, `${input.action} transaction from the bound wallet is required`);
   }

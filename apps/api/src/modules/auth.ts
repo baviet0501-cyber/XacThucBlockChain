@@ -4,9 +4,6 @@ import { prisma } from "../db/prisma.js";
 import {
   hashPassword,
   verifyPassword,
-  decryptSecret,
-  verifyTotpToken,
-  generateTotpToken,
   signAccessToken,
   signRefreshToken,
   verifyRefreshToken,
@@ -15,12 +12,9 @@ import {
   passwordSchema,
 } from "../security.js";
 import { getStore } from "../store.js";
-import { config } from "../config.js";
 import { authGuard } from "../middleware/auth.js";
 import { wrap } from "../middleware/async.js";
-import { chainClient } from "./chain/client.js";
 import { createAuthEvent } from "./audit-anchor.js";
-import { normalizeZkAuthPublicSignals } from "../zkp/zkauth-proof.js";
 import { clearRefreshCookie, setRefreshCookie } from "../refresh-cookie.js";
 import {
   AppError,
@@ -30,9 +24,7 @@ import {
   type LoginResponse,
   type AuthTokens,
   CHALLENGE_TTL_MINUTES,
-  MAX_MFA_ATTEMPTS,
   FactorType,
-  ChallengeStatus,
   AuthEventOutcome,
 } from "@blockchain-mfa/shared";
 
@@ -49,28 +41,6 @@ const loginSchema = z.object({
   password: z.string().min(1).max(128),
 });
 
-const verifyChallengeSchema = z.object({
-  challengeId: z.string().uuid(),
-  factorId: z.string().uuid(),
-  token: z.string().max(128),
-  proofData: z
-    .object({
-      pi_a: z.tuple([z.string(), z.string()]),
-      pi_b: z.tuple([z.tuple([z.string(), z.string()]), z.tuple([z.string(), z.string()])]),
-      pi_c: z.tuple([z.string(), z.string()]),
-      pub_signals: z.array(z.string()),
-    })
-    .optional(),
-  merkleProof: z
-    .object({
-      leafHash: z.string(),
-      branchHashes: z.array(z.string()),
-      pathIndices: z.array(z.number()),
-      root: z.string(),
-    })
-    .optional(),
-});
-
 const refreshTokenField = z.string().trim().min(1).max(4096).optional();
 
 const refreshSchema = z.object({
@@ -81,8 +51,6 @@ const logoutSchema = z.object({
   refreshToken: refreshTokenField,
   allDevices: z.boolean().optional(),
 });
-
-const ZKPASS_REAL_CIRCUIT_VERSION = "v1.0.0";
 
 function readRefreshToken(req: { body?: unknown; headers: { cookie?: string | string[] | undefined } }) {
   const bodyToken = (req.body as { refreshToken?: string } | undefined)?.refreshToken;
@@ -125,46 +93,6 @@ function toFactorInfo(factor: any): FactorInfo {
     confirmedAt: factor.confirmedAt?.toISOString() ?? null,
     createdAt: factor.createdAt.toISOString(),
   };
-}
-
-async function assertFactorAvailableOnChain(factor: {
-  type: string;
-  commitment?: string | null;
-  merkleRoot?: string | null;
-}) {
-  if (factor.type === FactorType.ZkPasswordless && factor.commitment) {
-    const active = await chainClient.commitmentRegistry.verify(factor.commitment);
-    if (active === false) {
-      throw new AppError("FACTOR_003", 403, "ZKPass factor has been revoked on-chain");
-    }
-    if (active === null && config.isStrictBlockchainMode) {
-      throw new AppError("BLOCKCHAIN_003", 503, "Chain state unavailable for ZKPass verification");
-    }
-  }
-
-  if (factor.type === FactorType.ZkTotp && factor.merkleRoot) {
-    if (!chainClient.enabled) {
-      if (config.isStrictBlockchainMode) {
-        throw new AppError("BLOCKCHAIN_003", 503, "Chain state unavailable for zkAuth verification");
-      }
-      return;
-    }
-
-    try {
-      const publicClientVerify = await chainClient.merkleRootRegistry.verifyActiveRoot?.(factor.merkleRoot);
-      if (publicClientVerify === false) {
-        throw new AppError("FACTOR_003", 403, "zkAuth factor has been revoked on-chain");
-      }
-      if (publicClientVerify === null && config.isStrictBlockchainMode) {
-        throw new AppError("BLOCKCHAIN_003", 503, "Chain state unavailable for zkAuth verification");
-      }
-    } catch (err) {
-      if (err instanceof AppError) throw err;
-      if (config.isStrictBlockchainMode) {
-        throw new AppError("BLOCKCHAIN_003", 503, "Chain state unavailable for zkAuth verification");
-      }
-    }
-  }
 }
 
 async function createTokens(
@@ -372,260 +300,6 @@ export function registerAuthRoutes(router: Router): Router {
       }
     })
   );
-
-  // ── Verify Challenge ──────────────────────────────
-  router.post(
-    "/auth/challenge/verify",
-    wrap(async () => {
-      throw new AppError("AUTH_005", 410, "Legacy single-factor verification is disabled; use protocol-specific ZK verification");
-    })
-  );
-
-  router.post(
-    "/auth/challenge/verify",
-    wrap(async (req, res) => {
-      const { challengeId, factorId, token, proofData, merkleProof } =
-        verifyChallengeSchema.parse(req.body);
-      const { requestId } = req;
-      const ip = req.ip ?? "unknown";
-      const ua = req.headers["user-agent"] ?? "unknown";
-
-      // Find challenge
-      const challenge = await prisma.mfaChallenge.findUnique({
-        where: { id: challengeId },
-        include: { user: true },
-      });
-
-      if (!challenge) {
-        throw new AppError("AUTH_004", 404, "Challenge not found");
-      }
-
-      if (challenge.status !== "pending") {
-        throw new AppError("AUTH_004", 400, "Challenge already consumed");
-      }
-
-      if (new Date() > challenge.expiresAt) {
-        await prisma.mfaChallenge.updateMany({
-          where: {
-            id: challengeId,
-            status: ChallengeStatus.Pending,
-          },
-          data: { status: ChallengeStatus.Expired },
-        });
-        throw new AppError("AUTH_007", 410, "Challenge expired");
-      }
-
-      if (
-        challenge.ipHash !== sha256Hex(ip) ||
-        challenge.userAgentHash !== sha256Hex(ua)
-      ) {
-        throw new AppError("AUTH_004", 403, "Challenge context mismatch");
-      }
-
-      if (challenge.attempts >= MAX_MFA_ATTEMPTS) {
-        throw new AppError("AUTH_008", 429, "Too many MFA attempts");
-      }
-
-        // Reserve one attempt atomically. The conditional update is evaluated
-        // against the current row, so concurrent requests cannot all pass a
-        // stale attempts check and exceed the configured limit.
-        const attemptStartedAt = new Date();
-        const reservedAttempt = await prisma.mfaChallenge.updateMany({
-          where: {
-            id: challengeId,
-            status: ChallengeStatus.Pending,
-            expiresAt: { gt: attemptStartedAt },
-            attempts: { lt: MAX_MFA_ATTEMPTS },
-          },
-          data: { attempts: { increment: 1 } },
-        });
-        if (reservedAttempt.count !== 1) {
-          const latestChallenge = await prisma.mfaChallenge.findUnique({
-            where: { id: challengeId },
-          });
-          if (!latestChallenge) {
-            throw new AppError("AUTH_004", 404, "Challenge not found");
-          }
-          if (latestChallenge.status !== ChallengeStatus.Pending) {
-            throw new AppError("AUTH_004", 400, "Challenge already consumed");
-          }
-          if (new Date() > latestChallenge.expiresAt) {
-            await prisma.mfaChallenge.updateMany({
-              where: {
-                id: challengeId,
-                status: ChallengeStatus.Pending,
-              },
-              data: { status: ChallengeStatus.Expired },
-            });
-            throw new AppError("AUTH_007", 410, "Challenge expired");
-          }
-          if (latestChallenge.attempts >= MAX_MFA_ATTEMPTS) {
-            throw new AppError("AUTH_008", 429, "Too many MFA attempts");
-          }
-          throw new AppError("AUTH_004", 400, "Challenge unavailable");
-        }
-
-        // Find factor
-        const factor = await prisma.factor.findUnique({
-          where: { id: factorId },
-        });
-
-        if (!factor || factor.userId !== challenge.userId) {
-          throw new AppError("FACTOR_003", 403, "Factor not owned by user");
-        }
-        if (factor.status !== "active") {
-          throw new AppError("FACTOR_002", 400, "Factor is not active");
-        }
-        await assertFactorAvailableOnChain(factor);
-
-        let verified = false;
-
-        switch (factor.type) {
-          case FactorType.Totp: {
-            const secret = decryptSecret(
-              {
-                ciphertext: factor.secretCiphertext!,
-                iv: factor.secretIv!,
-                tag: factor.secretTag!,
-                salt: factor.keySalt ?? undefined,
-              },
-              config.appEncryptionKey
-            );
-            verified = verifyTotpToken(token, secret);
-            break;
-          }
-
-          case FactorType.ZkPasswordless: {
-            // Real ZK proof verification using snarkjs.
-            // No bypass: if there's no proof, or no challenge data, verification fails.
-            if (proofData && factor.commitment) {
-              try {
-                if (
-                  config.isRealZkPassProofMode &&
-                  factor.circuitVersion !== ZKPASS_REAL_CIRCUIT_VERSION
-                ) {
-                  throw new AppError(
-                    "ZK_002",
-                    401,
-                    `Unsupported ZKPass circuitVersion: ${factor.circuitVersion ?? "missing"}`
-                  );
-                }
-                const { verifyZKPassProof } = await import("../zkp/passwordless.js");
-                const store = getStore();
-                const challengeData = await store.get(`zkpass:challenge:${challengeId}`);
-                if (challengeData) {
-                  const { uid, nonce } = JSON.parse(challengeData);
-                  verified = await verifyZKPassProof(proofData, uid, nonce, factor.commitment);
-                }
-                // No challenge data → verified stays false (was previously bypassed).
-              } catch (err) {
-                if (err instanceof AppError) throw err;
-                verified = false;
-              }
-            }
-            break;
-          }
-
-          case FactorType.ZkTotp: {
-            const store = getStore();
-            if (proofData && factor.merkleRoot) {
-              try {
-                const challengeData = await store.get(`zkauth:challenge:${challengeId}`);
-                if (challengeData) {
-                  const { nonce, timestep: challengeStep, merkleRoot } = JSON.parse(challengeData);
-                  const signals = normalizeZkAuthPublicSignals(proofData.pub_signals);
-                  const proofStep = Number(signals?.timestep);
-                  const stepOk = Number.isInteger(proofStep) && [challengeStep - 1, challengeStep, challengeStep + 1].includes(proofStep);
-                  if (signals?.nonce === nonce && stepOk && merkleRoot === factor.merkleRoot) {
-                    const { verifyZkAuthGroth16Proof } = await import("../zkp/zkauth-proof.js");
-                    verified = await verifyZkAuthGroth16Proof(proofData, factor.merkleRoot, proofStep, nonce);
-                    if (verified) {
-                      await store.del(`zkauth:challenge:${challengeId}`);
-                      await prisma.factor.update({
-                        where: { id: factorId },
-                        data: { lastUsedStep: proofStep },
-                      });
-                    }
-                  }
-                }
-              } catch (err) {
-                if (err instanceof AppError) throw err;
-                verified = false;
-              }
-            }
-            break;
-          }
-
-          default:
-            throw new AppError("FACTOR_007", 400, "Unsupported factor type");
-        }
-
-        if (!verified) {
-          await createAuthEvent(
-            challenge.userId,
-            `factor.${factor.type}.verify.failure`,
-            AuthEventOutcome.Failure,
-            "invalid_token",
-            requestId,
-            ip,
-            ua
-          );
-          throw new AppError("AUTH_006", 401, "Invalid MFA token");
-        }
-
-        // Atomically consume the challenge. Multiple proof requests can finish
-        // concurrently, but only the request that wins this pending -> verified
-        // compare-and-set is allowed to create a session.
-        const consumedAt = new Date();
-        const consumed = await prisma.mfaChallenge.updateMany({
-          where: {
-            id: challengeId,
-            status: ChallengeStatus.Pending,
-            expiresAt: { gt: consumedAt },
-          },
-          data: {
-            status: ChallengeStatus.Verified,
-            consumedAt,
-          },
-        });
-        if (consumed.count !== 1) {
-          throw new AppError("AUTH_004", 400, "Challenge already consumed");
-        }
-
-        // Create tokens
-        const tokens = await createTokens(
-          challenge.user.id,
-          challenge.user.email,
-          challenge.user.roles,
-          ip,
-          ua
-        );
-
-        // Update last login
-        await prisma.user.update({
-          where: { id: challenge.user.id },
-          data: { lastLoginAt: new Date() },
-        });
-
-        // Create audit event
-        await createAuthEvent(
-          challenge.user.id,
-          `factor.${factor.type}.verify.success`,
-          AuthEventOutcome.Success,
-          undefined,
-          requestId,
-          ip,
-          ua
-        );
-
-        setRefreshCookie(res, tokens.refreshToken);
-        res.json({
-          status: "authenticated",
-          accessToken: tokens.accessToken,
-          user: toPublicUser(challenge.user),
-        });
-      })
-    );
 
     // ── Refresh ───────────────────────────────────────
     router.post(

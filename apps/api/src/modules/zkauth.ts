@@ -2,8 +2,9 @@ import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../db/prisma.js";
 import { wrap } from "../middleware/async.js";
+import { sha256Hex } from "../security.js";
 import { getStore } from "../store.js";
-import { AppError, FactorType, FactorStatus } from "@blockchain-mfa/shared";
+import { AppError, ChallengeStatus, FactorType, FactorStatus } from "@blockchain-mfa/shared";
 import { createZkAuthChallenge } from "../zkp/zkauth.js";
 import { normalizeZkAuthPublicSignals, verifyZkAuthGroth16Proof } from "../zkp/zkauth-proof.js";
 import { beginMfaProofAttempt, completeMfaChallenge } from "./mfa-completion.js";
@@ -38,6 +39,24 @@ export function registerZkAuthRoutes(router: Router): Router {
         where: { id: challengeId },
       });
       if (!challenge) throw new AppError("AUTH_004", 404, "Challenge not found");
+      if (challenge.status !== ChallengeStatus.Pending) {
+        throw new AppError("AUTH_004", 400, "Challenge already consumed");
+      }
+      if (new Date() > challenge.expiresAt) {
+        await prisma.mfaChallenge.updateMany({
+          where: {
+            id: challengeId,
+            status: ChallengeStatus.Pending,
+          },
+          data: { status: ChallengeStatus.Expired },
+        });
+        throw new AppError("AUTH_007", 410, "Challenge expired");
+      }
+      const ipHash = sha256Hex(req.ip ?? "unknown");
+      const userAgentHash = sha256Hex(req.get("user-agent") ?? "unknown");
+      if (challenge.ipHash !== ipHash || challenge.userAgentHash !== userAgentHash) {
+        throw new AppError("AUTH_004", 403, "Challenge context mismatch");
+      }
 
       const factor = await prisma.factor.findFirst({
         where: {
@@ -56,7 +75,7 @@ export function registerZkAuthRoutes(router: Router): Router {
       const store = getStore();
       await store.set(
         `zkauth:challenge:${challengeId}`,
-        JSON.stringify({ nonce, timestep, merkleRoot: factor.merkleRoot }),
+        JSON.stringify({ nonce, timestep, merkleRoot: factor.merkleRoot, factorId: factor.id }),
         5 * 60 * 1000
       );
 
@@ -88,7 +107,10 @@ export function registerZkAuthRoutes(router: Router): Router {
         throw new AppError("AUTH_007", 410, "Challenge expired or not found");
       }
 
-      const { nonce, timestep: challengeStep, merkleRoot } = JSON.parse(challengeData);
+      const { nonce, timestep: challengeStep, merkleRoot, factorId: cachedFactorId } = JSON.parse(challengeData);
+      if (cachedFactorId !== factorId) {
+        throw new AppError("FACTOR_003", 403, "Challenge factor mismatch");
+      }
       const signals = normalizeZkAuthPublicSignals(proof.pub_signals);
       if (!signals || signals.nonce !== nonce || Number(signals.timestep) !== timestep) {
         throw new AppError("FACTOR_005", 401, "zkAuth proof challenge mismatch");

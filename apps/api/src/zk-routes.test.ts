@@ -94,6 +94,8 @@ import { chainClient } from "./modules/chain/client.js";
 const challengeId = "550e8400-e29b-41d4-a716-446655440001";
 const zkpassFactorId = "550e8400-e29b-41d4-a716-446655440002";
 const zkauthFactorId = "550e8400-e29b-41d4-a716-446655440003";
+const secondZkpassFactorId = "550e8400-e29b-41d4-a716-446655440004";
+const secondZkauthFactorId = "550e8400-e29b-41d4-a716-446655440005";
 const userAgent = "independent-zk-factor-test";
 
 const proof = {
@@ -227,6 +229,73 @@ describe("independent ZK factor completion", () => {
     return response;
   }
 
+  it("does not overwrite a ZKPass cache challenge from a different request context", async () => {
+    const cacheKey = `zkpass:challenge:${challengeId}`;
+    const cachedChallenge = JSON.stringify({ nonce: "existing", factorId: zkpassFactorId });
+    await getStore().set(cacheKey, cachedChallenge);
+
+    const response = await request(app)
+      .post("/v1/zkpass/challenge")
+      .set("User-Agent", "different-agent")
+      .send({ challengeId, uid: user.email });
+
+    expect(response.status).toBe(403);
+    expect(await getStore().get(cacheKey)).toBe(cachedChallenge);
+  });
+
+  it("rejects an expired zkAuth challenge before writing a cache entry", async () => {
+    challenge.expiresAt = new Date(Date.now() - 1_000);
+
+    const response = await request(app)
+      .post("/v1/zkauth/challenge")
+      .set("User-Agent", userAgent)
+      .send({ challengeId, factorId: zkauthFactorId });
+
+    expect(response.status).toBe(410);
+    expect(await getStore().get(`zkauth:challenge:${challengeId}`)).toBeNull();
+  });
+
+  it("binds a ZKPass cache challenge to the factor selected at issuance", async () => {
+    await issueZkpassChallenge();
+    factors[secondZkpassFactorId] = {
+      ...factors[zkpassFactorId],
+      id: secondZkpassFactorId,
+    };
+
+    const response = await request(app)
+      .post("/v1/zkpass/verify")
+      .set("User-Agent", userAgent)
+      .send({ challengeId, factorId: secondZkpassFactorId, proof });
+
+    expect(response.status).toBe(403);
+    expect(prisma.session.create).not.toHaveBeenCalled();
+  });
+
+  it("binds a zkAuth cache challenge to the factor selected at issuance", async () => {
+    const issued = await issueZkAuthChallenge();
+    factors[secondZkauthFactorId] = {
+      ...factors[zkauthFactorId],
+      id: secondZkauthFactorId,
+    };
+    const zkauthProof = {
+      ...proof,
+      pub_signals: ["nullifier", "root", String(issued.body.timestep), issued.body.nonce],
+    };
+
+    const response = await request(app)
+      .post("/v1/zkauth/verify")
+      .set("User-Agent", userAgent)
+      .send({
+        challengeId,
+        factorId: secondZkauthFactorId,
+        timestep: issued.body.timestep,
+        proof: zkauthProof,
+      });
+
+    expect(response.status).toBe(403);
+    expect(prisma.session.create).not.toHaveBeenCalled();
+  });
+
   it("authenticates with ZKPass alone when both active ZK factors are selectable", async () => {
     await issueZkpassChallenge();
 
@@ -292,6 +361,22 @@ describe("independent ZK factor completion", () => {
   it("rejects a selected ZKPass factor revoked on-chain", async () => {
     await issueZkpassChallenge();
     (chainClient.commitmentRegistry.verify as any).mockResolvedValue(false);
+
+    const response = await request(app)
+      .post("/v1/zkpass/verify")
+      .set("User-Agent", userAgent)
+      .send({ challengeId, factorId: zkpassFactorId, proof });
+
+    expect(response.status).toBe(403);
+    expect(prisma.session.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects a ZKPass proof when the wallet revokes its commitment before challenge completion", async () => {
+    await issueZkpassChallenge();
+    let chainReads = 0;
+    (chainClient.commitmentRegistry.verify as any).mockImplementation(async () =>
+      ++chainReads === 1 ? null : false
+    );
 
     const response = await request(app)
       .post("/v1/zkpass/verify")

@@ -4,6 +4,7 @@ import { config } from "../config.js";
 import { prisma } from "../db/prisma.js";
 import { authGuard } from "../middleware/auth.js";
 import { wrap } from "../middleware/async.js";
+import { sha256Hex } from "../security.js";
 import { getStore } from "../store.js";
 import { beginMfaProofAttempt, completeMfaChallenge } from "./mfa-completion.js";
 import {
@@ -65,6 +66,11 @@ export function registerZKPassRoutes(router: Router): Router {
         });
         throw new AppError("AUTH_007", 410, "Challenge expired");
       }
+      const ipHash = sha256Hex(req.ip ?? "unknown");
+      const userAgentHash = sha256Hex(req.get("user-agent") ?? "unknown");
+      if (challenge.ipHash !== ipHash || challenge.userAgentHash !== userAgentHash) {
+        throw new AppError("AUTH_004", 403, "Challenge context mismatch");
+      }
 
       // Find the ZKPass factor
       const factor = await prisma.factor.findFirst({
@@ -88,7 +94,7 @@ export function registerZKPassRoutes(router: Router): Router {
       const store = getStore();
       await store.set(
         `zkpass:challenge:${challengeId}`,
-        JSON.stringify({ nonce, uid: canonicalUid, commitment: factor.commitment }),
+        JSON.stringify({ nonce, uid: canonicalUid, commitment: factor.commitment, factorId: factor.id }),
         5 * 60 * 1000 // 5 minutes
       );
 
@@ -127,7 +133,10 @@ export function registerZKPassRoutes(router: Router): Router {
         throw new AppError("AUTH_007", 410, "Challenge expired or not found");
       }
 
-      const { nonce, uid, commitment: storedCommitment } = JSON.parse(challengeData);
+      const { nonce, uid, commitment: storedCommitment, factorId: cachedFactorId } = JSON.parse(challengeData);
+      if (cachedFactorId !== factorId) {
+        throw new AppError("FACTOR_003", 403, "Challenge factor mismatch");
+      }
 
       const factor = await prisma.factor.findUnique({
         where: { id: factorId },

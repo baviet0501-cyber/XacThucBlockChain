@@ -188,6 +188,7 @@ export async function completeMfaChallenge(
     ) {
       throw new AppError("FACTOR_003", 403, "Selected factor changed during verification");
     }
+    await assertFactorAvailableOnChain(factor);
 
     const consumed = await tx.mfaChallenge.updateMany({
       where: {

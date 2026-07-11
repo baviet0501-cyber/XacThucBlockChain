@@ -200,9 +200,7 @@ describe("independent wallet-scoped ZK factors", () => {
     chainMode.strict = true;
     chainMode.realProofs = true;
     const txHash = `0x${"1".repeat(64)}`;
-    (chainClient.commitmentRegistry.verify as any)
-      .mockResolvedValueOnce(false)
-      .mockResolvedValueOnce(true);
+    (chainClient.commitmentRegistry.verify as any).mockResolvedValue(true);
     (chainClient.waitForTx as any).mockResolvedValue({
       status: "success",
       from: address,
@@ -222,17 +220,64 @@ describe("independent wallet-scoped ZK factors", () => {
       });
 
     expect(response.status).toBe(201);
-    expect(chainClient.commitmentRegistry.verify).toHaveBeenNthCalledWith(1, "123", address);
-    expect(chainClient.commitmentRegistry.verify).toHaveBeenNthCalledWith(2, "123", address);
+    expect(chainClient.commitmentRegistry.verify).toHaveBeenCalledOnce();
+    expect(chainClient.commitmentRegistry.verify).toHaveBeenCalledWith("123", address);
+  });
+
+  it("requires a strict ZKPass enrollment transaction even when the wallet-scoped commitment is already active", async () => {
+    chainMode.enabled = true;
+    chainMode.strict = true;
+    chainMode.realProofs = true;
+    (chainClient.commitmentRegistry.verify as any).mockResolvedValue(true);
+
+    const response = await request(app)
+      .post("/v1/factors/zkpass/enroll")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .set("User-Agent", userAgent)
+      .send({
+        uid: "user@example.com",
+        commitment: "123",
+        circuitVersion: "v1.0.0",
+        walletProofToken: await walletProof("enroll"),
+      });
+
+    expect(response.status).toBe(422);
+    expect(chainClient.waitForTx).not.toHaveBeenCalled();
+  });
+
+  it("rejects an invalid strict ZKPass enrollment receipt even when the wallet-scoped commitment is already active", async () => {
+    chainMode.enabled = true;
+    chainMode.strict = true;
+    chainMode.realProofs = true;
+    const txHash = `0x${"4".repeat(64)}`;
+    (chainClient.commitmentRegistry.verify as any).mockResolvedValue(true);
+    (chainClient.waitForTx as any).mockResolvedValue({
+      status: "success",
+      from: address,
+      to: otherAddress,
+    });
+
+    const response = await request(app)
+      .post("/v1/factors/zkpass/enroll")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .set("User-Agent", userAgent)
+      .send({
+        uid: "user@example.com",
+        commitment: "123",
+        circuitVersion: "v1.0.0",
+        walletProofToken: await walletProof("enroll"),
+        chainTxHash: txHash,
+      });
+
+    expect(response.status).toBe(409);
+    expect(chainClient.waitForTx).toHaveBeenCalledWith(txHash);
   });
 
   it("confirms strict zkAuth enrollment against the bound wallet without a server root write", async () => {
     chainMode.enabled = true;
     chainMode.strict = true;
     const txHash = `0x${"2".repeat(64)}`;
-    (chainClient.merkleRootRegistry.verifyActiveRoot as any)
-      .mockResolvedValueOnce(false)
-      .mockResolvedValueOnce(true);
+    (chainClient.merkleRootRegistry.verifyActiveRoot as any).mockResolvedValue(true);
     (chainClient.waitForTx as any).mockResolvedValue({
       status: "success",
       from: address,
@@ -252,8 +297,8 @@ describe("independent wallet-scoped ZK factors", () => {
       });
 
     expect(response.status).toBe(201);
-    expect(chainClient.merkleRootRegistry.verifyActiveRoot).toHaveBeenNthCalledWith(1, "456", address);
-    expect(chainClient.merkleRootRegistry.verifyActiveRoot).toHaveBeenNthCalledWith(2, "456", address);
+    expect(chainClient.merkleRootRegistry.verifyActiveRoot).toHaveBeenCalledOnce();
+    expect(chainClient.merkleRootRegistry.verifyActiveRoot).toHaveBeenCalledWith("456", address);
   });
 
   it("revokes the selected factor under the same bound wallet identity in strict mode", async () => {
