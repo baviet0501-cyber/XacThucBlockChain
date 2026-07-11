@@ -1,7 +1,45 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+interface PasswordResetOtpRecord {
+  id: string;
+  userId: string;
+  otpHash: string;
+  expiresAt: Date;
+  attempts: number;
+  consumedAt: Date | null;
+  createdAt: Date;
+}
+
+interface PasswordResetOtpCreateArgs {
+  data: Pick<PasswordResetOtpRecord, "userId" | "otpHash" | "expiresAt">;
+}
+
+interface PasswordResetOtpFindFirstArgs {
+  where?: {
+    consumedAt?: null;
+    expiresAt?: { gt: Date };
+    attempts?: { lt: number };
+  };
+}
+
+interface PasswordResetOtpUpdateArgs {
+  where?: { consumedAt?: null };
+  data: {
+    consumedAt?: Date;
+    attempts?: number | { increment: number };
+  };
+}
+
+function nextAttempts(
+  currentAttempts: number,
+  attempts: PasswordResetOtpUpdateArgs["data"]["attempts"]
+) {
+  if (typeof attempts === "number") return attempts;
+  return currentAttempts + (attempts?.increment ?? 0);
+}
+
 const { prismaMock } = vi.hoisted(() => {
-  const prismaMock: any = {
+  const prismaMock = {
     user: { findUnique: vi.fn() },
     credential: { updateMany: vi.fn() },
     passwordResetOtp: {
@@ -13,8 +51,8 @@ const { prismaMock } = vi.hoisted(() => {
     session: { updateMany: vi.fn() },
   };
 
-  prismaMock.$transaction = vi.fn(async (callback: (tx: typeof prismaMock) => unknown) => callback(prismaMock));
-  return { prismaMock };
+  const $transaction = vi.fn(async (callback: (tx: typeof prismaMock) => unknown) => callback(prismaMock));
+  return { prismaMock: { ...prismaMock, $transaction } };
 });
 
 vi.mock("./db/prisma.js", () => ({ prisma: prismaMock }));
@@ -50,6 +88,9 @@ vi.mock("./modules/chain/client.js", () => ({
 
 import request from "supertest";
 import { createApp } from "./app.js";
+import { config } from "./config.js";
+
+const configMock = config as { isDev: boolean };
 
 const member = {
   id: "member-1",
@@ -60,13 +101,14 @@ const member = {
 
 describe("Password reset API", () => {
   let app: ReturnType<typeof createApp>;
-  let resetOtp: any;
+  let resetOtp: PasswordResetOtpRecord | null;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    configMock.isDev = true;
     resetOtp = null;
     prismaMock.user.findUnique.mockResolvedValue(member);
-    prismaMock.passwordResetOtp.create.mockImplementation(async ({ data }: any) => {
+    prismaMock.passwordResetOtp.create.mockImplementation(async ({ data }: PasswordResetOtpCreateArgs) => {
       resetOtp = {
         id: "reset-1",
         attempts: 0,
@@ -76,26 +118,27 @@ describe("Password reset API", () => {
       };
       return resetOtp;
     });
-    prismaMock.passwordResetOtp.findFirst.mockImplementation(async ({ where }: any) => {
+    prismaMock.passwordResetOtp.findFirst.mockImplementation(async ({ where }: PasswordResetOtpFindFirstArgs) => {
       if (!resetOtp || (where?.consumedAt === null && resetOtp.consumedAt)) return null;
       if (where?.expiresAt?.gt && resetOtp.expiresAt <= where.expiresAt.gt) return null;
       if (where?.attempts?.lt !== undefined && resetOtp.attempts >= where.attempts.lt) return null;
       return resetOtp;
     });
-    prismaMock.passwordResetOtp.update.mockImplementation(async ({ data }: any) => {
+    prismaMock.passwordResetOtp.update.mockImplementation(async ({ data }: PasswordResetOtpUpdateArgs) => {
+      if (!resetOtp) return null;
       resetOtp = {
         ...resetOtp,
-        ...data,
-        attempts: resetOtp.attempts + (data.attempts?.increment ?? 0),
+        consumedAt: data.consumedAt ?? resetOtp.consumedAt,
+        attempts: nextAttempts(resetOtp.attempts, data.attempts),
       };
       return resetOtp;
     });
-    prismaMock.passwordResetOtp.updateMany.mockImplementation(async ({ where, data }: any) => {
+    prismaMock.passwordResetOtp.updateMany.mockImplementation(async ({ where, data }: PasswordResetOtpUpdateArgs) => {
       if (!resetOtp || (where?.consumedAt === null && resetOtp.consumedAt)) return { count: 0 };
       resetOtp = {
         ...resetOtp,
-        ...data,
-        attempts: resetOtp.attempts + (data.attempts?.increment ?? 0),
+        consumedAt: data.consumedAt ?? resetOtp.consumedAt,
+        attempts: nextAttempts(resetOtp.attempts, data.attempts),
       };
       return { count: 1 };
     });
@@ -116,6 +159,10 @@ describe("Password reset API", () => {
       .send({ email, otp, password });
   }
 
+  function incorrectOtp(otp: string): string {
+    return ((Number.parseInt(otp, 10) + 1) % 1_000_000).toString().padStart(6, "0");
+  }
+
   it("consumes a reset OTP once and revokes all sessions", async () => {
     const requested = await requestReset();
     expect(requested.status).toBe(202);
@@ -124,41 +171,59 @@ describe("Password reset API", () => {
     const response = await confirmReset(member.email, requested.body.devOtp);
     expect(response.status).toBe(200);
     expect(prismaMock.session.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { revokedAt: expect.any(Date) } })
+      {
+        where: { userId: member.id, revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      }
     );
 
     const reused = await confirmReset(member.email, requested.body.devOtp);
-    expect(reused.status).toBe(400);
+    expect(reused.status).toBe(401);
   });
 
   it("rejects an OTP after its ten-minute lifetime", async () => {
     const requestedAt = Date.now();
     const requested = await requestReset();
     expect(requested.status).toBe(202);
-    expect(resetOtp.expiresAt.getTime()).toBeGreaterThanOrEqual(requestedAt + 10 * 60 * 1000);
-    expect(resetOtp.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 10 * 60 * 1000);
-    resetOtp.expiresAt = new Date(Date.now() - 1);
+    const issuedOtp = resetOtp;
+    if (!issuedOtp) throw new Error("Expected reset request to persist an OTP");
+    expect(issuedOtp.expiresAt.getTime()).toBeGreaterThanOrEqual(requestedAt + 10 * 60 * 1000);
+    expect(issuedOtp.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 10 * 60 * 1000);
+    issuedOtp.expiresAt = new Date(Date.now() - 1);
 
     const response = await confirmReset(member.email, requested.body.devOtp);
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(401);
     expect(prismaMock.session.updateMany).not.toHaveBeenCalled();
   });
 
-  it("locks a reset OTP after five failed attempts", async () => {
+  it("allows four incorrect OTP attempts before locking a fresh OTP on the fifth", async () => {
     const requested = await requestReset();
     expect(requested.status).toBe(202);
+    const wrongOtp = incorrectOtp(requested.body.devOtp);
 
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const response = await confirmReset(member.email, "000000");
-      expect(response.status).toBe(400);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const response = await confirmReset(member.email, wrongOtp);
+      expect(response.status).toBe(401);
     }
 
-    const locked = await confirmReset(member.email, requested.body.devOtp);
-    expect(locked.status).toBe(400);
-    expect(prismaMock.session.updateMany).not.toHaveBeenCalled();
+    const accepted = await confirmReset(member.email, requested.body.devOtp);
+    expect(accepted.status).toBe(200);
+
+    const fresh = await requestReset();
+    expect(fresh.status).toBe(202);
+    const freshWrongOtp = incorrectOtp(fresh.body.devOtp);
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const response = await confirmReset(member.email, freshWrongOtp);
+      expect(response.status).toBe(401);
+    }
+
+    const locked = await confirmReset(member.email, fresh.body.devOtp);
+    expect(locked.status).toBe(401);
+    expect(prismaMock.session.updateMany).toHaveBeenCalledTimes(1);
   });
 
-  it("returns the same accepted result for existing and unknown emails", async () => {
+  it("returns dev OTPs only for known accounts in development", async () => {
     prismaMock.user.findUnique
       .mockResolvedValueOnce(member)
       .mockResolvedValueOnce(null);
@@ -168,7 +233,25 @@ describe("Password reset API", () => {
 
     expect(existing.status).toBe(202);
     expect(unknown.status).toBe(202);
-    expect(existing.body.status).toBe("accepted");
-    expect(unknown.body.status).toBe("accepted");
+    expect(existing.body).toEqual({
+      status: "accepted",
+      devOtp: expect.stringMatching(/^\d{6}$/),
+    });
+    expect(unknown.body).toEqual({ status: "accepted" });
+  });
+
+  it("returns identical accepted responses for known and unknown emails in production", async () => {
+    configMock.isDev = false;
+    prismaMock.user.findUnique
+      .mockResolvedValueOnce(member)
+      .mockResolvedValueOnce(null);
+
+    const existing = await requestReset(member.email);
+    const unknown = await requestReset("unknown@example.com");
+
+    expect(existing.status).toBe(202);
+    expect(unknown.status).toBe(202);
+    expect(existing.body).toEqual({ status: "accepted" });
+    expect(unknown.body).toEqual(existing.body);
   });
 });
