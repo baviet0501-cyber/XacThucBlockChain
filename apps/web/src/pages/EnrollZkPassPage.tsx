@@ -1,16 +1,19 @@
 import React, { useState } from "react";
 import { Fingerprint } from "lucide-react";
-import type {
-  EncryptedFactorEnvelope,
-  EnrollmentMetadataResponse,
-  ZkPassEnrollmentChallengeResponse,
-  ZkPassEnrollRequest,
-  ZkProofData,
+import {
+  FactorType,
+  type EncryptedFactorEnvelope,
+  type EnrollmentMetadataResponse,
+  type ZkPassEnrollmentChallengeResponse,
+  type ZkPassEnrollRequest,
+  type ZkProofData,
 } from "@blockchain-mfa/shared";
 import { factorApi, zkpassApi } from "../api";
 import { sha256Hex } from "../crypto";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
+import { EnrollmentFactorGate } from "../components/security/EnrollmentFactorGate";
+import { useEnrollmentFactor } from "../hooks/useEnrollmentFactor";
 import { injectedMetaMask } from "../wallet/mfaFlow";
 import { authorizeWallet, registerZkPassOnChain, type WalletOperation } from "../wallet/mfaFlow";
 import type { Eip1193Provider } from "../wallet/metamask";
@@ -29,6 +32,7 @@ interface WalletAuthorization {
 }
 
 export interface EnrollZkPassServices {
+  listFactors: typeof factorApi.list;
   authorize(metadata: EnrollmentMetadataResponse): Promise<WalletAuthorization>;
   enrollmentMetadata(): Promise<EnrollmentMetadataResponse>;
   enrollmentChallenge(): Promise<ZkPassEnrollmentChallengeResponse>;
@@ -40,6 +44,7 @@ export interface EnrollZkPassServices {
 }
 
 const defaultServices: EnrollZkPassServices = {
+  listFactors: factorApi.list,
   authorize: (metadata) => authorizeWallet(injectedMetaMask(), "enroll", metadata.chainId),
   enrollmentMetadata: factorApi.enrollmentMetadata,
   enrollmentChallenge: () => zkpassApi.createEnrollmentChallenge({}),
@@ -70,6 +75,7 @@ const defaultServices: EnrollZkPassServices = {
 };
 
 export function EnrollZkPassPage({ services = defaultServices }: { services?: EnrollZkPassServices } = {}) {
+  const factorState = useEnrollmentFactor(FactorType.ZkPasswordless, services.listFactors);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [completed, setCompleted] = useState(false);
@@ -113,17 +119,23 @@ export function EnrollZkPassPage({ services = defaultServices }: { services?: En
   return (
     <div className="mx-auto max-w-2xl animate-fade-in">
       <div className="mb-8"><h1 className="text-title text-text">Enroll ZKPass</h1><p className="mt-1 text-sm text-text-muted">Generate a random wallet-encrypted secret and register this factor independently.</p></div>
-      <Card padding="lg">
-        {completed ? (
-          <div className="space-y-4 text-center"><Fingerprint className="mx-auto h-10 w-10 text-accent-green-500" /><h2 className="text-subtitle text-text">ZKPass is active</h2><p className="text-sm text-text-muted">The generated secret is encrypted for your MetaMask account and stored only as ciphertext.</p></div>
-        ) : (
-          <div className="space-y-4">
-            <p className="text-sm text-text-muted">A random UID and ZK secret will be generated locally. MetaMask encrypts the secret before the API stores it.</p>
-            {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
-            <Button type="button" className="w-full" size="lg" loading={loading} onClick={enroll}>Enroll ZKPass</Button>
-          </div>
-        )}
-      </Card>
+      <EnrollmentFactorGate
+        protocol="ZKPass"
+        view={factorState.view}
+        onReload={() => void factorState.reload()}
+      >
+        <Card padding="lg">
+          {completed ? (
+            <div className="space-y-4 text-center"><Fingerprint className="mx-auto h-10 w-10 text-accent-green-500" /><h2 className="text-subtitle text-text">ZKPass is active</h2><p className="text-sm text-text-muted">The generated secret is encrypted for your MetaMask account and stored only as ciphertext.</p></div>
+          ) : (
+            <div className="space-y-4">
+              <p className="text-sm text-text-muted">A random UID and ZK secret will be generated locally. MetaMask encrypts the secret before the API stores it.</p>
+              {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
+              <Button type="button" className="w-full" size="lg" loading={loading} onClick={enroll}>Enroll ZKPass</Button>
+            </div>
+          )}
+        </Card>
+      </EnrollmentFactorGate>
     </div>
   );
 }

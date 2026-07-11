@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import type { FactorInfo } from "@blockchain-mfa/shared";
 import { I18nProvider } from "../src/hooks/useI18n";
 import { factorApi } from "../src/api";
 import { EnrollZkAuthPage, type EnrollZkAuthServices } from "../src/pages/EnrollZkAuthPage";
@@ -61,6 +62,26 @@ const factor = (id: string, type: "zk_passwordless" | "zk_totp") => ({
   createdAt: "2026-07-11T00:00:00.000Z",
 } as const);
 
+type EnrollmentFactorScenario = {
+  factorStatus?: FactorInfo["status"] | "none";
+  listFailures?: number;
+};
+
+function enrollmentFactor(
+  type: FactorInfo["type"],
+  status: FactorInfo["status"]
+): FactorInfo {
+  return {
+    id: `${type}-factor`,
+    type,
+    status,
+    label: type === "zk_passwordless" ? "ZKPass" : "zkAuth",
+    walletBound: true,
+    confirmedAt: status === "active" ? "2026-07-12T00:00:00.000Z" : null,
+    createdAt: "2026-07-12T00:00:00.000Z",
+  };
+}
+
 export function mountLogin(mode: "both" | "zkpass") {
   const harness = state();
   const services: IndependentLoginServices = {
@@ -88,13 +109,28 @@ export function mountLogin(mode: "both" | "zkpass") {
 }
 
 const authorization = { provider: {} as any, account: walletAddress, walletProofToken: "wallet-proof" };
-export function mountZkPassEnrollment() {
+export function mountZkPassEnrollment(options: EnrollmentFactorScenario = {}) {
   const harness = state();
+  let failuresRemaining = options.listFailures ?? 0;
+  const factorStatus = options.factorStatus ?? "none";
   const walletAuthorization = {
     ...authorization,
     operation: { dispose: () => harness.calls.push("wallet.dispose") },
   };
   const services: EnrollZkPassServices = {
+    listFactors: async () => {
+      harness.calls.push("factors.list");
+      if (failuresRemaining > 0) {
+        failuresRemaining--;
+        throw new Error("factor status unavailable");
+      }
+      return {
+        factors: factorStatus === "none"
+          ? []
+          : [enrollmentFactor("zk_passwordless", factorStatus)],
+        mfaRequired: factorStatus === "active",
+      };
+    },
     authorize: async () => { harness.calls.push("wallet:enroll"); return walletAuthorization as any; },
     enrollmentMetadata: async () => { harness.calls.push("enrollment.metadata"); return factorApi.enrollmentMetadata(); },
     enrollmentChallenge: async () => {
@@ -107,11 +143,18 @@ export function mountZkPassEnrollment() {
     registerOnChain: async () => { harness.calls.push("zkpass.transaction"); return `0x${"a".repeat(64)}`; },
     enroll: async (data) => { harness.calls.push("zkpass.enroll"); harness.enrollments.push(data); return { factorId: "factor", status: "active" }; },
   };
-  render(<EnrollZkPassPage services={services} />);
+  render(<Routes>
+    <Route path="/" element={<EnrollZkPassPage services={services} />} />
+    <Route path="/security" element={<LocationProbe />} />
+  </Routes>);
 }
 
-export function mountZkAuthEnrollment(mode: "success" | "retry" = "success") {
+export function mountZkAuthEnrollment(options: EnrollmentFactorScenario & {
+  confirmationMode?: "success" | "retry";
+} = {}) {
   const harness = state();
+  let failuresRemaining = options.listFailures ?? 0;
+  const factorStatus = options.factorStatus ?? "none";
   let confirmationAttempts = 0;
   const walletAuthorization = {
     ...authorization,
@@ -120,6 +163,19 @@ export function mountZkAuthEnrollment(mode: "success" | "retry" = "success") {
     },
   };
   const services: EnrollZkAuthServices = {
+    listFactors: async () => {
+      harness.calls.push("factors.list");
+      if (failuresRemaining > 0) {
+        failuresRemaining--;
+        throw new Error("factor status unavailable");
+      }
+      return {
+        factors: factorStatus === "none"
+          ? []
+          : [enrollmentFactor("zk_totp", factorStatus)],
+        mfaRequired: factorStatus === "active",
+      };
+    },
     authorize: async () => { harness.calls.push("wallet:enroll"); return walletAuthorization as any; },
     enrollmentMetadata: async () => { harness.calls.push("enrollment.metadata"); return factorApi.enrollmentMetadata(); },
     createArtifacts: async () => { harness.calls.push("zkauth.artifacts"); return { treeJson: "{}", merkleRoot: "2", baseStep: 3, otpauthUri: "otpauth://test", qrCode: "data:image/png;base64,AA==" }; },
@@ -130,11 +186,14 @@ export function mountZkAuthEnrollment(mode: "success" | "retry" = "success") {
     confirm: async () => {
       confirmationAttempts++;
       harness.calls.push(`zkauth.confirm:${confirmationAttempts}`);
-      if (mode === "retry" && confirmationAttempts === 1) throw new Error("invalid confirmation");
+      if (options.confirmationMode === "retry" && confirmationAttempts === 1) throw new Error("invalid confirmation");
       return { status: "active" };
     },
   };
-  render(<EnrollZkAuthPage services={services} />);
+  render(<Routes>
+    <Route path="/" element={<EnrollZkAuthPage services={services} />} />
+    <Route path="/security" element={<LocationProbe />} />
+  </Routes>);
 }
 
 export function mountForgotPassword(includeDevOtp = true) {

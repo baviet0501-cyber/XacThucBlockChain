@@ -1,11 +1,20 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Activity } from "lucide-react";
-import type { EncryptedFactorEnvelope, EnrollmentMetadataResponse, ZkAuthEnrollRequest, ZkAuthEnrollResponse, ZkProofData } from "@blockchain-mfa/shared";
+import {
+  FactorType,
+  type EncryptedFactorEnvelope,
+  type EnrollmentMetadataResponse,
+  type ZkAuthEnrollRequest,
+  type ZkAuthEnrollResponse,
+  type ZkProofData,
+} from "@blockchain-mfa/shared";
 import { factorApi, zkauthApi } from "../api";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { CodeBlock } from "../components/ui/CodeBlock";
 import { Input } from "../components/ui/Input";
+import { EnrollmentFactorGate } from "../components/security/EnrollmentFactorGate";
+import { useEnrollmentFactor } from "../hooks/useEnrollmentFactor";
 import { authorizeWallet, injectedMetaMask, registerZkAuthOnChain, type WalletOperation } from "../wallet/mfaFlow";
 import type { Eip1193Provider } from "../wallet/metamask";
 import {
@@ -35,6 +44,7 @@ interface ZkAuthConfirmation {
 }
 
 export interface EnrollZkAuthServices {
+  listFactors: typeof factorApi.list;
   authorize(metadata: EnrollmentMetadataResponse): Promise<WalletAuthorization>;
   enrollmentMetadata(): Promise<EnrollmentMetadataResponse>;
   createArtifacts(): Promise<ZkAuthArtifacts>;
@@ -46,6 +56,7 @@ export interface EnrollZkAuthServices {
 }
 
 const defaultServices: EnrollZkAuthServices = {
+  listFactors: factorApi.list,
   authorize: (metadata) => authorizeWallet(injectedMetaMask(), "enroll", metadata.chainId),
   enrollmentMetadata: factorApi.enrollmentMetadata,
   async createArtifacts() {
@@ -81,6 +92,7 @@ const defaultServices: EnrollZkAuthServices = {
 };
 
 export function EnrollZkAuthPage({ services = defaultServices }: { services?: EnrollZkAuthServices } = {}) {
+  const factorState = useEnrollmentFactor(FactorType.ZkTotp, services.listFactors);
   const [artifacts, setArtifacts] = useState<ZkAuthArtifacts | null>(null);
   const [authorization, setAuthorization] = useState<WalletAuthorization | null>(null);
   const [enrollmentMetadata, setEnrollmentMetadata] = useState<EnrollmentMetadataResponse | null>(null);
@@ -153,22 +165,28 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
   return (
     <div className="mx-auto max-w-2xl animate-fade-in">
       <div className="mb-8"><h1 className="text-title text-text">Enroll zkAuth</h1><p className="mt-1 text-sm text-text-muted">Generate a browser-local TOTP tree, then activate its independent Merkle-root factor.</p></div>
-      <Card padding="lg">
-        {completed ? (
-          <div className="space-y-4 text-center"><Activity className="mx-auto h-10 w-10 text-accent-green-500" /><h2 className="text-subtitle text-text">zkAuth is active</h2><p className="text-sm text-text-muted">This browser keeps the local tree needed for future zkAuth proofs.</p></div>
-        ) : !artifacts ? (
-          <div className="space-y-5 text-center"><Activity className="mx-auto h-10 w-10 text-primary-500" /><p className="text-sm text-text-muted">MetaMask signs an enrollment proof before this browser creates the local zkAuth tree.</p><Button className="w-full" size="lg" loading={loading} onClick={prepare}>Prepare zkAuth</Button>{error && <p role="alert" className="text-sm text-danger-600">{error}</p>}</div>
-        ) : (
-          <form className="space-y-5" onSubmit={confirm}>
-            <p className="text-sm text-text-muted">Scan this code with an authenticator app, then confirm its current six-digit code.</p>
-            <div className="flex justify-center"><img src={artifacts.qrCode} alt="zkAuth QR code" className="h-48 w-48 rounded-xl bg-white p-3" /></div>
-            <CodeBlock value={artifacts.otpauthUri} label="Authenticator URI" />
-            <Input label="Authenticator code" inputMode="numeric" maxLength={6} value={token} onChange={(event) => setToken(event.target.value.replace(/\D/g, "").slice(0, 6))} required />
-            {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
-            <Button type="submit" className="w-full" size="lg" loading={loading} disabled={token.length !== 6}>Confirm zkAuth</Button>
-          </form>
-        )}
-      </Card>
+      <EnrollmentFactorGate
+        protocol="zkAuth"
+        view={factorState.view}
+        onReload={() => void factorState.reload()}
+      >
+        <Card padding="lg">
+          {completed ? (
+            <div className="space-y-4 text-center"><Activity className="mx-auto h-10 w-10 text-accent-green-500" /><h2 className="text-subtitle text-text">zkAuth is active</h2><p className="text-sm text-text-muted">This browser keeps the local tree needed for future zkAuth proofs.</p></div>
+          ) : !artifacts ? (
+            <div className="space-y-5 text-center"><Activity className="mx-auto h-10 w-10 text-primary-500" /><p className="text-sm text-text-muted">MetaMask signs an enrollment proof before this browser creates the local zkAuth tree.</p><Button className="w-full" size="lg" loading={loading} onClick={prepare}>Prepare zkAuth</Button>{error && <p role="alert" className="text-sm text-danger-600">{error}</p>}</div>
+          ) : (
+            <form className="space-y-5" onSubmit={confirm}>
+              <p className="text-sm text-text-muted">Scan this code with an authenticator app, then confirm its current six-digit code.</p>
+              <div className="flex justify-center"><img src={artifacts.qrCode} alt="zkAuth QR code" className="h-48 w-48 rounded-xl bg-white p-3" /></div>
+              <CodeBlock value={artifacts.otpauthUri} label="Authenticator URI" />
+              <Input label="Authenticator code" inputMode="numeric" maxLength={6} value={token} onChange={(event) => setToken(event.target.value.replace(/\D/g, "").slice(0, 6))} required />
+              {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
+              <Button type="submit" className="w-full" size="lg" loading={loading} disabled={token.length !== 6}>Confirm zkAuth</Button>
+            </form>
+          )}
+        </Card>
+      </EnrollmentFactorGate>
     </div>
   );
 }
