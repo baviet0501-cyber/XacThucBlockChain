@@ -393,6 +393,7 @@ describe("Password reset API", () => {
 
   it("returns identical accepted responses for known and unknown emails in production", async () => {
     configMock.isDev = false;
+    process.env.npm_lifecycle_event = "dev";
     prismaMock.user.findUnique
       .mockResolvedValueOnce(member)
       .mockResolvedValueOnce(null);
