@@ -114,9 +114,12 @@ describe("Password reset API", () => {
   let app: ReturnType<typeof createApp>;
   let resetOtp: PasswordResetOtpRecord | null;
   let consoleInfo: ReturnType<typeof vi.spyOn>;
+  let originalNpmLifecycleEvent: string | undefined;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    originalNpmLifecycleEvent = process.env.npm_lifecycle_event;
+    delete process.env.npm_lifecycle_event;
     vi.spyOn(crypto, "randomInt").mockImplementation(
       (() => Number(TEST_OTP)) as typeof crypto.randomInt
     );
@@ -164,6 +167,11 @@ describe("Password reset API", () => {
   });
 
   afterEach(() => {
+    if (originalNpmLifecycleEvent === undefined) {
+      delete process.env.npm_lifecycle_event;
+    } else {
+      process.env.npm_lifecycle_event = originalNpmLifecycleEvent;
+    }
     vi.restoreAllMocks();
   });
 
@@ -334,6 +342,7 @@ describe("Password reset API", () => {
   });
 
   it("logs known-account OTPs only to the development API terminal", async () => {
+    process.env.npm_lifecycle_event = "dev";
     prismaMock.user.findUnique
       .mockResolvedValueOnce(member)
       .mockResolvedValueOnce(null);
@@ -350,6 +359,37 @@ describe("Password reset API", () => {
       `[password-reset] development OTP for me***@example.com: ${TEST_OTP}`
     );
   });
+
+  it("does not log development OTPs when the npm lifecycle is unset", async () => {
+    const response = await requestReset();
+
+    expect(response.body).toEqual({ status: "accepted" });
+    expect(consoleInfo).not.toHaveBeenCalled();
+  });
+
+  it("does not log development OTPs for non-dev npm lifecycle commands", async () => {
+    process.env.npm_lifecycle_event = "start";
+
+    const response = await requestReset();
+
+    expect(response.body).toEqual({ status: "accepted" });
+    expect(consoleInfo).not.toHaveBeenCalled();
+  });
+
+  it.each(["a@example.com", "ab@example.com"])(
+    "does not reveal short local parts when logging an OTP for %s",
+    async (email) => {
+      process.env.npm_lifecycle_event = "dev";
+
+      const response = await requestReset(email);
+
+      expect(response.body).toEqual({ status: "accepted" });
+      expect(consoleInfo).toHaveBeenCalledOnce();
+      expect(consoleInfo).toHaveBeenCalledWith(
+        `[password-reset] development OTP for ***@example.com: ${TEST_OTP}`
+      );
+    }
+  );
 
   it("returns identical accepted responses for known and unknown emails in production", async () => {
     configMock.isDev = false;

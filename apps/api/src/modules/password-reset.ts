@@ -32,11 +32,12 @@ function createOtp(): string {
 
 function maskEmail(email: string): string {
   const [local, domain] = email.split("@");
-  return `${local.slice(0, 2)}***@${domain}`;
+  const visibleLocal = local.length > 2 ? local.slice(0, 2) : "";
+  return `${visibleLocal}***@${domain}`;
 }
 
 function logDevelopmentOtp(email: string, otp: string): void {
-  if (!config.isDev) return;
+  if (!config.isDev || process.env.npm_lifecycle_event !== "dev") return;
   console.info(`[password-reset] development OTP for ${maskEmail(email)}: ${otp}`);
 }
 
