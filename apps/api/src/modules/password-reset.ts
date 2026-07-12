@@ -30,6 +30,16 @@ function createOtp(): string {
   return crypto.randomInt(0, 1_000_000).toString().padStart(6, "0");
 }
 
+function maskEmail(email: string): string {
+  const [local, domain] = email.split("@");
+  return `${local.slice(0, 2)}***@${domain}`;
+}
+
+function logDevelopmentOtp(email: string, otp: string): void {
+  if (!config.isDev) return;
+  console.info(`[password-reset] development OTP for ${maskEmail(email)}: ${otp}`);
+}
+
 function invalidResetCode(): AppError {
   return new AppError("AUTH_001", 401, "Invalid or expired reset code");
 }
@@ -104,7 +114,8 @@ export function registerPasswordResetRoutes(router: Router): Router {
         req
       );
 
-      res.status(202).json(config.isDev ? { status: "accepted", devOtp: otp } : { status: "accepted" });
+      logDevelopmentOtp(email, otp);
+      res.status(202).json({ status: "accepted" });
     })
   );
 

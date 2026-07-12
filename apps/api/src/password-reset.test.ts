@@ -1,5 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import crypto from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import bcrypt from "bcryptjs";
+
+const TEST_OTP = "123456";
 
 interface PasswordResetOtpRecord {
   id: string;
@@ -110,9 +113,14 @@ const member = {
 describe("Password reset API", () => {
   let app: ReturnType<typeof createApp>;
   let resetOtp: PasswordResetOtpRecord | null;
+  let consoleInfo: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.spyOn(crypto, "randomInt").mockImplementation(
+      (() => Number(TEST_OTP)) as typeof crypto.randomInt
+    );
+    consoleInfo = vi.spyOn(console, "info").mockImplementation(() => undefined);
     configMock.isDev = true;
     resetOtp = null;
     prismaMock.user.findUnique.mockResolvedValue(member);
@@ -155,6 +163,10 @@ describe("Password reset API", () => {
     app = createApp();
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   async function requestReset(email = member.email) {
     return request(app)
       .post("/v1/auth/password-reset/request")
@@ -186,9 +198,9 @@ describe("Password reset API", () => {
   it("consumes a reset OTP once and revokes all sessions", async () => {
     const requested = await requestReset();
     expect(requested.status).toBe(202);
-    expect(requested.body.devOtp).toMatch(/^\d{6}$/);
+    expect(requested.body).toEqual({ status: "accepted" });
 
-    const response = await confirmReset(member.email, requested.body.devOtp);
+    const response = await confirmReset(member.email, TEST_OTP);
     expect(response.status).toBe(200);
     expect(prismaMock.session.updateMany).toHaveBeenCalledWith(
       {
@@ -197,7 +209,7 @@ describe("Password reset API", () => {
       }
     );
 
-    const reused = await confirmReset(member.email, requested.body.devOtp);
+    const reused = await confirmReset(member.email, TEST_OTP);
     expect(reused.status).toBe(401);
   });
 
@@ -211,7 +223,7 @@ describe("Password reset API", () => {
     expect(issuedOtp.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 10 * 60 * 1000);
     issuedOtp.expiresAt = new Date(Date.now() - 1);
 
-    const response = await confirmReset(member.email, requested.body.devOtp);
+    const response = await confirmReset(member.email, TEST_OTP);
     expect(response.status).toBe(401);
     expect(prismaMock.session.updateMany).not.toHaveBeenCalled();
   });
@@ -220,14 +232,14 @@ describe("Password reset API", () => {
     rollBackTransactionsOnError();
     const requested = await requestReset();
     expect(requested.status).toBe(202);
-    const wrongOtp = incorrectOtp(requested.body.devOtp);
+    const wrongOtp = incorrectOtp(TEST_OTP);
 
     for (let attempt = 0; attempt < 4; attempt += 1) {
       const response = await confirmReset(member.email, wrongOtp);
       expect(response.status).toBe(401);
     }
 
-    const accepted = await confirmReset(member.email, requested.body.devOtp);
+    const accepted = await confirmReset(member.email, TEST_OTP);
     expect(accepted.status).toBe(200);
   });
 
@@ -235,14 +247,14 @@ describe("Password reset API", () => {
     rollBackTransactionsOnError();
     const fresh = await requestReset();
     expect(fresh.status).toBe(202);
-    const freshWrongOtp = incorrectOtp(fresh.body.devOtp);
+    const freshWrongOtp = incorrectOtp(TEST_OTP);
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const response = await confirmReset(member.email, freshWrongOtp);
       expect(response.status).toBe(401);
     }
 
-    const locked = await confirmReset(member.email, fresh.body.devOtp);
+    const locked = await confirmReset(member.email, TEST_OTP);
     expect(locked.status).toBe(401);
     expect(prismaMock.session.updateMany).not.toHaveBeenCalled();
   });
@@ -258,9 +270,9 @@ describe("Password reset API", () => {
     if (!resetOtp) throw new Error("Expected replacement OTP to persist");
     expect(resetOtp.attempts).toBe(4);
 
-    const wrongOtp = incorrectOtp(replacement.body.devOtp);
+    const wrongOtp = incorrectOtp(TEST_OTP);
     expect((await confirmReset(member.email, wrongOtp)).status).toBe(401);
-    expect((await confirmReset(member.email, replacement.body.devOtp)).status).toBe(401);
+    expect((await confirmReset(member.email, TEST_OTP)).status).toBe(401);
   });
 
   it("resets an expired OTP attempt budget before issuing a usable replacement", async () => {
@@ -274,7 +286,7 @@ describe("Password reset API", () => {
     expect(replacement.status).toBe(202);
     if (!resetOtp) throw new Error("Expected replacement OTP to persist");
     expect(resetOtp.attempts).toBe(0);
-    expect((await confirmReset(member.email, replacement.body.devOtp)).status).toBe(200);
+    expect((await confirmReset(member.email, TEST_OTP)).status).toBe(200);
   });
 
   it("does bcrypt work for unknown reset requests and confirmations", async () => {
@@ -296,8 +308,8 @@ describe("Password reset API", () => {
   });
 
   it("records reset audit events without including the OTP", async () => {
-    const requested = await requestReset();
-    const confirmed = await confirmReset(member.email, requested.body.devOtp);
+    await requestReset();
+    const confirmed = await confirmReset(member.email, TEST_OTP);
 
     expect(confirmed.status).toBe(200);
     expect(createAuthEvent).toHaveBeenCalledWith(
@@ -318,10 +330,10 @@ describe("Password reset API", () => {
       expect.any(String),
       expect.any(String)
     );
-    expect(JSON.stringify((createAuthEvent as any).mock.calls)).not.toContain(requested.body.devOtp);
+    expect(JSON.stringify((createAuthEvent as any).mock.calls)).not.toContain(TEST_OTP);
   });
 
-  it("returns dev OTPs only for known accounts in development", async () => {
+  it("logs known-account OTPs only to the development API terminal", async () => {
     prismaMock.user.findUnique
       .mockResolvedValueOnce(member)
       .mockResolvedValueOnce(null);
@@ -331,11 +343,12 @@ describe("Password reset API", () => {
 
     expect(existing.status).toBe(202);
     expect(unknown.status).toBe(202);
-    expect(existing.body).toEqual({
-      status: "accepted",
-      devOtp: expect.stringMatching(/^\d{6}$/),
-    });
+    expect(existing.body).toEqual({ status: "accepted" });
     expect(unknown.body).toEqual({ status: "accepted" });
+    expect(consoleInfo).toHaveBeenCalledTimes(1);
+    expect(consoleInfo).toHaveBeenCalledWith(
+      `[password-reset] development OTP for me***@example.com: ${TEST_OTP}`
+    );
   });
 
   it("returns identical accepted responses for known and unknown emails in production", async () => {
@@ -351,5 +364,6 @@ describe("Password reset API", () => {
     expect(unknown.status).toBe(202);
     expect(existing.body).toEqual({ status: "accepted" });
     expect(unknown.body).toEqual(existing.body);
+    expect(consoleInfo).not.toHaveBeenCalled();
   });
 });
