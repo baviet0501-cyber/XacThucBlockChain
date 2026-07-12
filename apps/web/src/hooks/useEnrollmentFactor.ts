@@ -12,6 +12,15 @@ export type EnrollmentFactorView =
   | { kind: "enrollment" }
   | { kind: "factor"; factor: FactorInfo };
 
+export type EnrollmentFactorFocusRequest = {
+  id: number;
+  action: "reload" | "restart";
+};
+
+type EnrollmentFactorActionOptions = {
+  focus?: boolean;
+};
+
 function errorMessage(cause: unknown): string {
   const apiError = cause as { error?: string };
   if (apiError?.error) return apiError.error;
@@ -23,12 +32,15 @@ export function useEnrollmentFactor(
   listFactors: () => Promise<FactorListResult>
 ) {
   const [view, setView] = useState<EnrollmentFactorView>({ kind: "loading" });
+  const [focusRequest, setFocusRequest] = useState<EnrollmentFactorFocusRequest | null>(null);
   const mounted = useRef(false);
   const latestRequest = useRef(0);
+  const focusRequestId = useRef(0);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async ({ focus = false }: EnrollmentFactorActionOptions = {}) => {
     if (!mounted.current) return;
     const requestId = ++latestRequest.current;
+    setFocusRequest(focus ? { id: ++focusRequestId.current, action: "reload" } : null);
     setView({ kind: "loading" });
     try {
       const result = await listFactors();
@@ -50,14 +62,16 @@ export function useEnrollmentFactor(
     };
   }, [reload]);
 
-  const restart = useCallback(() => {
+  const restart = useCallback(({ focus = false }: EnrollmentFactorActionOptions = {}) => {
     if (!mounted.current) return;
     latestRequest.current++;
+    setFocusRequest(focus ? { id: ++focusRequestId.current, action: "restart" } : null);
     setView({ kind: "enrollment" });
   }, []);
 
   return {
     view,
+    focusRequest,
     reload,
     restart,
   };

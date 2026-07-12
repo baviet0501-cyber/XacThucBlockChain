@@ -119,7 +119,7 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
     setConfirmation(null);
     setToken("");
     setError("");
-    factorState.restart();
+    factorState.restart({ focus: true });
   };
 
   const prepare = async () => {
@@ -167,7 +167,7 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
       if (!generated) throw new Error("The authenticator code is invalid for this zkAuth tree.");
       await services.confirm({ factorId: currentConfirmation.factorId, timestep: generated.timestep, proof: generated.proof });
       setToken("");
-      await factorState.reload();
+      await factorState.reload({ focus: true });
       disposeOperation();
     } catch (cause) {
       setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : "zkAuth enrollment failed"));
@@ -180,7 +180,8 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
       <EnrollmentFactorGate
         protocol="zkAuth"
         view={factorState.view}
-        onReload={() => void factorState.reload()}
+        focusRequest={factorState.focusRequest}
+        onReload={() => void factorState.reload({ focus: true })}
         onRestart={restartEnrollment}
         onManage={() => navigate("/security")}
       >

@@ -74,6 +74,7 @@ const factor = (id: string, type: "zk_passwordless" | "zk_totp") => ({
 type EnrollmentFactorScenario = {
   factorStatus?: FactorInfo["status"] | "none";
   listFailures?: number;
+  postSuccessListFailures?: number;
   deferFirstList?: boolean;
   firstListStatus?: FactorInfo["status"] | "none";
   strictMode?: boolean;
@@ -124,6 +125,7 @@ const authorization = { provider: {} as any, account: walletAddress, walletProof
 export function mountZkPassEnrollment(options: EnrollmentFactorScenario = {}) {
   const harness = state();
   let failuresRemaining = options.listFailures ?? 0;
+  let postSuccessFailuresRemaining = options.postSuccessListFailures ?? 0;
   let factorStatus: FactorInfo["status"] | "none" = options.factorStatus ?? "none";
   let listCalls = 0;
   let resolveFirstList = () => {};
@@ -141,6 +143,10 @@ export function mountZkPassEnrollment(options: EnrollmentFactorScenario = {}) {
       }
       if (failuresRemaining > 0) {
         failuresRemaining--;
+        throw new Error("factor status unavailable");
+      }
+      if (factorStatus === "active" && postSuccessFailuresRemaining > 0) {
+        postSuccessFailuresRemaining--;
         throw new Error("factor status unavailable");
       }
       const responseStatus = callNumber === 1
@@ -187,6 +193,7 @@ export function mountZkAuthEnrollment(options: EnrollmentFactorScenario & {
 } = {}) {
   const harness = state();
   let failuresRemaining = options.listFailures ?? 0;
+  let postSuccessFailuresRemaining = options.postSuccessListFailures ?? 0;
   let factorStatus = options.factorStatus ?? "none";
   let listCalls = 0;
   let resolveFirstList = () => {};
@@ -205,6 +212,10 @@ export function mountZkAuthEnrollment(options: EnrollmentFactorScenario & {
       }
       if (failuresRemaining > 0) {
         failuresRemaining--;
+        throw new Error("factor status unavailable");
+      }
+      if (factorStatus === "active" && postSuccessFailuresRemaining > 0) {
+        postSuccessFailuresRemaining--;
         throw new Error("factor status unavailable");
       }
       const responseStatus = callNumber === 1

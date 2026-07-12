@@ -82,7 +82,7 @@ export function EnrollZkPassPage({ services = defaultServices }: { services?: En
 
   const restartEnrollment = () => {
     setError("");
-    factorState.restart();
+    factorState.restart({ focus: true });
   };
 
   const enroll = async () => {
@@ -112,7 +112,7 @@ export function EnrollZkPassPage({ services = defaultServices }: { services?: En
         credentialEnvelope,
         ...(chainTxHash ? { chainTxHash } : {}),
       });
-      await factorState.reload();
+      await factorState.reload({ focus: true });
     } catch (cause) {
       setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : "ZKPass enrollment failed"));
     } finally {
@@ -127,7 +127,8 @@ export function EnrollZkPassPage({ services = defaultServices }: { services?: En
       <EnrollmentFactorGate
         protocol="ZKPass"
         view={factorState.view}
-        onReload={() => void factorState.reload()}
+        focusRequest={factorState.focusRequest}
+        onReload={() => void factorState.reload({ focus: true })}
         onRestart={restartEnrollment}
         onManage={() => navigate("/security")}
       >

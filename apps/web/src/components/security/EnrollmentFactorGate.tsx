@@ -1,7 +1,10 @@
 import React from "react";
 import { CheckCircle2, ShieldAlert } from "lucide-react";
 import type { FactorInfo } from "@blockchain-mfa/shared";
-import type { EnrollmentFactorView } from "../../hooks/useEnrollmentFactor";
+import type {
+  EnrollmentFactorFocusRequest,
+  EnrollmentFactorView,
+} from "../../hooks/useEnrollmentFactor";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
 import { Skeleton, SkeletonText } from "../ui/Skeleton";
@@ -9,6 +12,7 @@ import { Skeleton, SkeletonText } from "../ui/Skeleton";
 type EnrollmentFactorGateProps = {
   protocol: "ZKPass" | "zkAuth";
   view: EnrollmentFactorView;
+  focusRequest: EnrollmentFactorFocusRequest | null;
   onReload(): void;
   onRestart(): void;
   onManage(): void;
@@ -72,23 +76,24 @@ function factorPresentation(
 export function EnrollmentFactorGate({
   protocol,
   view,
+  focusRequest,
   onReload,
   onRestart,
   onManage,
   children,
 }: EnrollmentFactorGateProps) {
-  const [pendingFocus, setPendingFocus] = React.useState<"reload" | "restart" | null>(null);
+  const handledFocusRequest = React.useRef(0);
   const errorHeadingRef = React.useRef<HTMLHeadingElement>(null);
   const factorHeadingRef = React.useRef<HTMLHeadingElement>(null);
   const enrollmentRef = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => {
-    if (!pendingFocus) return;
+    if (!focusRequest || handledFocusRequest.current === focusRequest.id) return;
 
     let focusTarget: HTMLElement | null = null;
-    if (view.kind === "factor" && pendingFocus === "reload") {
+    if (view.kind === "factor" && focusRequest.action === "reload") {
       focusTarget = factorHeadingRef.current;
-    } else if (view.kind === "load_error" && pendingFocus === "reload") {
+    } else if (view.kind === "load_error" && focusRequest.action === "reload") {
       focusTarget = errorHeadingRef.current;
     } else if (view.kind === "enrollment") {
       focusTarget = enrollmentRef.current?.querySelector<HTMLElement>(
@@ -98,18 +103,8 @@ export function EnrollmentFactorGate({
 
     if (!focusTarget) return;
     focusTarget.focus();
-    setPendingFocus(null);
-  }, [pendingFocus, view]);
-
-  const reload = () => {
-    setPendingFocus("reload");
-    onReload();
-  };
-
-  const restart = () => {
-    setPendingFocus("restart");
-    onRestart();
-  };
+    handledFocusRequest.current = focusRequest.id;
+  }, [focusRequest, view]);
 
   if (view.kind === "loading") {
     return <Card padding="lg">
@@ -129,7 +124,7 @@ export function EnrollmentFactorGate({
           Unable to load {protocol} status
         </h2>
         <p role="alert" className="text-sm text-danger-600">{view.message}</p>
-        <Button className="w-full" onClick={reload}>Try again</Button>
+        <Button className="w-full" onClick={onReload}>Try again</Button>
       </div>
     </Card>;
   }
@@ -150,10 +145,10 @@ export function EnrollmentFactorGate({
       </h2>
       <p className="text-sm text-text-muted">{presentation.description}</p>
       {presentation.action === "restart" && (
-        <Button className="w-full" onClick={restart}>Restart enrollment</Button>
+        <Button className="w-full" onClick={onRestart}>Restart enrollment</Button>
       )}
       {presentation.action === "reload" && (
-        <Button className="w-full" onClick={reload}>Reload status</Button>
+        <Button className="w-full" onClick={onReload}>Reload status</Button>
       )}
       {presentation.action === "manage" && (
         <Button className="w-full" onClick={onManage}>Manage in Security</Button>
