@@ -1,12 +1,12 @@
 import { expect, test } from "@playwright/test";
 
-test("password reset exposes a development OTP only when supplied by the API", async ({ page }) => {
+test("password reset ignores a development OTP supplied at runtime", async ({ page }) => {
   await page.goto("/");
-  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx")).mountForgotPassword());
+  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx")).mountForgotPassword(true));
 
   await page.getByLabel("Email").fill("user@example.test");
   await page.getByRole("button", { name: "Request reset code" }).click();
-  await expect(page.getByText("Development OTP: 123456")).toBeVisible();
+  await expect(page.getByText(/Development OTP:/)).toHaveCount(0);
   await page.getByLabel("One-time password").fill("123456");
   await page.getByLabel("New password").fill("NewSecurePass123");
   await page.getByRole("button", { name: "Reset password" }).click();
@@ -16,12 +16,13 @@ test("password reset exposes a development OTP only when supplied by the API", a
   expect(state.resetConfirmation).toEqual({ email: "user@example.test", otp: "123456", password: "NewSecurePass123" });
 });
 
-test("password reset hides a development OTP when the API omits it", async ({ page }) => {
+test("password reset accepts a clean request response", async ({ page }) => {
   await page.goto("/");
   await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx")).mountForgotPassword(false));
 
   await page.getByLabel("Email").fill("user@example.test");
   await page.getByRole("button", { name: "Request reset code" }).click();
+  await expect(page.getByLabel("One-time password")).toBeVisible();
   await expect(page.getByText(/Development OTP:/)).toHaveCount(0);
 });
 

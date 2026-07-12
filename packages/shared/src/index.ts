@@ -359,7 +359,6 @@ export interface RegisterResponse {
 
 export interface PasswordResetRequestResponse {
   status: "accepted";
-  devOtp?: string;
 }
 
 export interface RefreshResponse {

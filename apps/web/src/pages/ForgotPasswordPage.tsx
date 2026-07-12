@@ -21,7 +21,6 @@ export function ForgotPasswordPage({ services = defaultServices }: { services?: 
   const [email, setEmail] = useState("");
   const [otp, setOtp] = useState("");
   const [password, setPassword] = useState("");
-  const [devOtp, setDevOtp] = useState<string | null>(null);
   const [requested, setRequested] = useState(false);
   const [completed, setCompleted] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -32,8 +31,7 @@ export function ForgotPasswordPage({ services = defaultServices }: { services?: 
     setLoading(true);
     setError("");
     try {
-      const result = await services.request({ email });
-      setDevOtp(result.devOtp ?? null);
+      await services.request({ email });
       setRequested(true);
     } catch (cause) {
       setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : "Unable to request a reset code"));
@@ -74,7 +72,6 @@ export function ForgotPasswordPage({ services = defaultServices }: { services?: 
           </form>
         ) : (
           <form className="mt-6 space-y-4" onSubmit={resetPassword}>
-            {devOtp && <p className="rounded-lg border border-accent-yellow-200 bg-accent-yellow-50 p-3 text-sm text-accent-yellow-800">Development OTP: {devOtp}</p>}
             <Input label="One-time password" icon={KeyRound} inputMode="numeric" maxLength={6} value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, "").slice(0, 6))} required />
             <Input label="New password" type="password" icon={Lock} value={password} onChange={(event) => setPassword(event.target.value)} required />
             {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
