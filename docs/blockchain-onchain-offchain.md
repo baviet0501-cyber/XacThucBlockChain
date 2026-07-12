@@ -74,7 +74,7 @@ Browser khong goi blockchain-status de quyet dinh enrollment. Metadata public da
 
 Password reset thay the wallet recovery. Request reset khong tiet lo email co ton tai hay khong. Voi tai khoan ton tai, API luu hash cua OTP mot lan co han va confirm hop le se doi password, revoke session dang active, nhung khong thay doi hay bypass ZK factor.
 
-Chi trong development, response request reset moi co `devOtp`; day la disclosure tam thoi de test local. Production se can Supabase hoac email provider phu trach delivery va provider-side delivery/storage boundary, vi browser khong duoc nhan OTP tu API response.
+Response request reset luon la `{ status: "accepted" }` va UI khong bao gio hien OTP. Voi tai khoan ton tai, API terminal chi log development OTP kem email da mask khi API chay qua `npm run dev`; `npm start`, npm lifecycle khong dat hoac khong phai development, tai khoan khong ton tai, va production deu khong log. Sau nay Supabase hoac email provider se phu trach delivery va provider-side delivery/storage boundary.
 
 ## Gioi han bao mat
 

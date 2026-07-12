@@ -68,7 +68,7 @@ authenticated user
 
 `POST /v1/auth/password-reset/request` không tiết lộ email có tồn tại hay không. Với account tồn tại, API tạo OTP hash một lần có hạn; confirm hợp lệ đổi password và revoke session đang active nhưng không thay đổi factor hoặc wallet binding.
 
-`devOtp` chỉ xuất hiện trong development để test local. Production cần Supabase hoặc email provider phụ trách delivery và provider-side delivery/storage boundary. `POST /v1/auth/recovery/start` và `POST /v1/auth/recovery/rebind` bị loại bỏ và trả `404`.
+Response luôn là `{ status: "accepted" }` và UI không hiển thị OTP. Với account tồn tại, API terminal chỉ log development OTP kèm email đã mask khi API chạy qua `npm run dev`; `npm start`, npm lifecycle không đặt hoặc không phải development, account không tồn tại, và production đều không log. Sau này Supabase hoặc email provider sẽ phụ trách delivery và provider-side delivery/storage boundary. `POST /v1/auth/recovery/start` và `POST /v1/auth/recovery/rebind` bị loại bỏ và trả `404`.
 
 ## 4. Triển khai
 

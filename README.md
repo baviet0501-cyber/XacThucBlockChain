@@ -43,7 +43,7 @@ Use the password reset endpoints instead:
 | `POST /v1/auth/password-reset/request` | Accepts an email without revealing whether the account exists and creates a one-time reset OTP for an existing account. |
 | `POST /v1/auth/password-reset/confirm` | Consumes a valid OTP, changes the password, and revokes active sessions. It does not enroll, remove, or bypass ZK factors. |
 
-The request response exposes `devOtp` only in development. This is a temporary local-development delivery mechanism, not a production feature. A future Supabase or email provider integration owns OTP delivery and its provider-side delivery/storage boundary; production clients must never receive the OTP in an API response.
+The request response is always `{ status: "accepted" }`, and the UI never displays the OTP. For a known account, the API terminal logs a development OTP with a masked email only when the API runs through `npm run dev`; `npm start`, an unset or non-development npm lifecycle, an unknown account, and production do not log it. A future Supabase or email provider integration owns OTP delivery and its provider-side delivery/storage boundary.
 
 ## Workspace
 

@@ -49,7 +49,7 @@ Both factors are optional and can be enrolled separately from the authenticated 
 ## Password reset walkthrough
 
 1. Open Forgot password and request a reset for an account email. The response does not reveal whether the email exists.
-2. In development only, show the temporary `devOtp` disclosure. In production, explain that a Supabase/email provider must own OTP delivery and its provider-side delivery/storage boundary.
+2. Show that the response is always `{ status: "accepted" }` and the UI never displays the OTP. For a known account with the API running through `npm run dev`, show the masked-email development OTP in the API terminal; confirm that `npm start`, an unset or non-development npm lifecycle, an unknown account, and production do not log it. Explain that a Supabase/email provider must eventually own OTP delivery and its provider-side delivery/storage boundary.
 3. Confirm the OTP and a new password. Show that active sessions are revoked while existing ZK factors and the wallet binding are unchanged.
 4. Request `POST /v1/auth/recovery/start` and `POST /v1/auth/recovery/rebind` with legacy-shaped bodies and show both return `404`. There is no lost-wallet rebind flow.
 
