@@ -7,6 +7,8 @@ test("password reset ignores a development OTP supplied at runtime", async ({ pa
   await page.getByLabel("Email").fill("user@example.test");
   await page.getByRole("button", { name: "Request reset code" }).click();
   await expect(page.getByText(/Development OTP:/)).toHaveCount(0);
+  await expect(page.getByLabel("One-time password")).toHaveValue("");
+  await expect(page.locator("body")).not.toContainText("123456");
   await page.getByLabel("One-time password").fill("123456");
   await page.getByLabel("New password").fill("NewSecurePass123");
   await page.getByRole("button", { name: "Reset password" }).click();
