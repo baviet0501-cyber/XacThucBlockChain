@@ -52,7 +52,6 @@ const rotateAndVerifySchema = z.object({
   proof: proofSchema,
   continuityProof: proofSchema,
   credentialEnvelope: encryptedEnvelopeSchema,
-  chainTxHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(),
 }).strict();
 
 export function registerZkAuthRoutes(router: Router): Router {

@@ -22,7 +22,6 @@ import { parseEncryptedFactorEnvelope } from "../factor-envelope.js";
 import {
   confirmWalletScopedTransaction,
   isExpectedMerkleRootRegistration,
-  isExpectedMerkleRootRevocation,
 } from "./chain/wallet-registry.js";
 import {
   applyZkAuthRotation,
@@ -198,13 +197,6 @@ const zkauthRotationSubmitSchema = z.object({
   proof: proofSchema,
   continuityProof: proofSchema,
   credentialEnvelope: encryptedEnvelopeSchema,
-  chainTxHash: z.string().regex(TX_HASH_PATTERN).optional(),
-}).strict();
-
-const zkauthRotationCleanupSchema = z.object({
-  factorId: z.string().uuid(),
-  walletProofToken: z.string().min(1).max(4096),
-  chainTxHash: z.string().regex(TX_HASH_PATTERN).optional(),
 }).strict();
 
 function isEnrollmentBusy(status: string): boolean {
@@ -382,13 +374,6 @@ export function registerFactorRoutes(router: Router): Router {
                 zkAuthBaseStep: f.zkAuthBaseStep,
                 zkAuthExpiresAt: new Date((f.zkAuthBaseStep + ZK_TOTP_TIMESTEPS) * 30_000).toISOString(),
                 zkAuthPayloadVersion: f.zkAuthPayloadVersion ?? 1,
-                zkAuthPreviousRootPendingCleanup: Boolean(f.zkAuthPreviousRoot),
-                ...(f.zkAuthPreviousRoot
-                  ? {
-                      zkAuthPreviousRoot: f.zkAuthPreviousRoot,
-                      zkAuthPreviousValidUntil: f.zkAuthPreviousValidUntil?.toISOString(),
-                    }
-                  : {}),
               }
             : {}),
         })),
@@ -609,6 +594,7 @@ export function registerFactorRoutes(router: Router): Router {
               revokedAt: null,
               label: `zkAuth-${chainId}`,
               merkleRoot,
+              zkAuthAnchorRoot: merkleRoot,
               zkAuthBaseStep: baseStep,
               zkAuthEpoch: 0,
               zkAuthPayloadVersion: payloadVersion,
@@ -616,7 +602,6 @@ export function registerFactorRoutes(router: Router): Router {
               zkAuthPreviousBaseStep: null,
               zkAuthPreviousEpoch: null,
               zkAuthPreviousValidUntil: null,
-              zkAuthRotationTxHash: null,
               treeStorageUri: null,
               circuitVersion,
               verifierContract: verifierAddress,
@@ -637,6 +622,7 @@ export function registerFactorRoutes(router: Router): Router {
               confirmedAt: null,
               label: `zkAuth-${chainId}`,
               merkleRoot,
+              zkAuthAnchorRoot: merkleRoot,
               zkAuthBaseStep: baseStep,
               zkAuthEpoch: 0,
               zkAuthPayloadVersion: payloadVersion,
@@ -644,7 +630,6 @@ export function registerFactorRoutes(router: Router): Router {
               zkAuthPreviousBaseStep: null,
               zkAuthPreviousEpoch: null,
               zkAuthPreviousValidUntil: null,
-              zkAuthRotationTxHash: null,
               treeStorageUri: null,
               circuitVersion,
               verifierContract: verifierAddress,
@@ -782,64 +767,6 @@ export function registerFactorRoutes(router: Router): Router {
   );
 
   router.post(
-    "/factors/zkauth/rotation/cleanup",
-    authGuard,
-    wrap(async (req, res) => {
-      const { factorId, walletProofToken, chainTxHash } = zkauthRotationCleanupSchema.parse(req.body);
-      const binding = await requireWalletProofForFactor(
-        req.user!.userId,
-        walletProofToken,
-        "rotate",
-        req
-      );
-      const factor = await prisma.factor.findUnique({ where: { id: factorId } });
-      if (
-        !factor || factor.userId !== req.user!.userId || factor.type !== FactorType.ZkTotp ||
-        factor.status !== FactorStatus.Active || factor.walletBindingId !== binding.id ||
-        !factor.zkAuthPreviousRoot || !factor.zkAuthPreviousValidUntil
-      ) {
-        throw new AppError("FACTOR_001", 404, "Previous zkAuth root cleanup not found");
-      }
-      if (factor.zkAuthPreviousValidUntil > new Date()) {
-        throw new AppError("FACTOR_006", 409, "Previous zkAuth root is still inside the grace period");
-      }
-
-      const previousRoot = factor.zkAuthPreviousRoot;
-      if (chainClient.enabled) {
-        await confirmWalletScopedTransaction({
-          action: "Previous Merkle root cleanup",
-          transactionHash: chainTxHash,
-          walletAddress: binding.address,
-          registryAddress: chainClient.registryAddresses.merkleRoot,
-          isActive: async () =>
-            await chainClient.merkleRootRegistry.verifyActiveRoot(previousRoot, binding.address) === false,
-          hasExpectedCall: (transactionInput) =>
-            isExpectedMerkleRootRevocation(transactionInput, binding.address, previousRoot),
-        });
-      }
-
-      const cleared = await prisma.factor.updateMany({
-        where: {
-          id: factor.id,
-          userId: req.user!.userId,
-          zkAuthPreviousRoot: previousRoot,
-          zkAuthPreviousValidUntil: { lte: new Date() },
-        },
-        data: {
-          zkAuthPreviousRoot: null,
-          zkAuthPreviousBaseStep: null,
-          zkAuthPreviousEpoch: null,
-          zkAuthPreviousValidUntil: null,
-        },
-      });
-      if (cleared.count !== 1) {
-        throw new AppError("FACTOR_003", 409, "Previous zkAuth root cleanup changed concurrently");
-      }
-      res.json({ status: "previous_root_cleaned", factorId: factor.id });
-    })
-  );
-
-  router.post(
     "/factors/zkauth/confirm",
     authGuard,
     wrap(async (req, res) => {
@@ -942,15 +869,22 @@ export function registerFactorRoutes(router: Router): Router {
                 isRevoked
               );
             }
-          } else if (factor.type === FactorType.ZkTotp && factor.merkleRoot) {
-            const isRevoked = async () =>
-              await chainClient.merkleRootRegistry.verifyActiveRoot(factor.merkleRoot!, binding.address) === false;
-            if (!await chainStateMatches(isRevoked)) {
-              await waitForChainWrite(
-                "merkleRootRegistry.revokeRoot",
-                () => chainClient.merkleRootRegistry.revokeRoot(factor.merkleRoot!, binding.address),
-                isRevoked
-              );
+          } else if (factor.type === FactorType.ZkTotp) {
+            // Rotation keeps the chain out of the loop, so after any rotation
+            // merkleRoot is a DB-only value; the enrollment anchor is what the
+            // registry knows. Legacy rows without an anchor fall back to
+            // merkleRoot — for them it is the last root written on-chain.
+            const anchorRoot = factor.zkAuthAnchorRoot ?? factor.merkleRoot;
+            if (anchorRoot) {
+              const isRevoked = async () =>
+                await chainClient.merkleRootRegistry.verifyActiveRoot(anchorRoot, binding.address) === false;
+              if (!await chainStateMatches(isRevoked)) {
+                await waitForChainWrite(
+                  "merkleRootRegistry.revokeRoot",
+                  () => chainClient.merkleRootRegistry.revokeRoot(anchorRoot, binding.address),
+                  isRevoked
+                );
+              }
             }
           }
 

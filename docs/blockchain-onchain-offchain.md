@@ -38,6 +38,7 @@ Enroll, revoke, va moi lan dung ZK factor deu co SIWE wallet proof mot lan, duoc
 ### MerkleRootRegistry (zkAuth)
 
 - Luu root theo `(wallet, root)`.
+- Registry giu **root neo cua factor** — root epoch 0, ghi dung mot lan bang `setRoot` luc enroll (`zkAuthAnchorRoot`). Xoay epoch khong bao gio ghi vao day; root cua cac epoch sau chi ton tai trong database cua API va duoc continuity proof bao dam.
 - `setRoot` luu root duoi `msg.sender`; tuong tu `CommitmentRegistry`, registry khong co thong tin `WalletBinding` cua API.
 - API enforce SIWE proof va `WalletBinding` cho enroll/revoke, nhung `revokeRoot` cho phep wallet cua record hoac contract owner thu hoi root cua bat ky wallet.
 - Khong luu TOTP generator secret, ma TOTP, leaf, tree, hay proof witness.
@@ -51,8 +52,8 @@ Enroll, revoke, va moi lan dung ZK factor deu co SIWE wallet proof mot lan, duoc
 
 | Noi luu tru | Du lieu va trach nhiem |
 | --- | --- |
-| API/database | Password credential hash, session, `WalletBinding`, public commitment/root, factor lifecycle, ciphertext rieng cua tung factor, receipt/transaction metadata, reset-OTP hash, va audit event. |
-| On-chain | Wallet-scoped ZKPass commitment hoac zkAuth Merkle root, va audit anchor cong khai. |
+| API/database | Password credential hash, session, `WalletBinding`, public commitment/root, root epoch hien tai + previous-root grace cua zkAuth, factor lifecycle, ciphertext rieng cua tung factor, receipt/transaction metadata, reset-OTP hash, va audit event. |
+| On-chain | Wallet-scoped ZKPass commitment hoac zkAuth anchor root (root luc enroll), va audit anchor cong khai. |
 | Browser/MetaMask | MetaMask private key, ZKPass UID/secret da giai ma, zkAuth tree/TOTP material da giai ma, plaintext witness, va du lieu proving tam thoi. |
 
 ZKPass UID duoc API sinh ngau nhien, con ZK secret duoc browser sinh bang CSPRNG. ZKPass payload va zkAuth tree payload duoc ma hoa rieng cho public encryption key cua MetaMask; API chi luu ciphertext. Khi login, SIWE xac nhan dung wallet binding, sau do `eth_decrypt` mo dung payload trong bo nho de tao proof. Khong co passphrase fallback va khong luu plaintext tree trong `localStorage`.

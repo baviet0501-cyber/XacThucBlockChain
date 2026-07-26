@@ -506,9 +506,35 @@ describe("independent ZK factor completion", () => {
       merkleRoot: "new-root",
       zkAuthEpoch: 1,
       zkAuthPreviousRoot: "root",
+      // Legacy rows have no anchor; rotation adopts the pre-rotation root — the
+      // last one the chain knows — exactly once. It must never become new-root.
+      zkAuthAnchorRoot: "root",
     });
     expect(prisma.session.create).toHaveBeenCalledTimes(1);
     expect(replay.status).toBe(400);
+  });
+
+  it("fail-closes login on the enrollment anchor, not the rotated epoch root", async () => {
+    factors[zkauthFactorId].zkAuthAnchorRoot = "anchor-root";
+    const issued = await issueZkAuthChallenge();
+    (chainClient.merkleRootRegistry.verifyActiveRoot as any).mockResolvedValue(false);
+
+    const zkauthProof = {
+      ...proof,
+      pub_signals: ["nullifier", "root", String(issued.body.timestep), issued.body.nonce],
+    };
+    const denied = await request(app)
+      .post("/v1/zkauth/verify")
+      .set("User-Agent", userAgent)
+      .send({ challengeId, factorId: zkauthFactorId, timestep: issued.body.timestep, proof: zkauthProof });
+
+    expect(denied.status).toBe(403);
+    expect(denied.body.error?.code ?? denied.body.code).toBe("FACTOR_003");
+    const rootsChecked = (chainClient.merkleRootRegistry.verifyActiveRoot as any).mock.calls
+      .map((call: any[]) => call[0]);
+    expect(rootsChecked).toContain("anchor-root");
+    expect(rootsChecked).not.toContain("root");
+    expect(prisma.session.create).not.toHaveBeenCalled();
   });
 
   it("refuses an expired legacy factor without spending the wallet signature", async () => {

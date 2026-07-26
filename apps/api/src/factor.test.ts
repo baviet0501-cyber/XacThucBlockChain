@@ -399,49 +399,6 @@ describe("independent wallet-scoped ZK factors", () => {
     });
   });
 
-  it.each([
-    { label: "cleans after grace period expires", offsetMs: -1_000, factorId: "550e8400-e29b-41d4-a716-446655440011", expectedStatus: 200, shouldUpdate: true },
-    { label: "rejects while grace period is active", offsetMs: 60_000, factorId: "550e8400-e29b-41d4-a716-446655440012", expectedStatus: 409, shouldUpdate: false },
-  ])("previous zkAuth root cleanup: $label", async ({ offsetMs, factorId, expectedStatus, shouldUpdate }) => {
-    binding = { id: "binding-1", userId: "user-1", address, chainId: 300, status: "active" };
-    const factor = {
-      id: factorId,
-      userId: "user-1",
-      type: "zk_totp",
-      status: "active",
-      walletBindingId: binding.id,
-      zkAuthPreviousRoot: "123",
-      zkAuthPreviousValidUntil: new Date(Date.now() + offsetMs),
-    };
-    (prisma.factor.findUnique as any).mockResolvedValue(factor);
-    if (shouldUpdate) {
-      (prisma.factor.updateMany as any).mockResolvedValue({ count: 1 });
-    }
-
-    const response = await request(app)
-      .post("/v1/factors/zkauth/rotation/cleanup")
-      .set("Authorization", `Bearer ${accessToken}`)
-      .set("User-Agent", userAgent)
-      .send({
-        factorId: factor.id,
-        walletProofToken: await walletProof("rotate"),
-      });
-
-    expect(response.status).toBe(expectedStatus);
-    if (shouldUpdate) {
-      expect(response.body).toEqual({ status: "previous_root_cleaned", factorId });
-      expect(prisma.factor.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-        where: expect.objectContaining({ id: factorId, zkAuthPreviousRoot: "123" }),
-        data: expect.objectContaining({
-          zkAuthPreviousRoot: null,
-          zkAuthPreviousValidUntil: null,
-        }),
-      }));
-    } else {
-      expect(prisma.factor.updateMany).not.toHaveBeenCalled();
-    }
-  });
-
   // Mirror of the login-flow regression in zk-routes.test.ts: the authenticated
   // rotation route must refuse a new root that is not authorized by a proof over
   // the currently enrolled epoch, otherwise a session holder could silently
@@ -693,6 +650,10 @@ describe("independent wallet-scoped ZK factors", () => {
     expect(response.status).toBe(201);
     expect(chainClient.merkleRootRegistry.verifyActiveRoot).toHaveBeenCalledOnce();
     expect(chainClient.merkleRootRegistry.verifyActiveRoot).toHaveBeenCalledWith("456", address);
+    // The registered root doubles as the factor's permanent on-chain anchor;
+    // later epoch rotations must never move it.
+    const persisted = (prisma.factor.create as any).mock.calls.at(-1)[0].data;
+    expect(persisted).toMatchObject({ merkleRoot: "456", zkAuthAnchorRoot: "456" });
   });
 
   it("rejects strict zkAuth enrollment when the receipt calldata is unrelated", async () => {

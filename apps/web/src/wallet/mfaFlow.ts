@@ -248,23 +248,3 @@ export async function registerZkAuthOnChain(
   );
 }
 
-export async function revokeZkAuthRootOnChain(
-  provider: Eip1193Provider,
-  account: string,
-  metadata: EnrollmentMetadataResponse,
-  merkleRoot: string,
-  operation?: WalletOperation
-): Promise<Hash | undefined> {
-  if (!metadata.requiresClientTransactions) return undefined;
-  if (!metadata.merkleRootRegistryAddress) throw new Error("Merkle root registry address is unavailable");
-  return submitRegistryTransaction(
-    provider,
-    account,
-    metadata,
-    metadata.merkleRootRegistryAddress,
-    merkleRootAbi,
-    "revokeRoot",
-    [account as Address, fieldBytes32(merkleRoot)],
-    operation
-  );
-}

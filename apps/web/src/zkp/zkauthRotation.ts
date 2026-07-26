@@ -9,10 +9,7 @@ import {
   getEncryptionPublicKey,
   isRotatableZkAuthPayload,
 } from "../wallet/factorEnvelope";
-import {
-  registerZkAuthOnChain,
-  type WalletOperation,
-} from "../wallet/mfaFlow";
+import type { WalletOperation } from "../wallet/mfaFlow";
 import type { Eip1193Provider } from "../wallet/metamask";
 
 export interface ZkAuthRotationAuthorization {
@@ -31,7 +28,7 @@ export async function createZkAuthRotationSubmission(input: {
     throw new Error("Enter a six-digit authenticator code.");
   }
 
-  const { provider, account, operation } = input.authorization;
+  const { provider, account } = input.authorization;
   const payload = await decryptZkAuthEnvelope(
     provider,
     account,
@@ -107,14 +104,9 @@ export async function createZkAuthRotationSubmission(input: {
   if (!generated) {
     throw new Error("The authenticator code is invalid for the new zkAuth epoch.");
   }
-  const chainTxHash = await registerZkAuthOnChain(
-    provider,
-    account,
-    input.challenge.enrollmentMetadata,
-    epoch.merkleRoot,
-    operation
-  );
 
+  // No chain write here: the registry holds the enrollment anchor, and the
+  // continuity proof above is what authorizes this epoch transition.
   return {
     factorId: input.factorId,
     rotationChallengeId: input.challenge.rotationChallengeId,
@@ -125,6 +117,5 @@ export async function createZkAuthRotationSubmission(input: {
     proof: generated.proof,
     continuityProof: continuity.proof,
     credentialEnvelope,
-    ...(chainTxHash ? { chainTxHash } : {}),
   };
 }

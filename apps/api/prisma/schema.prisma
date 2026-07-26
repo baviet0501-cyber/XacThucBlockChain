@@ -113,6 +113,10 @@ model Factor {
 
   // zkAuth
   merkleRoot                  String?
+  // On-chain identity anchor: the epoch-0 root registered at enrollment. Epoch
+  // rotation never changes it; revocation targets it. merkleRoot above is the
+  // current epoch root and lives only in this row after rotation.
+  zkAuthAnchorRoot            String?
   zkAuthBaseStep              Int?
   zkAuthEpoch                 Int?
   zkAuthPayloadVersion        Int?
@@ -120,7 +124,6 @@ model Factor {
   zkAuthPreviousBaseStep      Int?
   zkAuthPreviousEpoch         Int?
   zkAuthPreviousValidUntil    DateTime?
-  zkAuthRotationTxHash        String?
   treeStorageUri              String?
   lastUsedStep                Int?
 

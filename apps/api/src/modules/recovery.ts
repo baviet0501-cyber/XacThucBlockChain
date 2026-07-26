@@ -96,7 +96,13 @@ async function reserveRecoveryAttempt(challengeId: string, req: RecoveryRequest)
  * factor rows are revoked either way and login no longer consults them.
  */
 async function revokeOnChainBestEffort(
-  factors: Array<{ type: string; commitment: string | null; merkleRoot: string | null; zkAuthPreviousRoot: string | null }>,
+  factors: Array<{
+    type: string;
+    commitment: string | null;
+    merkleRoot: string | null;
+    zkAuthAnchorRoot: string | null;
+    zkAuthPreviousRoot: string | null;
+  }>,
   address: string
 ): Promise<void> {
   if (!chainClient.enabled) return;
@@ -105,12 +111,15 @@ async function revokeOnChainBestEffort(
       if (factor.type === FactorType.ZkPasswordless && factor.commitment) {
         await chainClient.commitmentRegistry.revoke(factor.commitment, address);
       } else if (factor.type === FactorType.ZkTotp) {
-        if (factor.merkleRoot) {
-          await chainClient.merkleRootRegistry.revokeRoot(factor.merkleRoot, address);
-        }
-        // A rotation that never reached cleanup leaves this root active too.
-        if (factor.zkAuthPreviousRoot) {
-          await chainClient.merkleRootRegistry.revokeRoot(factor.zkAuthPreviousRoot, address);
+        // The anchor is the factor's on-chain identity. The merkleRoot and
+        // previous-root revokes only matter for legacy rows whose per-epoch
+        // roots were registered on-chain before the anchor design.
+        const roots = new Set(
+          [factor.zkAuthAnchorRoot, factor.merkleRoot, factor.zkAuthPreviousRoot]
+            .filter((root): root is string => Boolean(root))
+        );
+        for (const root of roots) {
+          await chainClient.merkleRootRegistry.revokeRoot(root, address);
         }
       }
     } catch (err) {

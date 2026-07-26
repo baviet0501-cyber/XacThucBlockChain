@@ -23,7 +23,7 @@ import { EmptyState } from "../components/ui/EmptyState";
 import { Skeleton } from "../components/ui/Skeleton";
 import { toast } from "../components/ui/Toast";
 import { factorApi, zkauthApi } from "../api";
-import { authorizeWallet, injectedMetaMask, revokeZkAuthRootOnChain } from "../wallet/mfaFlow";
+import { authorizeWallet, injectedMetaMask } from "../wallet/mfaFlow";
 import { createZkAuthRotationSubmission } from "../zkp/zkauthRotation";
 import type { FactorInfo } from "@blockchain-mfa/shared";
 import { useI18n } from "../hooks/useI18n";
@@ -38,7 +38,6 @@ export function SecurityPage() {
   const [loading, setLoading] = useState(true);
   const [revoking, setRevoking] = useState<string | null>(null);
   const [rotating, setRotating] = useState<string | null>(null);
-  const [cleaning, setCleaning] = useState<string | null>(null);
   const [rotationTokens, setRotationTokens] = useState<Record<string, string>>({});
 
   const fetchFactors = async () => {
@@ -117,32 +116,6 @@ export function SecurityPage() {
     }
   };
 
-  const handleCleanup = async (factor: FactorInfo) => {
-    if (!factor.zkAuthPreviousRoot || !factor.zkAuthPreviousValidUntil) return;
-    if (new Date(factor.zkAuthPreviousValidUntil).getTime() > Date.now()) {
-      toast("The previous root is still inside its grace period.", "error");
-      return;
-    }
-
-    await withWalletOperation(setCleaning, factor.id, async ({ metadata, authorization, runWithWallet }) => {
-      const chainTxHash = await runWithWallet(() => revokeZkAuthRootOnChain(
-        authorization.provider,
-        authorization.account,
-        metadata,
-        factor.zkAuthPreviousRoot!,
-        authorization.operation
-      ));
-      await runWithWallet(() => zkauthApi.cleanupPreviousRoot({
-        factorId: factor.id,
-        walletProofToken: authorization.walletProofToken,
-        ...(chainTxHash ? { chainTxHash } : {}),
-      }));
-    }, {
-      success: "The previous zkAuth root was revoked and cleared.",
-      errorFallback: "Previous root cleanup failed",
-    });
-  };
-
   const handleRotate = async (factor: FactorInfo) => {
     const token = rotationTokens[factor.id] ?? "";
     if (!/^\d{6}$/.test(token)) {
@@ -164,7 +137,7 @@ export function SecurityPage() {
       await runWithWallet(() => zkauthApi.submitRotation(submission));
       setRotationTokens((current) => ({ ...current, [factor.id]: "" }));
     }, {
-      success: "zkAuth was extended with a new on-chain root.",
+      success: "zkAuth was extended with a new epoch. No transaction was needed.",
       errorFallback: "zkAuth rotation failed",
     });
   };
@@ -426,11 +399,6 @@ export function SecurityPage() {
                         This legacy factor must be revoked and enrolled once more before continuous rotation is available.
                       </p>
                     )}
-                    {f.zkAuthPreviousRootPendingCleanup && (
-                      <p className="mt-1 text-micro text-accent-yellow-600">
-                        The previous on-chain root is awaiting cleanup; application challenges no longer use it after the grace period.
-                      </p>
-                    )}
                     {f.confirmedAt && (
                       <p className="mt-1 text-micro text-text-subtle">
                         {t("security.confirmedOn", {
@@ -443,19 +411,6 @@ export function SecurityPage() {
 
                 {f.status === "active" && (
                   <div className="flex min-w-44 flex-col items-end gap-2">
-                    {f.zkAuthPreviousRootPendingCleanup &&
-                      f.zkAuthPreviousValidUntil &&
-                      new Date(f.zkAuthPreviousValidUntil).getTime() <= Date.now() && (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          className="w-44"
-                          loading={cleaning === f.id}
-                          onClick={() => void handleCleanup(f)}
-                        >
-                          Clean previous root
-                        </Button>
-                      )}
                     {rotationDue(f) && f.zkAuthPayloadVersion === 2 && (
                       <div className="w-44 space-y-2">
                         <Input

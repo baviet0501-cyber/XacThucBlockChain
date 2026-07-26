@@ -133,7 +133,6 @@ export function mountLogin(mode: "both" | "zkpass" | "expired") {
           continuityMode: "sampled",
           payloadVersion: 2,
           credentialEnvelope,
-          enrollmentMetadata: { chainId: 300, requiresClientTransactions: false },
           expiresAt: "",
         };
       }

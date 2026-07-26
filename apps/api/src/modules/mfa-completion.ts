@@ -66,6 +66,7 @@ async function assertFactorAvailableOnChain(factor: {
   type: string;
   commitment?: string | null;
   merkleRoot?: string | null;
+  zkAuthAnchorRoot?: string | null;
   walletBindingId?: string | null;
 }) {
   if (!factor.walletBindingId) {
@@ -91,13 +92,20 @@ async function assertFactorAvailableOnChain(factor: {
     }
   }
 
-  if (factor.type === FactorType.ZkTotp && factor.merkleRoot) {
-    const active = await chainClient.merkleRootRegistry.verifyActiveRoot(factor.merkleRoot, owner);
-    if (active === false) {
-      throw new AppError("FACTOR_003", 403, "zkAuth factor has been revoked on-chain");
-    }
-    if (active === null && config.isStrictBlockchainMode) {
-      throw new AppError("BLOCKCHAIN_003", 503, "Chain state unavailable for zkAuth verification");
+  if (factor.type === FactorType.ZkTotp) {
+    // Epoch rotation never writes the chain, so after any rotation merkleRoot
+    // is a DB-only value. The enrollment anchor is the factor's on-chain
+    // identity; legacy rows without an anchor fall back to merkleRoot, which
+    // for them is the last root that was registered on-chain.
+    const anchorRoot = factor.zkAuthAnchorRoot ?? factor.merkleRoot;
+    if (anchorRoot) {
+      const active = await chainClient.merkleRootRegistry.verifyActiveRoot(anchorRoot, owner);
+      if (active === false) {
+        throw new AppError("FACTOR_003", 403, "zkAuth factor has been revoked on-chain");
+      }
+      if (active === null && config.isStrictBlockchainMode) {
+        throw new AppError("BLOCKCHAIN_003", 503, "Chain state unavailable for zkAuth verification");
+      }
     }
   }
 }

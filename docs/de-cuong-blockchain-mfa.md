@@ -111,7 +111,7 @@ Ghi contract address, transaction hash, explorer screenshot, receipt/block/gas, 
 
 - Mất wallet đã bind không có rebind path trong prototype hiện tại.
 - Ciphertext ZKPass và zkAuth được lưu trên API nhưng chỉ đúng MetaMask mới giải mã được; mất bound wallet không có rebind path trong phạm vi hiện tại.
-- Tree zkAuth có 256 bước 30 giây; cần re-enroll khi hết epoch.
+- Tree zkAuth có 256 bước 30 giây; hết epoch thì xoay bằng continuity proof (không gas, không re-enroll), nhưng cần MetaMask có mặt để giải mã envelope.
 - Groth16 verifier nằm ở API; registry on-chain chỉ quản lý public state và ownership.
 - Browser WASM/zkey proving có chi phí bandwidth, CPU, và RAM đáng kể; cần benchmark thật trước production.
 - Testnet/RPC/faucet/explorer không có SLA production. Strict mode phải fail closed; simulated mode phải được ghi nhãn rõ.

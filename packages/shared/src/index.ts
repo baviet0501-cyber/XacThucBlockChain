@@ -114,9 +114,6 @@ export interface FactorInfo {
   zkAuthBaseStep?: number;
   zkAuthExpiresAt?: string;
   zkAuthPayloadVersion?: number;
-  zkAuthPreviousRootPendingCleanup?: boolean;
-  zkAuthPreviousRoot?: string;
-  zkAuthPreviousValidUntil?: string;
 }
 
 export interface ZkProofData {
@@ -325,7 +322,6 @@ export interface ZkAuthRotateChallengeResponse {
   continuityMode: ZkAuthLeafProofMode;
   payloadVersion: number;
   credentialEnvelope: EncryptedFactorEnvelope;
-  enrollmentMetadata: EnrollmentMetadataResponse;
   expiresAt: string;
 }
 
@@ -355,7 +351,6 @@ export interface ZkAuthRotationSubmitRequest {
    */
   continuityProof: ZkProofData;
   credentialEnvelope: EncryptedFactorEnvelope;
-  chainTxHash?: string;
 }
 
 export interface ZkAuthRotationResponse {
@@ -369,17 +364,6 @@ export interface ZkAuthRotationResponse {
 
 export interface ZkAuthLoginRotationRequest extends ZkAuthRotationSubmitRequest {
   challengeId: string;
-}
-
-export interface ZkAuthRotationCleanupRequest {
-  factorId: string;
-  walletProofToken: string;
-  chainTxHash?: string;
-}
-
-export interface ZkAuthRotationCleanupResponse {
-  status: "previous_root_cleaned";
-  factorId: string;
 }
 
 export interface FactorAuthenticationResponse {

@@ -17,11 +17,6 @@ import { randomId, randomToken, sha256Hex } from "../security.js";
 import { getStore } from "../store.js";
 import { normalizeZkAuthPublicSignals, verifyZkAuthGroth16Proof } from "../zkp/zkauth-proof.js";
 import { createAuthEvent } from "./audit-anchor.js";
-import { chainClient } from "./chain/client.js";
-import {
-  confirmWalletScopedTransaction,
-  isExpectedMerkleRootRegistration,
-} from "./chain/wallet-registry.js";
 
 const ROTATION_TTL_MS = 5 * 60_000;
 const PREVIOUS_ROOT_GRACE_MS = 5 * 60_000;
@@ -63,7 +58,6 @@ interface RotationSubmission {
   proof: ZkProofData;
   continuityProof: ZkProofData;
   credentialEnvelope: EncryptedFactorEnvelope;
-  chainTxHash?: string;
 }
 
 function rotationKey(id: string): string {
@@ -251,13 +245,6 @@ export async function createZkAuthRotationChallenge(input: {
       scheme: factor.credentialEnvelope.scheme as EncryptedFactorEnvelope["scheme"],
       version: factor.credentialEnvelope.version as 1,
     },
-    enrollmentMetadata: {
-      chainId: config.chainId,
-      requiresClientTransactions: config.isStrictBlockchainMode,
-      ...(config.isStrictBlockchainMode
-        ? { merkleRootRegistryAddress: chainClient.registryAddresses.merkleRoot ?? undefined }
-        : {}),
-    },
     expiresAt: new Date(Date.now() + ROTATION_TTL_MS).toISOString(),
   };
 }
@@ -389,22 +376,6 @@ async function applyRotationForChallenge(challenge: StoredRotationChallenge, inp
     throw new AppError("FACTOR_006", 409, "Invalid zkAuth epoch transition");
   }
 
-  if (chainClient.enabled) {
-    await confirmWalletScopedTransaction({
-      action: "Merkle root rotation",
-      transactionHash: input.submission.chainTxHash,
-      walletAddress: factor.walletBinding.address,
-      registryAddress: chainClient.registryAddresses.merkleRoot,
-      isActive: async () =>
-        await chainClient.merkleRootRegistry.verifyActiveRoot(
-          input.submission.newRoot,
-          factor.walletBinding!.address
-        ) === true,
-      hasExpectedCall: (transactionInput) =>
-        isExpectedMerkleRootRegistration(transactionInput, input.submission.newRoot),
-    });
-  }
-
   const previousRootValidUntil = new Date(Date.now() + PREVIOUS_ROOT_GRACE_MS);
   await prisma.$transaction(async (tx) => {
     const updated = await tx.factor.updateMany({
@@ -426,7 +397,10 @@ async function applyRotationForChallenge(challenge: StoredRotationChallenge, inp
         zkAuthBaseStep: input.submission.newBaseStep,
         zkAuthEpoch: input.submission.newEpoch,
         zkAuthPayloadVersion: 2,
-        zkAuthRotationTxHash: input.submission.chainTxHash ?? null,
+        // Rows enrolled before the anchor column exist rotated their roots
+        // on-chain, so the pre-rotation root is the last one the registry
+        // knows — adopt it as the anchor exactly once; it never changes again.
+        zkAuthAnchorRoot: factor.zkAuthAnchorRoot ?? challenge.currentRoot,
         lastUsedStep: input.submission.timestep,
       },
     });

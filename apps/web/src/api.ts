@@ -24,8 +24,6 @@ import type {
   ZkAuthRotationSubmitRequest,
   ZkAuthRotationResponse,
   ZkAuthLoginRotationRequest,
-  ZkAuthRotationCleanupRequest,
-  ZkAuthRotationCleanupResponse,
   FactorAuthenticationResponse,
   PasswordResetRequest,
   PasswordResetRequestResponse,
@@ -264,12 +262,6 @@ export const zkauthApi = {
 
   rotateAndVerify: (data: ZkAuthLoginRotationRequest) =>
     request<FactorAuthenticationResponse>("/zkauth/rotate-and-verify", {
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-
-  cleanupPreviousRoot: (data: ZkAuthRotationCleanupRequest) =>
-    request<ZkAuthRotationCleanupResponse>("/factors/zkauth/rotation/cleanup", {
       method: "POST",
       body: JSON.stringify(data),
     }),

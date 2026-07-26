@@ -49,22 +49,6 @@ export function isExpectedMerkleRootRegistration(input: string | undefined, root
   }
 }
 
-export function isExpectedMerkleRootRevocation(
-  input: string | undefined,
-  user: string,
-  root: string
-): boolean {
-  if (!input) return false;
-  try {
-    const decoded = decodeFunctionData({ abi: merkleRootEnrollmentAbi, data: input as `0x${string}` });
-    return decoded.functionName === "revokeRoot" &&
-      decoded.args?.[0]?.toLowerCase() === user.toLowerCase() &&
-      decoded.args?.[1]?.toLowerCase() === registryBytes32(root).toLowerCase();
-  } catch {
-    return false;
-  }
-}
-
 async function chainStateMatches(check: () => Promise<boolean>): Promise<boolean> {
   try {
     return await check();
