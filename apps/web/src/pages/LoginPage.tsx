@@ -48,6 +48,7 @@ export interface IndependentLoginServices {
   zkpassVerify(data: { challengeId: string; factorId: string; proof: ZkProofData }): Promise<FactorAuthenticationResponse>;
   zkauthChallenge(data: { challengeId: string; factorId: string; walletProofToken: string }): Promise<ZkAuthChallengeResponse>;
   zkauthVerify(data: { challengeId: string; factorId: string; timestep: number; proof: ZkProofData }): Promise<FactorAuthenticationResponse>;
+  resetFactors(data: { challengeId: string; recoveryCode: string }): Promise<{ status: string }>;
   zkauthRotateAndVerify(data: ZkAuthLoginRotationRequest): Promise<FactorAuthenticationResponse>;
   decryptZkPass(provider: Eip1193Provider, account: string, challenge: ZkPassChallengeResponse): Promise<ZkPassFactorPayload>;
   decryptZkAuth(provider: Eip1193Provider, account: string, challenge: ZkAuthVerifyChallengeResponse): Promise<ZkAuthFactorPayload>;
@@ -69,6 +70,7 @@ const defaultServices: IndependentLoginServices = {
   zkauthChallenge: zkauthApi.createChallenge,
   zkauthVerify: zkauthApi.verify,
   zkauthRotateAndVerify: zkauthApi.rotateAndVerify,
+  resetFactors: authApi.resetFactorsWithRecoveryCode,
   async decryptZkPass(provider, account, challenge) {
     const payload = await decryptZkPassEnvelope(provider, account, challenge.credentialEnvelope.ciphertext);
     if (payload.uid !== challenge.uid || payload.commitment !== challenge.commitment) {
@@ -125,6 +127,9 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
   const [totp, setTotp] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [showRecovery, setShowRecovery] = useState(false);
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [recoveryDone, setRecoveryDone] = useState(false);
 
   const selectedFactor = factors.find((factor) => factor.id === selectedFactorId) ?? factors[0];
 
@@ -209,6 +214,26 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
     if (result) complete(result);
   };
 
+  const redeemRecoveryCode = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!challengeId) return;
+    setLoading(true);
+    setError("");
+    try {
+      await services.resetFactors({ challengeId, recoveryCode });
+      // No token comes back by design, so the user restarts from the password
+      // form rather than landing in a session.
+      setRecoveryDone(true);
+      setRecoveryCode("");
+      setFactors([]);
+      setChallengeId(null);
+    } catch (cause) {
+      setError((cause as { error?: string }).error || "That recovery code was not accepted.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   if (challengeId && selectedFactor) {
     const Icon = factorIcon(selectedFactor);
     const isZkPass = selectedFactor.type === "zk_passwordless";
@@ -268,6 +293,34 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
               {isZkPass ? "Verify with ZKPass" : "Verify with zkAuth"}
             </Button>
           </form>
+
+          <div className="mt-5 border-t border-border-default pt-4">
+            {!showRecovery ? (
+              <button
+                type="button"
+                className="text-sm font-medium text-text-subtle hover:text-text"
+                onClick={() => { setShowRecovery(true); setError(""); }}
+              >
+                Can't use any of these factors?
+              </button>
+            ) : (
+              <form className="space-y-3" onSubmit={redeemRecoveryCode}>
+                <p className="text-sm text-text-muted">
+                  Enter a recovery code to remove your ZK factors. This does not sign you in — you
+                  will sign in again with your password alone.
+                </p>
+                <Input
+                  label="Recovery code"
+                  value={recoveryCode}
+                  onChange={(event) => setRecoveryCode(event.target.value.trim().toUpperCase())}
+                  required
+                />
+                <Button type="submit" variant="outline" className="w-full" loading={loading}>
+                  Remove factors and start over
+                </Button>
+              </form>
+            )}
+          </div>
         </Card>
       </AuthShell>
     );
@@ -280,6 +333,12 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
           <h1 className="text-subtitle text-text">{t("login.welcome")}</h1>
           <p className="mt-1 text-sm text-text-muted">{t("login.subtitle")}</p>
         </div>
+        {recoveryDone && (
+          <p role="status" className="mb-4 rounded-lg border border-border-default bg-surface-card-hover p-3 text-sm text-text-muted">
+            Your ZK factors were removed. Sign in with your email and password, then enroll a new
+            factor from the security page.
+          </p>
+        )}
         <form className="space-y-4" onSubmit={handlePasswordLogin}>
           <Input label="Email" type="email" icon={Mail} value={email} onChange={(event) => setEmail(event.target.value)} required />
           <Input label="Password" type="password" icon={Lock} value={password} onChange={(event) => setPassword(event.target.value)} required />

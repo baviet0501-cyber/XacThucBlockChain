@@ -32,6 +32,7 @@ declare global {
 interface IndependentZkHarnessState {
   calls: string[];
   enrollments: unknown[];
+  resets: unknown[];
   resetConfirmation?: unknown;
   resolveFactorList?: () => void;
   showEnrollmentFactorStatus?: (status: FactorInfo["status"]) => void;
@@ -40,7 +41,7 @@ interface IndependentZkHarnessState {
 let root: Root | null = null;
 
 function state() {
-  const value: IndependentZkHarnessState = { calls: [], enrollments: [] };
+  const value: IndependentZkHarnessState = { calls: [], enrollments: [], resets: [] };
   window.__independentZkHarness = value;
   return value;
 }
@@ -139,6 +140,7 @@ export function mountLogin(mode: "both" | "zkpass" | "expired") {
       return { mode: "verify", nonce: "2", timestep: 3, merkleRoot: "4", baseStep: 3, epoch: 0, payloadVersion: 1, credentialEnvelope, expiresAt: "" };
     },
     zkauthVerify: async () => { harness.calls.push("zkauth.verify"); return { status: "authenticated", accessToken: "token", user: { id: "user", email: "user@example.test", displayName: "User", roles: ["member"], mfaEnabled: true, createdAt: "", lastLoginAt: null } }; },
+    resetFactors: async (data) => { harness.calls.push("recovery.reset"); harness.resets.push(data); return { status: "factors_reset" }; },
     zkauthRotateAndVerify: async () => { harness.calls.push("zkauth.rotate-verify"); return { status: "authenticated", accessToken: "token", user: { id: "user", email: "user@example.test", displayName: "User", roles: ["member"], mfaEnabled: true, createdAt: "", lastLoginAt: null } }; },
     decryptZkPass: async () => { harness.calls.push("wallet:decrypt-zkpass"); return { version: 1, factorType: "zk_passwordless", walletAddress, uid: "550e8400-e29b-41d4-a716-446655440099", secret: "1", commitment: "1" }; },
     decryptZkAuth: async () => { harness.calls.push("wallet:decrypt-zkauth"); return { version: 1, factorType: "zk_totp", walletAddress, merkleRoot: "4", baseStep: 3, treeJson: "{}" }; },
@@ -247,6 +249,7 @@ export function mountZkPassEnrollment(options: EnrollmentFactorScenario = {}) {
 
 export function mountZkAuthEnrollment(options: EnrollmentFactorScenario & {
   confirmationMode?: "success" | "retry";
+  recoveryCodes?: string[];
 } = {}) {
   const { harness, baseServices, setFactorStatus } = createEnrollmentBase("zk_totp", options);
   let confirmationAttempts = 0;
@@ -262,7 +265,7 @@ export function mountZkAuthEnrollment(options: EnrollmentFactorScenario & {
       harness.calls.push(`zkauth.confirm:${confirmationAttempts}`);
       if (options.confirmationMode === "retry" && confirmationAttempts === 1) throw new Error("invalid confirmation");
       setFactorStatus("active");
-      return { status: "active" };
+      return options.recoveryCodes ? { status: "active", recoveryCodes: options.recoveryCodes } : { status: "active" };
     },
   };
   const enrollmentRoutes = () => <Routes>

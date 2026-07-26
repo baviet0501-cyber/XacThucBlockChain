@@ -4,6 +4,8 @@ import type {
   LoginRequest,
   LoginResponse,
   RefreshResponse,
+  RecoveryResetFactorsRequest,
+  RecoveryResetFactorsResponse,
   VerifyChallengeRequest,
   FactorInfo,
   ZkPassEnrollRequest,
@@ -152,6 +154,16 @@ export const authApi = {
 
   me: () =>
     request<{ user: PublicUser; factors: FactorInfo[]; activeSessions: number }>("/auth/me"),
+
+  /**
+   * Last resort when no ZK factor can be satisfied. Returns no token by design:
+   * the factors are torn down and the user signs in with the password alone.
+   */
+  resetFactorsWithRecoveryCode: (data: RecoveryResetFactorsRequest) =>
+    request<RecoveryResetFactorsResponse>("/auth/recovery/reset-factors", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
 };
 
 export const walletProofApi = {

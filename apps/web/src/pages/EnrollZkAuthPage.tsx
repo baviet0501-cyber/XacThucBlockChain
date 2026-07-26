@@ -55,7 +55,7 @@ export interface EnrollZkAuthServices {
   registerOnChain(authorization: WalletAuthorization, metadata: EnrollmentMetadataResponse, merkleRoot: string): Promise<string | undefined>;
   enroll(data: ZkAuthEnrollRequest): Promise<ZkAuthEnrollResponse>;
   buildProof(artifacts: ZkAuthArtifacts, token: string, nonce: string): Promise<{ proof: ZkProofData; timestep: number } | null>;
-  confirm(data: { factorId: string; timestep: number; proof: ZkProofData }): Promise<{ status: string }>;
+  confirm(data: { factorId: string; timestep: number; proof: ZkProofData }): Promise<{ status: string; recoveryCodes?: string[] }>;
 }
 
 const defaultServices: EnrollZkAuthServices = {
@@ -104,6 +104,7 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
   const [enrollmentMetadata, setEnrollmentMetadata] = useState<EnrollmentMetadataResponse | null>(null);
   const [confirmation, setConfirmation] = useState<ZkAuthConfirmation | null>(null);
   const [token, setToken] = useState("");
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const operationRef = useRef<WalletOperation | undefined>(undefined);
@@ -170,10 +171,16 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
       }
       const generated = await services.buildProof(artifacts, token, currentConfirmation.nonce);
       if (!generated) throw new Error("The authenticator code is invalid for this zkAuth tree.");
-      await services.confirm({ factorId: currentConfirmation.factorId, timestep: generated.timestep, proof: generated.proof });
+      const confirmed = await services.confirm({ factorId: currentConfirmation.factorId, timestep: generated.timestep, proof: generated.proof });
       setToken("");
-      await factorState.reload({ focus: true });
       disposeOperation();
+      // These are the only way back if the bound wallet is ever lost, and they
+      // are shown exactly once — hold the screen until the user acknowledges.
+      if (confirmed.recoveryCodes?.length) {
+        setRecoveryCodes(confirmed.recoveryCodes);
+        return;
+      }
+      await factorState.reload({ focus: true });
     } catch (cause) {
       setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : "zkAuth enrollment failed"));
     } finally { setLoading(false); }
@@ -191,7 +198,32 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
         onManage={() => navigate("/security")}
       >
         <Card padding="lg">
-          {!artifacts ? (
+          {recoveryCodes ? (
+            <div className="space-y-5">
+              <h2 className="text-lg font-semibold text-text">Save your recovery codes</h2>
+              <p className="text-sm text-text-muted">
+                These are shown once. If you lose access to the bound MetaMask account, a recovery
+                code is the only way to remove this factor and sign in again with your password.
+              </p>
+              <ul className="grid grid-cols-2 gap-2" aria-label="Recovery codes">
+                {recoveryCodes.map((code) => (
+                  <li key={code} className="rounded-lg bg-surface-muted px-3 py-2 text-center font-mono text-sm text-text">
+                    {code}
+                  </li>
+                ))}
+              </ul>
+              <Button
+                className="w-full"
+                size="lg"
+                onClick={async () => {
+                  setRecoveryCodes(null);
+                  await factorState.reload({ focus: true });
+                }}
+              >
+                I have saved these codes
+              </Button>
+            </div>
+          ) : !artifacts ? (
             <div className="space-y-5 text-center"><Activity className="mx-auto h-10 w-10 text-primary-500" /><p className="text-sm text-text-muted">MetaMask signs an enrollment proof before this browser creates the local zkAuth tree.</p><Button className="w-full" size="lg" loading={loading} onClick={prepare}>Prepare zkAuth</Button>{error && <p role="alert" className="text-sm text-danger-600">{error}</p>}</div>
           ) : (
             <form className="space-y-5" onSubmit={confirm}>
