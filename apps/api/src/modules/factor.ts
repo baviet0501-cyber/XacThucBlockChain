@@ -272,6 +272,24 @@ async function requireWalletProofForFactor(
   });
 }
 
+/**
+ * Recovery codes are the only way back for a user who loses the bound wallet,
+ * so every ZK factor type issues them at enrollment. Replaces any unused codes
+ * so a re-enrollment does not leave stale ones redeemable.
+ */
+async function issueRecoveryCodes(userId: string, factorId: string): Promise<string[]> {
+  const recoveryCodes = createRecoveryCodes();
+  const data = await Promise.all(
+    recoveryCodes.map(async (code) => ({
+      userId,
+      factorId,
+      codeHash: await createRecoveryCodeHash(code),
+    }))
+  );
+  await prisma.recoveryCode.createMany({ data });
+  return recoveryCodes;
+}
+
 async function revokeFactorAndDeleteEnvelope(factorId: string): Promise<void> {
   await prisma.$transaction(async (tx) => {
     await tx.factor.update({
@@ -530,9 +548,14 @@ export function registerFactorRoutes(router: Router): Router {
         }
       }
 
+      // ZKPass enrollment used to issue none, so a ZKPass-only user had no exit
+      // at all if they lost the bound wallet.
+      const recoveryCodes = await issueRecoveryCodes(req.user!.userId, factor.id);
+
       res.status(201).json({
         factorId: factorId ?? factor.id,
         status: "active",
+        recoveryCodes,
       });
     })
   );
@@ -868,16 +891,7 @@ export function registerFactorRoutes(router: Router): Router {
       });
       await getStore().del(zkauthConfirmationKey(factorId));
 
-      const recoveryCodes = createRecoveryCodes();
-      await prisma.recoveryCode.createMany({
-        data: await Promise.all(
-          recoveryCodes.map(async (code) => ({
-            userId: req.user!.userId,
-            factorId,
-            codeHash: await createRecoveryCodeHash(code),
-          }))
-        ),
-      });
+      const recoveryCodes = await issueRecoveryCodes(req.user!.userId, factorId);
 
       res.json({
         status: "active",

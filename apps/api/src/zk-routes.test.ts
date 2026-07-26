@@ -511,6 +511,30 @@ describe("independent ZK factor completion", () => {
     expect(replay.status).toBe(400);
   });
 
+  it("refuses an expired legacy factor without spending the wallet signature", async () => {
+    factors[zkauthFactorId].zkAuthPayloadVersion = 1;
+    factors[zkauthFactorId].zkAuthBaseStep = Math.floor(Date.now() / 30_000) - 256;
+    await passwordLogin();
+    const walletProofToken = await loginWalletProof();
+
+    const refused = await request(app)
+      .post("/v1/zkauth/challenge")
+      .set("User-Agent", userAgent)
+      .send({ challengeId, factorId: zkauthFactorId, walletProofToken });
+
+    expect(refused.status).toBe(409);
+    expect(refused.body.error?.code ?? refused.body.code).toBe("FACTOR_010");
+
+    // The same signature must still work for the other factor, otherwise the
+    // user has to re-sign just to switch away from a factor they cannot use.
+    const zkpass = await request(app)
+      .post("/v1/zkpass/challenge")
+      .set("User-Agent", userAgent)
+      .send({ challengeId, factorId: zkpassFactorId, walletProofToken });
+
+    expect(zkpass.status).toBe(200);
+  });
+
   describe("rotation continuity proof", () => {
     async function expiredRotationChallenge() {
       factors[zkauthFactorId].zkAuthBaseStep = Math.floor(Date.now() / 30_000) - 256;

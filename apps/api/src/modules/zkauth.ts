@@ -8,7 +8,7 @@ import { AppError, ChallengeStatus, FactorType, FactorStatus } from "@blockchain
 import { createZkAuthChallenge } from "../zkp/zkauth.js";
 import { normalizeZkAuthPublicSignals, verifyZkAuthGroth16Proof } from "../zkp/zkauth-proof.js";
 import { beginMfaProofAttempt, completeMfaChallenge } from "./mfa-completion.js";
-import { consumeLoginWalletProof } from "./mfa-wallet.js";
+import { burnLoginWalletProof, verifyLoginWalletProof } from "./mfa-wallet.js";
 import {
   applyZkAuthRotation,
   createZkAuthRotationChallenge,
@@ -97,13 +97,25 @@ export function registerZkAuthRoutes(router: Router): Router {
       if (!factor || !factor.merkleRoot || factor.zkAuthBaseStep === null || !factor.credentialEnvelope) {
         throw new AppError("FACTOR_001", 404, "zkAuth factor not found");
       }
-      await consumeLoginWalletProof({
+      const walletProof = await verifyLoginWalletProof({
         token: walletProofToken,
         challengeId,
         userId: challenge.userId,
         walletBindingId: factor.walletBindingId,
         req,
       });
+
+      // Refuse before spending the signature: an expired legacy factor can never
+      // rotate, so burning the proof here would cost the user a fresh MetaMask
+      // signature on every attempt and on every other factor they then pick.
+      if (isZkAuthExpired(factor.zkAuthBaseStep) && (factor.zkAuthPayloadVersion ?? 1) !== 2) {
+        throw new AppError(
+          "FACTOR_010",
+          409,
+          "This zkAuth factor predates epoch rotation and must be reset before it can be used again"
+        );
+      }
+      await burnLoginWalletProof(walletProof.jti);
 
       if (isZkAuthExpired(factor.zkAuthBaseStep)) {
         const rotation = await createZkAuthRotationChallenge({

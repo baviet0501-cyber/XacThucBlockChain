@@ -388,6 +388,30 @@ export interface FactorAuthenticationResponse {
   user: PublicUser;
 }
 
+/**
+ * Last resort for a user who can satisfy the password step but can no longer
+ * satisfy any ZK factor — a lost wallet, a wallet that no longer supports
+ * eth_decrypt, or a legacy payload-v1 factor whose tree has expired.
+ *
+ * Deliberately issues NO token. It tears the ZK factors down and the user then
+ * signs in with the password alone, so a redeemed recovery code can never stand
+ * in for a second factor.
+ */
+export interface RecoveryResetFactorsRequest {
+  challengeId: string;
+  recoveryCode: string;
+}
+
+export interface RecoveryResetFactorsResponse {
+  status: "factors_reset";
+  factorsRevoked: number;
+  walletUnbound: boolean;
+}
+
+export interface RecoveryCodesResponse {
+  recoveryCodes: string[];
+}
+
 export interface ZkAuthConfirmRequest {
   factorId: string;
   timestep: number;

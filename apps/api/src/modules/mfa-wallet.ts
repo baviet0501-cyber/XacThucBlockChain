@@ -6,13 +6,19 @@ import { sha256Hex } from "../security.js";
 import { getStore } from "../store.js";
 import { verifyWalletProof, walletProofStoreKey } from "../wallet-tokens.js";
 
-export async function consumeLoginWalletProof(args: {
+/**
+ * Validate a login wallet proof WITHOUT spending it. Callers that can still
+ * refuse the request for a deterministic reason — a factor state no signature
+ * could ever satisfy — should verify first and burn only once they are
+ * committed, otherwise every retry costs the user another MetaMask signature.
+ */
+export async function verifyLoginWalletProof(args: {
   token: string;
   challengeId: string;
   userId: string;
   walletBindingId: string | null;
   req: Request;
-}): Promise<void> {
+}): Promise<{ jti: string }> {
   let proof;
   try {
     proof = verifyWalletProof(args.token, "login");
@@ -37,7 +43,23 @@ export async function consumeLoginWalletProof(args: {
   ) {
     throw new AppError("AUTH_004", 409, "Wallet binding does not match this factor login");
   }
-  if (!await getStore().take(walletProofStoreKey(proof.jti))) {
+  return { jti: proof.jti };
+}
+
+/** Spend a previously verified single-use wallet proof. */
+export async function burnLoginWalletProof(jti: string): Promise<void> {
+  if (!await getStore().take(walletProofStoreKey(jti))) {
     throw new AppError("AUTH_001", 401, "Wallet login proof expired or consumed");
   }
+}
+
+export async function consumeLoginWalletProof(args: {
+  token: string;
+  challengeId: string;
+  userId: string;
+  walletBindingId: string | null;
+  req: Request;
+}): Promise<void> {
+  const { jti } = await verifyLoginWalletProof(args);
+  await burnLoginWalletProof(jti);
 }
