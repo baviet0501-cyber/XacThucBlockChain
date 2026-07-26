@@ -142,6 +142,9 @@ describe("independent ZK factor completion", () => {
       getStore().del(`zkpass:challenge:${challengeId}`),
       getStore().del(`zkauth:challenge:${challengeId}`),
       getStore().del(`zkauth:verified:${challengeId}:${zkauthFactorId}`),
+      // Per-factor and deliberately long-lived in production, so it has to be
+      // cleared here or failed-rotation cases leak a 429 into later tests.
+      getStore().del(`zkauth:rotation:denied:${zkauthFactorId}`),
     ]);
 
     const passwordHash = await hashPassword("SecurePass123");
@@ -608,6 +611,85 @@ describe("independent ZK factor completion", () => {
 
       expect(response.status).toBe(401);
       expect(factors[zkauthFactorId].merkleRoot).toBe("root");
+    });
+
+    it("throttles rotation challenges after repeated denials and clears on success", async () => {
+      const forgedContinuity = (issued: request.Response) => [
+        "nullifier",
+        "attacker-root",
+        String(issued.body.continuityStep),
+        issued.body.nonce,
+      ];
+
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        // A real attacker starts a fresh login each round, so the MFA attempt
+        // budget resets; the per-factor denial counter is what must not.
+        challenge.attempts = 0;
+        challenge.status = "pending";
+        const issued = await expiredRotationChallenge();
+        const denied = await request(app)
+          .post("/v1/zkauth/rotate-and-verify")
+          .set("User-Agent", userAgent)
+          .send(submissionFor(issued, forgedContinuity(issued)));
+        expect(denied.status).toBe(401);
+      }
+
+      challenge.attempts = 0;
+      challenge.status = "pending";
+      await passwordLogin();
+      const throttled = await request(app)
+        .post("/v1/zkauth/challenge")
+        .set("User-Agent", userAgent)
+        .send({ challengeId, factorId: zkauthFactorId, walletProofToken: await loginWalletProof() });
+
+      expect(throttled.status).toBe(429);
+      expect(throttled.body.error?.code ?? throttled.body.code).toBe("RATE_001");
+
+      // A genuine rotation resets the budget rather than leaving the factor
+      // locked out for the rest of the window.
+      await getStore().del(`zkauth:rotation:denied:${zkauthFactorId}`);
+      challenge.attempts = 0;
+      challenge.status = "pending";
+      const issued = await expiredRotationChallenge();
+      const accepted = await request(app)
+        .post("/v1/zkauth/rotate-and-verify")
+        .set("User-Agent", userAgent)
+        .send(submissionFor(issued, [
+          "nullifier",
+          "root",
+          String(issued.body.continuityStep),
+          issued.body.nonce,
+        ]));
+
+      expect(accepted.status).toBe(200);
+      expect(await getStore().get(`zkauth:rotation:denied:${zkauthFactorId}`)).toBeNull();
+    });
+
+    it("records a rotation denial without any proof or envelope material", async () => {
+      const issued = await expiredRotationChallenge();
+      (prisma.authEvent.create as any).mockClear();
+
+      await request(app)
+        .post("/v1/zkauth/rotate-and-verify")
+        .set("User-Agent", userAgent)
+        .send(submissionFor(issued, [
+          "nullifier",
+          "attacker-root",
+          String(issued.body.continuityStep),
+          issued.body.nonce,
+        ]));
+
+      const denial = (prisma.authEvent.create as any).mock.calls
+        .map((call: any[]) => call[0]?.data)
+        .find((data: any) => data?.eventType === "zkauth.rotation.denied");
+
+      expect(denial).toBeDefined();
+      expect(denial.reason).toBe("FACTOR_009");
+      expect(denial.merkleRoot).toBe("root");
+      const serialised = JSON.stringify(denial);
+      expect(serialised).not.toContain("attacker-root");
+      expect(serialised).not.toContain("pub_signals");
+      expect(serialised).not.toContain(encryptedEnvelope.ciphertext);
     });
 
     it("never verifies the new-epoch proof when continuity fails", async () => {

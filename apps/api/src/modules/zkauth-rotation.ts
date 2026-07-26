@@ -2,6 +2,7 @@ import type { Request } from "express";
 import { Prisma } from "@prisma/client";
 import {
   AppError,
+  AuthEventOutcome,
   FactorStatus,
   FactorType,
   ZK_TOTP_TIMESTEPS,
@@ -15,6 +16,7 @@ import { parseEncryptedFactorEnvelope } from "../factor-envelope.js";
 import { randomId, randomToken, sha256Hex } from "../security.js";
 import { getStore } from "../store.js";
 import { normalizeZkAuthPublicSignals, verifyZkAuthGroth16Proof } from "../zkp/zkauth-proof.js";
+import { createAuthEvent } from "./audit-anchor.js";
 import { chainClient } from "./chain/client.js";
 import {
   confirmWalletScopedTransaction,
@@ -24,8 +26,13 @@ import {
 const ROTATION_TTL_MS = 5 * 60_000;
 const PREVIOUS_ROOT_GRACE_MS = 5 * 60_000;
 const ROTATION_WARNING_STEPS = 30;
+const ROTATION_DENIAL_LIMIT = 5;
+const ROTATION_DENIAL_TTL_MS = 15 * 60_000;
 
 export type ZkAuthRotationFlow = "authenticated" | "login";
+
+/** The request fields every rotation step needs: client identity plus the id audit events are keyed on. */
+type RotationRequest = Pick<Request, "ip" | "get" | "requestId">;
 
 interface StoredRotationChallenge {
   id: string;
@@ -63,7 +70,73 @@ function rotationKey(id: string): string {
   return `zkauth:rotation:${id}`;
 }
 
-function requestContext(req: Pick<Request, "ip" | "get">) {
+function rotationDenialKey(factorId: string): string {
+  return `zkauth:rotation:denied:${factorId}`;
+}
+
+/**
+ * Rotation is the one flow where a caller gets to name a root, so repeated
+ * failures are worth rate limiting per factor rather than per IP: an attacker
+ * probing the continuity gate would otherwise get unlimited attempts by simply
+ * re-requesting challenges.
+ */
+async function assertRotationNotThrottled(factorId: string): Promise<void> {
+  const denials = Number((await getStore().get(rotationDenialKey(factorId))) ?? "0");
+  if (denials >= ROTATION_DENIAL_LIMIT) {
+    throw new AppError("RATE_001", 429, "Too many failed zkAuth rotation attempts");
+  }
+}
+
+async function recordRotationDenial(
+  challenge: StoredRotationChallenge,
+  code: string,
+  req: RotationRequest
+): Promise<void> {
+  try {
+    const store = getStore();
+    const key = rotationDenialKey(challenge.factorId);
+    const denials = await store.incr(key);
+    if (denials === 1) await store.expire(key, ROTATION_DENIAL_TTL_MS);
+    // Only server-known values are recorded. Never the submitted proof signals,
+    // the envelope ciphertext, or the caller-supplied root.
+    await createAuthEvent(
+      challenge.userId,
+      "zkauth.rotation.denied",
+      AuthEventOutcome.Failure,
+      code,
+      req.requestId,
+      req.ip ?? "unknown",
+      req.get("user-agent") ?? "unknown",
+      { merkleRoot: challenge.currentRoot }
+    );
+  } catch (err) {
+    console.warn("[zkauth] rotation denial bookkeeping failed:", err);
+  }
+}
+
+async function recordRotationSuccess(
+  challenge: StoredRotationChallenge,
+  merkleRoot: string,
+  req: RotationRequest
+): Promise<void> {
+  try {
+    await getStore().del(rotationDenialKey(challenge.factorId));
+    await createAuthEvent(
+      challenge.userId,
+      "zkauth.rotation.applied",
+      AuthEventOutcome.Success,
+      undefined,
+      req.requestId,
+      req.ip ?? "unknown",
+      req.get("user-agent") ?? "unknown",
+      { merkleRoot }
+    );
+  } catch (err) {
+    console.warn("[zkauth] rotation success bookkeeping failed:", err);
+  }
+}
+
+function requestContext(req: RotationRequest) {
   return {
     ipHash: sha256Hex(req.ip ?? "unknown"),
     userAgentHash: sha256Hex(req.get("user-agent") ?? "unknown"),
@@ -108,7 +181,7 @@ export async function createZkAuthRotationChallenge(input: {
   userId: string;
   factorId: string;
   flow: ZkAuthRotationFlow;
-  req: Pick<Request, "ip" | "get">;
+  req: RotationRequest;
   mfaChallengeId?: string;
 }) {
   const factor = await prisma.factor.findFirst({
@@ -130,6 +203,7 @@ export async function createZkAuthRotationChallenge(input: {
   if (payloadVersion !== 2) {
     throw new AppError("FACTOR_006", 409, "Legacy zkAuth factor requires one-time re-enrollment before rotation");
   }
+  await assertRotationNotThrottled(factor.id);
 
   const timestep = currentZkAuthTimestep();
   if (input.flow === "authenticated" && !isZkAuthRotationDue(factor.zkAuthBaseStep, timestep)) {
@@ -190,7 +264,7 @@ export async function createZkAuthRotationChallenge(input: {
 
 async function consumeRotationChallenge(
   id: string,
-  req: Pick<Request, "ip" | "get">
+  req: RotationRequest
 ): Promise<StoredRotationChallenge> {
   const raw = await getStore().take(rotationKey(id));
   if (!raw) throw new AppError("AUTH_007", 410, "zkAuth rotation challenge expired or consumed");
@@ -202,14 +276,27 @@ async function consumeRotationChallenge(
   return challenge;
 }
 
-export async function applyZkAuthRotation(input: {
+interface RotationInput {
   userId: string;
   flow: ZkAuthRotationFlow;
   mfaChallengeId?: string;
   submission: RotationSubmission;
-  req: Pick<Request, "ip" | "get">;
-}) {
+  req: RotationRequest;
+}
+
+export async function applyZkAuthRotation(input: RotationInput) {
   const challenge = await consumeRotationChallenge(input.submission.rotationChallengeId, input.req);
+  try {
+    const result = await applyRotationForChallenge(challenge, input);
+    await recordRotationSuccess(challenge, result.merkleRoot, input.req);
+    return result;
+  } catch (err) {
+    if (err instanceof AppError) await recordRotationDenial(challenge, err.code, input.req);
+    throw err;
+  }
+}
+
+async function applyRotationForChallenge(challenge: StoredRotationChallenge, input: RotationInput) {
   if (
     challenge.flow !== input.flow || challenge.userId !== input.userId ||
     challenge.factorId !== input.submission.factorId ||
