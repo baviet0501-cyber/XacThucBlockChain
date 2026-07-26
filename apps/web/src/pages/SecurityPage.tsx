@@ -24,11 +24,21 @@ import { Skeleton } from "../components/ui/Skeleton";
 import { toast } from "../components/ui/Toast";
 import { factorApi, zkauthApi } from "../api";
 import { authorizeWallet, injectedMetaMask } from "../wallet/mfaFlow";
+import { serverNowMs } from "../lib/serverClock";
 import { createZkAuthRotationSubmission } from "../zkp/zkauthRotation";
 import type { FactorInfo } from "@blockchain-mfa/shared";
 import { useI18n } from "../hooks/useI18n";
 import type { LocaleKey } from "../i18n/en";
 import { cn } from "../lib/cn";
+
+function formatEpochExpiry(expiresAt: string, now: number): string {
+  const remainingMs = new Date(expiresAt).getTime() - now;
+  if (remainingMs <= 0) return "epoch expired — extend it with a fresh authenticator code";
+  const totalSeconds = Math.floor(remainingMs / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `expires in ${minutes}m ${seconds.toString().padStart(2, "0")}s`;
+}
 
 export function SecurityPage() {
   const POLL_INTERVAL_MS = 4000;
@@ -39,6 +49,15 @@ export function SecurityPage() {
   const [revoking, setRevoking] = useState<string | null>(null);
   const [rotating, setRotating] = useState<string | null>(null);
   const [rotationTokens, setRotationTokens] = useState<Record<string, string>>({});
+  // Server-clock tick so the expiry countdown and the Extend-zkAuth gate update
+  // while the page sits open; without it they were computed once per render and
+  // the extend UI effectively never appeared. Purely local — no network.
+  const [now, setNow] = useState(() => serverNowMs());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(serverNowMs()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const fetchFactors = async () => {
     try {
@@ -146,7 +165,7 @@ export function SecurityPage() {
     factor.type === "zk_totp" &&
     factor.status === "active" &&
     Boolean(factor.zkAuthExpiresAt) &&
-    new Date(factor.zkAuthExpiresAt!).getTime() <= Date.now() + 15 * 60_000;
+    new Date(factor.zkAuthExpiresAt!).getTime() <= now + 15 * 60_000;
 
   const getFactorIcon = (type: string) => {
     switch (type) {
@@ -389,9 +408,9 @@ export function SecurityPage() {
                     )}
                     {f.type === "zk_totp" && f.zkAuthBaseStep !== undefined && (
                       <p className="mt-1 text-micro text-text-subtle">
-                        Epoch {f.zkAuthEpoch ?? 0} · expires {f.zkAuthExpiresAt
-                          ? new Date(f.zkAuthExpiresAt).toLocaleString()
-                          : "unknown"}
+                        Epoch {f.zkAuthEpoch ?? 0} · {f.zkAuthExpiresAt
+                          ? formatEpochExpiry(f.zkAuthExpiresAt, now)
+                          : "expiry unknown"}
                       </p>
                     )}
                     {f.type === "zk_totp" && f.zkAuthPayloadVersion === 1 && (

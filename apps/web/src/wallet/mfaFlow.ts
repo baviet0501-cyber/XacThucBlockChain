@@ -47,7 +47,7 @@ export function createWalletOperation(
   const account = expectedAccount.toLowerCase();
   let generation = 0;
   let aborted = false;
-  let abortReason = "Wallet enrollment operation aborted";
+  let abortReason = "The wallet operation was cancelled";
   const abort = (reason = abortReason) => {
     generation++;
     if (!aborted) {
@@ -59,8 +59,8 @@ export function createWalletOperation(
   const unsubscribe = observeMetaMask(
     provider,
     requiredChainId,
-    () => abort("Wallet enrollment operation aborted after wallet account or chain changed"),
-    (error) => abort(`Wallet enrollment operation aborted after malformed wallet event: ${error.message}`)
+    () => abort("The wallet operation was cancelled because the MetaMask account or network changed — switch back to the bound account and retry"),
+    (error) => abort(`The wallet operation was cancelled after a malformed wallet event: ${error.message}`)
   );
   let disposed = false;
 
@@ -73,7 +73,7 @@ export function createWalletOperation(
       if (disposed) return;
       generation++;
       aborted = true;
-      abortReason = "Wallet enrollment operation disposed";
+      abortReason = "The wallet operation was closed";
       disposed = true;
       unsubscribe();
     },
@@ -90,11 +90,11 @@ export function createWalletOperation(
         : "";
       const activeChain = typeof chainValue === "string" ? Number.parseInt(chainValue.slice(2), 16) : NaN;
       if (activeAccount !== account) {
-        abort("Wallet enrollment operation aborted because the active account changed");
+        abort("The wallet operation was cancelled because the active MetaMask account changed — switch back to the bound account and retry");
         throw new Error(abortReason);
       }
       if (requiredChainId !== undefined && activeChain !== requiredChainId) {
-        abort(`Wallet enrollment operation aborted because chain ${requiredChainId} is no longer active`);
+        abort(`The wallet operation was cancelled because MetaMask left chain ${requiredChainId} — switch back to that network and retry`);
         throw new Error(abortReason);
       }
     },

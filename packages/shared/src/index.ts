@@ -296,6 +296,8 @@ export interface ZkAuthVerifyChallengeResponse {
   payloadVersion: number;
   credentialEnvelope: EncryptedFactorEnvelope;
   expiresAt: string;
+  /** The API's clock; browsers derive timesteps from it instead of Date.now(). */
+  serverTime?: string;
 }
 
 /**
@@ -323,6 +325,8 @@ export interface ZkAuthRotateChallengeResponse {
   payloadVersion: number;
   credentialEnvelope: EncryptedFactorEnvelope;
   expiresAt: string;
+  /** The API's clock; browsers derive timesteps from it instead of Date.now(). */
+  serverTime?: string;
 }
 
 export type ZkAuthChallengeResponse =
@@ -497,6 +501,14 @@ export const RATE_LIMIT_MAX_REQUESTS = 300;
 export const PASSWORD_MIN_LENGTH = 8;
 export const ZK_MERKLE_TREE_DEPTH = 8;
 export const ZK_TOTP_TIMESTEPS = 256;
+/**
+ * How many 30-second steps a submitted zkAuth timestep may differ from the
+ * verifier's clock. Freshness comes from the single-use challenge nonce, not
+ * the timestep, so this window only absorbs device clock skew plus the time
+ * MetaMask prompts keep a flow open. The continuity-proof leaf window is NOT
+ * governed by this constant — that gate stays deliberately narrow.
+ */
+export const ZK_TOTP_SKEW_STEPS = 2;
 
 // ─── Custom Error Class ─────────────────────────────
 

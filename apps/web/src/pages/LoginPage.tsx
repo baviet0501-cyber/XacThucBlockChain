@@ -81,7 +81,7 @@ const defaultServices: IndependentLoginServices = {
   async decryptZkAuth(provider, account, challenge) {
     const payload = await decryptZkAuthEnvelope(provider, account, challenge.credentialEnvelope.ciphertext);
     if (payload.merkleRoot !== challenge.merkleRoot || payload.baseStep !== challenge.baseStep) {
-      throw new Error("Decrypted zkAuth payload does not match the selected factor");
+      throw new Error("This zkAuth factor changed while signing in — it may have rotated in another session. Start the sign-in again.");
     }
     return payload;
   },
@@ -196,7 +196,7 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
         } else {
           const payload = await runWithWallet(() => services.decryptZkAuth(authorization!.provider, authorization!.account, challenge));
           const generated = await runWithWallet(() => services.buildZkAuthProof(challenge, totp, payload.treeJson));
-          if (!generated) throw new Error("The authenticator code is invalid for this zkAuth tree.");
+          if (!generated) throw new Error("That code does not match the current time window — your phone's clock may be out of sync, or the code expired while MetaMask was open. Enter a fresh code and try again.");
           result = await runWithWallet(() => services.zkauthVerify({
             challengeId,
             factorId: selectedFactor.id,

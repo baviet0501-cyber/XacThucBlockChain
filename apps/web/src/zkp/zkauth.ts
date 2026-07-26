@@ -6,7 +6,9 @@
  */
 
 import { buildPoseidon } from "@zkauth/poseidon";
-import { generateTotp, currentTimestep } from "../crypto/totp";
+import { ZK_TOTP_SKEW_STEPS } from "@blockchain-mfa/shared";
+import { generateTotp } from "../crypto/totp";
+import { currentServerTimestep } from "../lib/serverClock";
 
 // ─── Constants ──────────────────────────────────────
 
@@ -190,7 +192,9 @@ export async function createZkAuthEpoch(
 /** Create a new secret and the first rotatable zkAuth epoch. */
 export async function createZkAuthEnrollment(): Promise<ZkAuthEnrollmentResult> {
   const totpSecret = createBase32Secret();
-  const epoch = await createZkAuthEpoch(totpSecret, currentTimestep(), 0);
+  // Anchored to the API's clock: the enroll route validates baseStep against
+  // its own time, so a skewed device clock must not pick the epoch's origin.
+  const epoch = await createZkAuthEpoch(totpSecret, currentServerTimestep(), 0);
   return {
     ...epoch,
     totpSecret,
@@ -304,9 +308,13 @@ export async function generateZkAuthProofFromTree(
   code: string,
   challenge: ZkAuthChallengeData
 ): Promise<ZkAuthProofResult | null> {
+  const steps = [challenge.timestep];
+  for (let offset = 1; offset <= ZK_TOTP_SKEW_STEPS; offset++) {
+    steps.push(challenge.timestep - offset, challenge.timestep + offset);
+  }
   return proveZkAuthLeaf(treeJson, code, {
     merkleRoot: challenge.merkleRoot,
     nonce: challenge.nonce,
-    steps: [challenge.timestep, challenge.timestep - 1, challenge.timestep + 1],
+    steps,
   });
 }

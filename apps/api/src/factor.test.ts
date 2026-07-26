@@ -511,6 +511,8 @@ describe("independent wallet-scoped ZK factors", () => {
 
     expect(response.status).toBe(200);
     expect(response.body.mfaRequired).toBe(false);
+    // Browsers derive zkAuth timesteps from this instead of their own clock.
+    expect(typeof response.body.serverTime).toBe("string");
   });
 
   it("confirms strict ZKPass enrollment against the bound wallet without a server registration write", async () => {

@@ -41,7 +41,7 @@ export async function verifyLoginWalletProof(args: {
     !binding || binding.userId !== args.userId || binding.status !== "active" ||
     binding.address !== proof.address || binding.chainId !== config.chainId
   ) {
-    throw new AppError("AUTH_004", 409, "Wallet binding does not match this factor login");
+    throw new AppError("AUTH_004", 409, "The connected MetaMask account is not the wallet this factor is bound to — switch accounts in MetaMask and try again");
   }
   return { jti: proof.jti };
 }

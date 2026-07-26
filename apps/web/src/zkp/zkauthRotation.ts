@@ -1,7 +1,9 @@
-import type {
-  ZkAuthRotateChallengeResponse,
-  ZkAuthRotationSubmitRequest,
+import {
+  ZK_TOTP_SKEW_STEPS,
+  type ZkAuthRotateChallengeResponse,
+  type ZkAuthRotationSubmitRequest,
 } from "@blockchain-mfa/shared";
+import { currentServerTimestep } from "../lib/serverClock";
 import {
   decryptZkAuthEnvelope,
   encryptedFactorEnvelope,
@@ -42,7 +44,7 @@ export async function createZkAuthRotationSubmission(input: {
     payload.baseStep !== input.challenge.currentBaseStep ||
     payload.epoch !== input.challenge.currentEpoch
   ) {
-    throw new Error("Decrypted zkAuth payload does not match the rotation challenge.");
+    throw new Error("This zkAuth factor was updated in another session while the rotation was in progress. Reload the page and try again.");
   }
 
   const { createZkAuthEpoch, proveZkAuthLeaf, proveZkAuthSampledLeaf } = await import("./zkauth");
@@ -71,8 +73,8 @@ export async function createZkAuthRotationSubmission(input: {
   if (!continuity) {
     throw new Error(
       input.challenge.continuityMode === "live"
-        ? "The authenticator code is invalid for the current zkAuth epoch."
-        : "Could not prove the currently enrolled zkAuth epoch. Unlock this factor with the bound MetaMask account, or revoke and re-enroll."
+        ? "Too much time passed between reading the code and finishing the MetaMask prompts, or this device's clock is out of sync. Enter the code currently showing and retry."
+        : "Could not prove the currently enrolled zkAuth epoch — unlock this factor with the bound MetaMask account, or it may have rotated in another session. If neither applies, revoke and re-enroll."
     );
   }
 
@@ -92,17 +94,21 @@ export async function createZkAuthRotationSubmission(input: {
     totpSecret: payload.totpSecret,
     epoch: epoch.epoch,
   }));
+  // Centered on the server clock at PROOF time, not the challenge's frozen
+  // timestep — the API accepts the same re-anchored window, so slow wallet
+  // prompts no longer invalidate a correct code.
+  const submitStep = currentServerTimestep();
+  const newEpochSteps = [submitStep];
+  for (let offset = 1; offset <= ZK_TOTP_SKEW_STEPS; offset++) {
+    newEpochSteps.push(submitStep - offset, submitStep + offset);
+  }
   const generated = await proveZkAuthLeaf(epoch.treeJson, input.token, {
     merkleRoot: epoch.merkleRoot,
     nonce: input.challenge.nonce,
-    steps: [
-      input.challenge.timestep,
-      input.challenge.timestep - 1,
-      input.challenge.timestep + 1,
-    ],
+    steps: newEpochSteps,
   });
   if (!generated) {
-    throw new Error("The authenticator code is invalid for the new zkAuth epoch.");
+    throw new Error("The code no longer matches the current time window — the MetaMask prompts may have taken too long, or this device's clock is out of sync. Enter the code currently showing and retry.");
   }
 
   // No chain write here: the registry holds the enrollment anchor, and the

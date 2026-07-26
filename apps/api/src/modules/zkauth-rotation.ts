@@ -5,6 +5,7 @@ import {
   AuthEventOutcome,
   FactorStatus,
   FactorType,
+  ZK_TOTP_SKEW_STEPS,
   ZK_TOTP_TIMESTEPS,
   type EncryptedFactorEnvelope,
   type ZkAuthLeafProofMode,
@@ -246,6 +247,7 @@ export async function createZkAuthRotationChallenge(input: {
       version: factor.credentialEnvelope.version as 1,
     },
     expiresAt: new Date(Date.now() + ROTATION_TTL_MS).toISOString(),
+    serverTime: new Date().toISOString(),
   };
 }
 
@@ -254,7 +256,7 @@ async function consumeRotationChallenge(
   req: RotationRequest
 ): Promise<StoredRotationChallenge> {
   const raw = await getStore().take(rotationKey(id));
-  if (!raw) throw new AppError("AUTH_007", 410, "zkAuth rotation challenge expired or consumed");
+  if (!raw) throw new AppError("AUTH_007", 410, "This rotation challenge expired or was already used — the wallet prompts likely took longer than five minutes. Start the rotation again");
   const challenge = JSON.parse(raw) as StoredRotationChallenge;
   const context = requestContext(req);
   if (challenge.id !== id || challenge.ipHash !== context.ipHash || challenge.userAgentHash !== context.userAgentHash) {
@@ -296,10 +298,14 @@ async function applyRotationForChallenge(challenge: StoredRotationChallenge, inp
     input.submission.newEpoch !== challenge.nextEpoch ||
     input.submission.newRoot === challenge.currentRoot
   ) {
-    throw new AppError("FACTOR_006", 409, "Invalid zkAuth epoch transition");
+    throw new AppError("FACTOR_006", 409, "This rotation challenge no longer matches the submitted epoch — start the rotation again");
   }
-  if (![challenge.timestep - 1, challenge.timestep, challenge.timestep + 1].includes(input.submission.timestep)) {
-    throw new AppError("FACTOR_005", 401, "zkAuth rotation proof timestep is outside the challenge window");
+  // Anchored to the verifier's clock at SUBMIT time, not the moment the
+  // challenge was created: freshness comes from the single-use nonce, so the
+  // timestep only has to absorb device clock skew plus however long the
+  // MetaMask prompts kept the flow open.
+  if (Math.abs(input.submission.timestep - currentZkAuthTimestep()) > ZK_TOTP_SKEW_STEPS) {
+    throw new AppError("FACTOR_005", 401, "Too much time passed between reading the code and submitting this rotation — enter the code currently showing and retry");
   }
 
   // Continuity gate. The epoch proof below is taken against a root the caller
@@ -368,12 +374,12 @@ async function applyRotationForChallenge(challenge: StoredRotationChallenge, inp
     factor.merkleRoot !== challenge.currentRoot || factor.zkAuthBaseStep !== challenge.currentBaseStep ||
     (factor.zkAuthEpoch ?? 0) !== challenge.currentEpoch || (factor.zkAuthPayloadVersion ?? 1) !== 2
   ) {
-    throw new AppError("FACTOR_003", 409, "zkAuth factor changed during rotation");
+    throw new AppError("FACTOR_003", 409, "This zkAuth factor changed while the rotation was in progress — likely rotated in another session. Reload and try again");
   }
   // Rotating back onto the root still inside its grace window would resurrect an
   // epoch the user is in the middle of retiring.
   if (factor.zkAuthPreviousRoot === input.submission.newRoot) {
-    throw new AppError("FACTOR_006", 409, "Invalid zkAuth epoch transition");
+    throw new AppError("FACTOR_006", 409, "This epoch was already rotated away in another session — sign in again to use the current epoch");
   }
 
   const previousRootValidUntil = new Date(Date.now() + PREVIOUS_ROOT_GRACE_MS);

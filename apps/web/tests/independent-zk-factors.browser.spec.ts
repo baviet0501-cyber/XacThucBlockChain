@@ -142,6 +142,72 @@ test("Security blocks re-enrollment until a legacy factor is revoked", async ({ 
   await expect(page.getByRole("button", { name: "ZKPass", exact: true })).toBeDisabled();
 });
 
+test("the api client adopts the server clock from any response that carries it", async ({ page }) => {
+  await page.route("**/v1/factors", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({
+      factors: [],
+      mfaRequired: false,
+      serverTime: new Date(Date.now() + 90_000).toISOString(),
+    }),
+  }));
+  await page.goto("/");
+
+  const result = await page.evaluate(async () => {
+    const { factorApi } = await import("/src/api.ts");
+    const clock = await import("/src/lib/serverClock.ts");
+    await factorApi.list();
+    return {
+      skewMs: clock.serverSkewMs(),
+      serverStep: clock.currentServerTimestep(),
+      localStep: Math.floor(Date.now() / 30_000),
+    };
+  });
+
+  expect(result.skewMs).toBeGreaterThan(85_000);
+  expect(result.skewMs).toBeLessThan(95_000);
+  const stepAhead = result.serverStep - result.localStep;
+  expect(stepAhead).toBeGreaterThanOrEqual(2);
+  expect(stepAhead).toBeLessThanOrEqual(3);
+});
+
+test("the Extend zkAuth control surfaces on its own as the epoch nears expiry", async ({ page }) => {
+  await page.clock.install();
+  const expiresAt = new Date(Date.now() + 16 * 60_000).toISOString();
+  await page.route("**/v1/factors", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({
+      factors: [{
+        id: "factor-1",
+        type: "zk_totp",
+        status: "active",
+        label: "zkAuth-300",
+        walletBound: true,
+        confirmedAt: null,
+        createdAt: "2026-07-11T00:00:00.000Z",
+        zkAuthEpoch: 1,
+        zkAuthBaseStep: 100,
+        zkAuthExpiresAt: expiresAt,
+        zkAuthPayloadVersion: 2,
+      }],
+      mfaRequired: true,
+    }),
+  }));
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx")).mountSecurity());
+
+  await expect(page.getByText(/expires in 1[56]m/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Extend zkAuth" })).toHaveCount(0);
+
+  // Two minutes later the epoch is inside the 15-minute window; without the
+  // 1-second tick the page would never re-evaluate the gate on its own.
+  await page.clock.fastForward("02:00");
+  await expect(page.getByRole("button", { name: "Extend zkAuth" })).toBeVisible();
+  await expect(page.getByText(/expires in 1[34]m/)).toBeVisible();
+});
+
 test("active enrollment routes show status instead of enrollment controls", async ({ page }) => {
   await page.goto("/");
   await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx"))

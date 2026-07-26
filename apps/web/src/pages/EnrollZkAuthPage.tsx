@@ -87,10 +87,13 @@ const defaultServices: EnrollZkAuthServices = {
   enroll: zkauthApi.enroll,
   async buildProof(artifacts, token, nonce) {
     const zkauth = await import("../zkp/zkauth");
+    const { currentServerTimestep } = await import("../lib/serverClock");
     return zkauth.generateZkAuthProofFromTree(artifacts.treeJson, token, {
       merkleRoot: artifacts.merkleRoot,
       nonce,
-      timestep: Math.floor(Date.now() / 30_000),
+      // The API verifies against its own clock, so the candidate step must
+      // come from server time — a skewed device clock broke confirmation here.
+      timestep: currentServerTimestep(),
     });
   },
   confirm: zkauthApi.confirm,
@@ -170,7 +173,7 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
         setConfirmation(currentConfirmation);
       }
       const generated = await services.buildProof(artifacts, token, currentConfirmation.nonce);
-      if (!generated) throw new Error("The authenticator code is invalid for this zkAuth tree.");
+      if (!generated) throw new Error("That code does not match the current 30-second window. Check that your phone's clock is set automatically, wait for a fresh code, and confirm again — your enrollment is still saved.");
       const confirmed = await services.confirm({ factorId: currentConfirmation.factorId, timestep: generated.timestep, proof: generated.proof });
       setToken("");
       disposeOperation();

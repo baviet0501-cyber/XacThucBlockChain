@@ -41,6 +41,8 @@ import type {
   ZkProofData,
 } from "@blockchain-mfa/shared";
 
+import { noteServerTime } from "./lib/serverClock";
+
 const BASE_URL = "/v1";
 let accessToken: string | null = null;
 
@@ -72,6 +74,7 @@ async function request<T>(
   });
 
   const data = await res.json();
+  noteServerTime((data as { serverTime?: unknown })?.serverTime);
 
   if (!res.ok) {
     // If 401, try refresh
@@ -86,6 +89,7 @@ async function request<T>(
           credentials: "same-origin",
         });
         const retryData = await retryRes.json();
+        noteServerTime((retryData as { serverTime?: unknown })?.serverTime);
         if (retryRes.ok) return retryData;
         throw { status: retryRes.status, ...retryData };
       }
@@ -183,7 +187,7 @@ export const walletProofApi = {
 
 export const factorApi = {
   list: () =>
-    request<{ factors: FactorInfo[]; mfaRequired: boolean }>("/factors"),
+    request<{ factors: FactorInfo[]; mfaRequired: boolean; serverTime?: string }>("/factors"),
 
   enrollmentMetadata: () =>
     request<EnrollmentMetadataResponse>("/factors/enrollment/metadata"),

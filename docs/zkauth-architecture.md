@@ -218,6 +218,14 @@ Cổng này chạy **trước** proof của epoch mới, và vì rotation không
 
 Ranh giới mô hình đe dọa: kẻ tấn công có **khóa riêng của ví** thì đã sở hữu factor dưới mọi thiết kế trong repo này, vì envelope được mã hóa bằng chính khóa đó. Thứ mà cổng này chặn được — và trước đây không chặn — là: **mật khẩu cộng một chữ ký SIWE bị phishing, không có `eth_decrypt` và không có khóa ví.** Ràng buộc rotation vào chính TOTP secret đòi thêm public signal `secretCommitment` trong mạch, tức phải setup lại ceremony và bắt mọi người dùng đăng ký lại; xem chương hướng phát triển.
 
+### 6.5 Đồng hồ và cửa sổ chấp nhận
+
+Ba đồng hồ tham gia một lần xác thực zkAuth: điện thoại chạy Authenticator, browser, và API. Chỉ đồng hồ API là chuẩn:
+
+- API công bố `serverTime` trong response của `GET /factors`, `POST /zkauth/challenge` và `rotation/prepare`. Browser giữ một độ lệch (`serverSkewMs`) và **mọi timestep phía client đều dẫn xuất từ giờ server** — kể cả `baseStep` lúc enroll và timestep lúc confirm. Đồng hồ máy lệch không còn biến mã đúng thành "mã không hợp lệ".
+- Cửa sổ chấp nhận timestep của login verify và rotation submit được **neo theo giờ server tại thời điểm submit**, rộng `±ZK_TOTP_SKEW_STEPS` (= 2 bước ≈ ±60 giây) — không còn đóng băng tại thời điểm phát challenge, nên ký SIWE hay giải mã envelope chậm 1–2 phút không làm hỏng flow. Điều này an toàn vì **tính tươi mới do nonce dùng-một-lần của challenge bảo đảm, không phải do timestep**; timestep chỉ phải hấp thụ lệch đồng hồ và thời gian MetaMask mở prompt.
+- Cửa sổ **continuity proof không thuộc phạm vi hằng số skew này**: chế độ live chấp nhận đúng `continuityStep ± 1`, chế độ sampled chấp nhận đúng một lá server chỉ định. Đây là cổng chứng minh sở hữu, cố ý hẹp.
+
 ## 7. Trạng thái triển khai
 
 | Khả năng | Trạng thái hiện tại |

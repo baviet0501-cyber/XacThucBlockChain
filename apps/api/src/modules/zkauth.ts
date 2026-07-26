@@ -4,7 +4,7 @@ import { prisma } from "../db/prisma.js";
 import { wrap } from "../middleware/async.js";
 import { sha256Hex } from "../security.js";
 import { getStore } from "../store.js";
-import { AppError, ChallengeStatus, FactorType, FactorStatus } from "@blockchain-mfa/shared";
+import { AppError, ChallengeStatus, FactorType, FactorStatus, ZK_TOTP_SKEW_STEPS } from "@blockchain-mfa/shared";
 import { createZkAuthChallenge } from "../zkp/zkauth.js";
 import { normalizeZkAuthPublicSignals, verifyZkAuthGroth16Proof } from "../zkp/zkauth-proof.js";
 import { beginMfaProofAttempt, completeMfaChallenge } from "./mfa-completion.js";
@@ -12,6 +12,7 @@ import { burnLoginWalletProof, verifyLoginWalletProof } from "./mfa-wallet.js";
 import {
   applyZkAuthRotation,
   createZkAuthRotationChallenge,
+  currentZkAuthTimestep,
   isZkAuthExpired,
 } from "./zkauth-rotation.js";
 
@@ -150,6 +151,7 @@ export function registerZkAuthRoutes(router: Router): Router {
           version: factor.credentialEnvelope.version,
         },
         expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+        serverTime: new Date().toISOString(),
       });
     })
   );
@@ -173,7 +175,7 @@ export function registerZkAuthRoutes(router: Router): Router {
         throw new AppError("AUTH_007", 410, "Challenge expired or not found");
       }
 
-      const { nonce, timestep: challengeStep, merkleRoot, factorId: cachedFactorId } = JSON.parse(challengeData);
+      const { nonce, merkleRoot, factorId: cachedFactorId } = JSON.parse(challengeData);
       if (cachedFactorId !== factorId) {
         throw new AppError("FACTOR_003", 403, "Challenge factor mismatch");
       }
@@ -181,8 +183,11 @@ export function registerZkAuthRoutes(router: Router): Router {
       if (!signals || signals.nonce !== nonce || Number(signals.timestep) !== timestep) {
         throw new AppError("FACTOR_005", 401, "zkAuth proof challenge mismatch");
       }
-      if (![challengeStep - 1, challengeStep, challengeStep + 1].includes(timestep)) {
-        throw new AppError("FACTOR_005", 401, "zkAuth proof timestep is outside challenge window");
+      // Anchored to the verifier's clock at submit time rather than the moment
+      // the challenge was issued — the single-use nonce carries freshness, so
+      // this window only absorbs clock skew and slow wallet prompts.
+      if (Math.abs(timestep - currentZkAuthTimestep()) > ZK_TOTP_SKEW_STEPS) {
+        throw new AppError("FACTOR_005", 401, "The sign-in took longer than this code window — enter the code currently showing and try again");
       }
 
       const factor = await prisma.factor.findUnique({ where: { id: factorId } });
@@ -194,7 +199,7 @@ export function registerZkAuthRoutes(router: Router): Router {
         factor.zkAuthPreviousValidUntil > new Date()
       );
       if (!factor || !factor.merkleRoot || (!acceptsCurrentRoot && !acceptsPreviousRoot)) {
-        throw new AppError("FACTOR_003", 403, "Invalid factor root");
+        throw new AppError("FACTOR_003", 403, "This zkAuth epoch has been replaced by a newer one — start the sign-in again to use the current epoch");
       }
 
       const isValid = await verifyZkAuthGroth16Proof(proof, merkleRoot, timestep, nonce);

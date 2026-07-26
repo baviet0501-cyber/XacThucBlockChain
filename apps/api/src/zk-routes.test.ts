@@ -448,6 +448,107 @@ describe("independent ZK factor completion", () => {
     expect(verifyZKPassProof).not.toHaveBeenCalled();
   });
 
+  it("anchors the login timestep window to the clock at submit, not the challenge snapshot", async () => {
+    const issued = await issueZkAuthChallenge();
+    expect(typeof issued.body.serverTime).toBe("string");
+
+    // Three steps in the past can only drift further from "now", so this stays
+    // deterministic even if a 30-second boundary passes mid-test.
+    const tooFar = Math.floor(Date.now() / 30_000) - 3;
+    const rejected = await request(app)
+      .post("/v1/zkauth/verify")
+      .set("User-Agent", userAgent)
+      .send({
+        challengeId,
+        factorId: zkauthFactorId,
+        timestep: tooFar,
+        proof: { ...proof, pub_signals: ["nullifier", "root", String(tooFar), issued.body.nonce] },
+      });
+    expect(rejected.status).toBe(401);
+    expect(rejected.body.error?.code ?? rejected.body.code).toBe("FACTOR_005");
+    expect(prisma.session.create).not.toHaveBeenCalled();
+
+    // Two steps ahead was rejected by the old frozen challenge-time window; the
+    // re-anchored window accepts it because freshness lives in the nonce.
+    const skewed = Math.floor(Date.now() / 30_000) + 2;
+    const accepted = await request(app)
+      .post("/v1/zkauth/verify")
+      .set("User-Agent", userAgent)
+      .send({
+        challengeId,
+        factorId: zkauthFactorId,
+        timestep: skewed,
+        proof: { ...proof, pub_signals: ["nullifier", "root", String(skewed), issued.body.nonce] },
+      });
+    expect(accepted.status).toBe(200);
+    expect(accepted.body.status).toBe("authenticated");
+  });
+
+  it("accepts a rotation submitted two steps after its challenge was issued", async () => {
+    factors[zkauthFactorId].zkAuthBaseStep = Math.floor(Date.now() / 30_000) - 256;
+    await passwordLogin();
+    const issued = await request(app)
+      .post("/v1/zkauth/challenge")
+      .set("User-Agent", userAgent)
+      .send({ challengeId, factorId: zkauthFactorId, walletProofToken: await loginWalletProof() });
+    expect(issued.status).toBe(200);
+    expect(issued.body.mode).toBe("rotate");
+    expect(typeof issued.body.serverTime).toBe("string");
+
+    const submitStep = Math.floor(Date.now() / 30_000) + 2;
+    const rotated = await request(app)
+      .post("/v1/zkauth/rotate-and-verify")
+      .set("User-Agent", userAgent)
+      .send({
+        challengeId,
+        factorId: zkauthFactorId,
+        rotationChallengeId: issued.body.rotationChallengeId,
+        newRoot: "new-root",
+        newBaseStep: issued.body.nextBaseStep,
+        newEpoch: issued.body.nextEpoch,
+        timestep: submitStep,
+        proof: { ...proof, pub_signals: ["nullifier", "new-root", String(submitStep), issued.body.nonce] },
+        continuityProof: { ...proof, pub_signals: ["nullifier", "root", String(issued.body.continuityStep), issued.body.nonce] },
+        credentialEnvelope: encryptedEnvelope,
+      });
+
+    expect(rotated.status).toBe(200);
+    expect(rotated.body.status).toBe("authenticated");
+    expect(factors[zkauthFactorId].merkleRoot).toBe("new-root");
+  });
+
+  it("rejects a rotation whose timestep has fallen outside the submit-time window", async () => {
+    factors[zkauthFactorId].zkAuthBaseStep = Math.floor(Date.now() / 30_000) - 256;
+    await passwordLogin();
+    const issued = await request(app)
+      .post("/v1/zkauth/challenge")
+      .set("User-Agent", userAgent)
+      .send({ challengeId, factorId: zkauthFactorId, walletProofToken: await loginWalletProof() });
+    expect(issued.status).toBe(200);
+
+    const staleStep = Math.floor(Date.now() / 30_000) - 3;
+    const rejected = await request(app)
+      .post("/v1/zkauth/rotate-and-verify")
+      .set("User-Agent", userAgent)
+      .send({
+        challengeId,
+        factorId: zkauthFactorId,
+        rotationChallengeId: issued.body.rotationChallengeId,
+        newRoot: "new-root",
+        newBaseStep: issued.body.nextBaseStep,
+        newEpoch: issued.body.nextEpoch,
+        timestep: staleStep,
+        proof: { ...proof, pub_signals: ["nullifier", "new-root", String(staleStep), issued.body.nonce] },
+        continuityProof: { ...proof, pub_signals: ["nullifier", "root", String(issued.body.continuityStep), issued.body.nonce] },
+        credentialEnvelope: encryptedEnvelope,
+      });
+
+    expect(rejected.status).toBe(401);
+    expect(rejected.body.error?.code ?? rejected.body.code).toBe("FACTOR_005");
+    expect(factors[zkauthFactorId].merkleRoot).toBe("root");
+    expect(prisma.session.create).not.toHaveBeenCalled();
+  });
+
   it("rotates an expired zkAuth epoch before creating the login session and rejects replay", async () => {
     factors[zkauthFactorId].zkAuthBaseStep = Math.floor(Date.now() / 30_000) - 256;
     await passwordLogin();

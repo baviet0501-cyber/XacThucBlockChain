@@ -17,7 +17,7 @@ import { getStore } from "../store.js";
 import { verifyWalletProof, walletProofStoreKey } from "../wallet-tokens.js";
 import { generateNonce, verifyZKPassProof } from "../zkp/passwordless.js";
 import { verifyZkAuthGroth16Proof } from "../zkp/zkauth-proof.js";
-import { AppError, FactorType, FactorStatus, ZK_TOTP_TIMESTEPS } from "@blockchain-mfa/shared";
+import { AppError, FactorType, FactorStatus, ZK_TOTP_SKEW_STEPS, ZK_TOTP_TIMESTEPS } from "@blockchain-mfa/shared";
 import { parseEncryptedFactorEnvelope } from "../factor-envelope.js";
 import {
   confirmWalletScopedTransaction,
@@ -132,8 +132,12 @@ function canonicalizeUid(uid: string): string {
 
 function validateZkAuthBaseStep(baseStep: number): void {
   const now = currentTimestep();
-  if (baseStep > now + 1 || baseStep + ZK_TOTP_TIMESTEPS <= now - 1) {
-    throw new AppError("FACTOR_006", 400, "Invalid zkAuth baseStep");
+  if (baseStep > now + ZK_TOTP_SKEW_STEPS || baseStep + ZK_TOTP_TIMESTEPS <= now - ZK_TOTP_SKEW_STEPS) {
+    throw new AppError(
+      "FACTOR_006",
+      400,
+      "This device's clock is more than a minute out of sync with the server — enable automatic time and restart enrollment"
+    );
   }
 }
 
@@ -232,7 +236,7 @@ async function requireWalletProofForFactor(
   const existing = await prisma.walletBinding.findUnique({ where: { userId } });
   if (existing) {
     if (existing.address.toLowerCase() !== proof.address.toLowerCase()) {
-      throw new AppError("AUTH_004", 409, "Wallet address must match the existing binding");
+      throw new AppError("AUTH_004", 409, "The connected MetaMask account is not the wallet this account is bound to — switch accounts in MetaMask and retry");
     }
     if (existing.status !== "active") {
       throw new AppError("AUTH_004", 409, "Wallet binding is not active");
@@ -378,6 +382,7 @@ export function registerFactorRoutes(router: Router): Router {
             : {}),
         })),
         mfaRequired: factors.some(isCurrentWalletBoundZkFactor),
+        serverTime: new Date().toISOString(),
       });
     })
   );
