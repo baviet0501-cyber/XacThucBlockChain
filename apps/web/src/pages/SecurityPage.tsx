@@ -17,12 +17,14 @@ import {
   CardDescription,
 } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
+import { Input } from "../components/ui/Input";
 import { Badge } from "../components/ui/Badge";
 import { EmptyState } from "../components/ui/EmptyState";
 import { Skeleton } from "../components/ui/Skeleton";
 import { toast } from "../components/ui/Toast";
-import { factorApi } from "../api";
-import { authorizeWallet, injectedMetaMask } from "../wallet/mfaFlow";
+import { factorApi, zkauthApi } from "../api";
+import { authorizeWallet, injectedMetaMask, revokeZkAuthRootOnChain } from "../wallet/mfaFlow";
+import { createZkAuthRotationSubmission } from "../zkp/zkauthRotation";
 import type { FactorInfo } from "@blockchain-mfa/shared";
 import { useI18n } from "../hooks/useI18n";
 import type { LocaleKey } from "../i18n/en";
@@ -35,6 +37,9 @@ export function SecurityPage() {
   const [factors, setFactors] = useState<FactorInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [revoking, setRevoking] = useState<string | null>(null);
+  const [rotating, setRotating] = useState<string | null>(null);
+  const [cleaning, setCleaning] = useState<string | null>(null);
+  const [rotationTokens, setRotationTokens] = useState<Record<string, string>>({});
 
   const fetchFactors = async () => {
     try {
@@ -81,6 +86,94 @@ export function SecurityPage() {
       setRevoking(null);
     }
   };
+
+  const withWalletOperation = async <T,>(
+    setLoading: (id: string | null) => void,
+    factorId: string,
+    work: (ctx: {
+      metadata: Awaited<ReturnType<typeof factorApi.enrollmentMetadata>>;
+      authorization: Awaited<ReturnType<typeof authorizeWallet>>;
+      runWithWallet: <R>(fn: () => Promise<R>) => Promise<R>;
+    }) => Promise<T>,
+    opts: { errorFallback: string; success: string },
+  ): Promise<T | undefined> => {
+    setLoading(factorId);
+    let operation: Awaited<ReturnType<typeof authorizeWallet>>["operation"] | undefined;
+    try {
+      const metadata = await factorApi.enrollmentMetadata();
+      const authorization = await authorizeWallet(injectedMetaMask(), "rotate", metadata.chainId);
+      operation = authorization.operation;
+      const runWithWallet = <R,>(fn: () => Promise<R>) => operation?.run(fn) ?? fn();
+      const result = await work({ metadata, authorization, runWithWallet });
+      toast(opts.success, "success");
+      await fetchFactors();
+      return result;
+    } catch (err: any) {
+      toast(err.error || err.message || opts.errorFallback, "error");
+      return undefined;
+    } finally {
+      operation?.dispose();
+      setLoading(null);
+    }
+  };
+
+  const handleCleanup = async (factor: FactorInfo) => {
+    if (!factor.zkAuthPreviousRoot || !factor.zkAuthPreviousValidUntil) return;
+    if (new Date(factor.zkAuthPreviousValidUntil).getTime() > Date.now()) {
+      toast("The previous root is still inside its grace period.", "error");
+      return;
+    }
+
+    await withWalletOperation(setCleaning, factor.id, async ({ metadata, authorization, runWithWallet }) => {
+      const chainTxHash = await runWithWallet(() => revokeZkAuthRootOnChain(
+        authorization.provider,
+        authorization.account,
+        metadata,
+        factor.zkAuthPreviousRoot!,
+        authorization.operation
+      ));
+      await runWithWallet(() => zkauthApi.cleanupPreviousRoot({
+        factorId: factor.id,
+        walletProofToken: authorization.walletProofToken,
+        ...(chainTxHash ? { chainTxHash } : {}),
+      }));
+    }, {
+      success: "The previous zkAuth root was revoked and cleared.",
+      errorFallback: "Previous root cleanup failed",
+    });
+  };
+
+  const handleRotate = async (factor: FactorInfo) => {
+    const token = rotationTokens[factor.id] ?? "";
+    if (!/^\d{6}$/.test(token)) {
+      toast("Enter a six-digit authenticator code.", "error");
+      return;
+    }
+
+    await withWalletOperation(setRotating, factor.id, async ({ authorization, runWithWallet }) => {
+      const challenge = await runWithWallet(() => zkauthApi.prepareRotation({
+        factorId: factor.id,
+        walletProofToken: authorization.walletProofToken,
+      }));
+      const submission = await runWithWallet(() => createZkAuthRotationSubmission({
+        authorization,
+        factorId: factor.id,
+        challenge,
+        token,
+      }));
+      await runWithWallet(() => zkauthApi.submitRotation(submission));
+      setRotationTokens((current) => ({ ...current, [factor.id]: "" }));
+    }, {
+      success: "zkAuth was extended with a new on-chain root.",
+      errorFallback: "zkAuth rotation failed",
+    });
+  };
+
+  const rotationDue = (factor: FactorInfo) =>
+    factor.type === "zk_totp" &&
+    factor.status === "active" &&
+    Boolean(factor.zkAuthExpiresAt) &&
+    new Date(factor.zkAuthExpiresAt!).getTime() <= Date.now() + 15 * 60_000;
 
   const getFactorIcon = (type: string) => {
     switch (type) {
@@ -321,6 +414,23 @@ export function SecurityPage() {
                         {t(getStatusHintKey(f.status)!)}
                       </p>
                     )}
+                    {f.type === "zk_totp" && f.zkAuthBaseStep !== undefined && (
+                      <p className="mt-1 text-micro text-text-subtle">
+                        Epoch {f.zkAuthEpoch ?? 0} · expires {f.zkAuthExpiresAt
+                          ? new Date(f.zkAuthExpiresAt).toLocaleString()
+                          : "unknown"}
+                      </p>
+                    )}
+                    {f.type === "zk_totp" && f.zkAuthPayloadVersion === 1 && (
+                      <p className="mt-1 text-micro text-danger-600">
+                        This legacy factor must be revoked and enrolled once more before continuous rotation is available.
+                      </p>
+                    )}
+                    {f.zkAuthPreviousRootPendingCleanup && (
+                      <p className="mt-1 text-micro text-accent-yellow-600">
+                        The previous on-chain root is awaiting cleanup; application challenges no longer use it after the grace period.
+                      </p>
+                    )}
                     {f.confirmedAt && (
                       <p className="mt-1 text-micro text-text-subtle">
                         {t("security.confirmedOn", {
@@ -332,15 +442,53 @@ export function SecurityPage() {
                 </div>
 
                 {f.status === "active" && (
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    loading={revoking === f.id}
-                    onClick={() => handleRevoke(f.id)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    {t("security.revoke")}
-                  </Button>
+                  <div className="flex min-w-44 flex-col items-end gap-2">
+                    {f.zkAuthPreviousRootPendingCleanup &&
+                      f.zkAuthPreviousValidUntil &&
+                      new Date(f.zkAuthPreviousValidUntil).getTime() <= Date.now() && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          className="w-44"
+                          loading={cleaning === f.id}
+                          onClick={() => void handleCleanup(f)}
+                        >
+                          Clean previous root
+                        </Button>
+                      )}
+                    {rotationDue(f) && f.zkAuthPayloadVersion === 2 && (
+                      <div className="w-44 space-y-2">
+                        <Input
+                          label="Authenticator code"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={rotationTokens[f.id] ?? ""}
+                          onChange={(event) => setRotationTokens((current) => ({
+                            ...current,
+                            [f.id]: event.target.value.replace(/\D/g, "").slice(0, 6),
+                          }))}
+                        />
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          className="w-full"
+                          loading={rotating === f.id}
+                          onClick={() => void handleRotate(f)}
+                        >
+                          Extend zkAuth
+                        </Button>
+                      </div>
+                    )}
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      loading={revoking === f.id}
+                      onClick={() => handleRevoke(f.id)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      {t("security.revoke")}
+                    </Button>
+                  </div>
                 )}
               </div>
             ))}

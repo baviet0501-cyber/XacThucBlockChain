@@ -112,10 +112,17 @@ model Factor {
   chainTxHash      String?
 
   // zkAuth
-  merkleRoot     String?
-  zkAuthBaseStep Int?
-  treeStorageUri String?
-  lastUsedStep   Int?
+  merkleRoot                  String?
+  zkAuthBaseStep              Int?
+  zkAuthEpoch                 Int?
+  zkAuthPayloadVersion        Int?
+  zkAuthPreviousRoot          String?
+  zkAuthPreviousBaseStep      Int?
+  zkAuthPreviousEpoch         Int?
+  zkAuthPreviousValidUntil    DateTime?
+  zkAuthRotationTxHash        String?
+  treeStorageUri              String?
+  lastUsedStep                Int?
 
   // Metadata
   confirmedAt   DateTime?

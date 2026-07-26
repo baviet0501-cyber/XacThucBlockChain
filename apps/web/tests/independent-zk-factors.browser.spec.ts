@@ -35,6 +35,23 @@ test("a factor picker verifies zkAuth without invoking ZKPass", async ({ page })
   ]);
 });
 
+test("an expired zkAuth epoch rotates before issuing the login session", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx")).mountLogin("expired"));
+
+  await page.getByLabel("Email").fill("user@example.test");
+  await page.getByLabel("Password").fill("SecurePass123");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByLabel("Authenticator code").fill("123456");
+  await page.getByRole("button", { name: "Verify with zkAuth" }).click();
+
+  const calls = await page.evaluate(() => window.__independentZkHarness!.calls);
+  expect(calls).toEqual([
+    "wallet:login", "zkauth.challenge", "zkauth.rotation",
+    "zkauth.rotate-verify", "wallet.dispose", "onLogin",
+  ]);
+});
+
 test("a single active factor presents only that protocol", async ({ page }) => {
   await page.goto("/");
   await page.evaluate(async () => (await import("/tests/independent-zk-factors-harness.tsx")).mountLogin("zkpass"));

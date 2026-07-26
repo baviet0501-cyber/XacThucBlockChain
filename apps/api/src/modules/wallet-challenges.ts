@@ -18,7 +18,7 @@ const CHALLENGE_TTL_MS = 5 * 60_000;
 const CHALLENGE_KEY_PREFIX = "wallet:challenge:";
 
 const createSchema = z.discriminatedUnion("purpose", [
-  z.object({ address: z.string(), purpose: z.enum(["enroll", "revoke"]) }).strict(),
+  z.object({ address: z.string(), purpose: z.enum(["enroll", "revoke", "rotate"]) }).strict(),
   z.object({ address: z.string(), purpose: z.literal("login"), mfaChallengeId: z.string().uuid() }).strict(),
 ]);
 
@@ -146,7 +146,7 @@ async function resolveChallengeUser(
   if (binding && binding.address !== address) {
     throw new AppError("AUTH_004", 409, "Wallet address must match the existing binding");
   }
-  if (input.purpose === "revoke" && (!binding || binding.status !== "active")) {
+  if (input.purpose !== "enroll" && (!binding || binding.status !== "active")) {
     throw new AppError("AUTH_004", 409, "Active wallet binding not found");
   }
   return { userId };

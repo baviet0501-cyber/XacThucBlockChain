@@ -2,7 +2,7 @@ import jwt, { type SignOptions } from "jsonwebtoken";
 import { config } from "./config.js";
 import { randomId } from "./security.js";
 
-export type WalletChallengePurpose = "enroll" | "revoke" | "login";
+export type WalletChallengePurpose = "enroll" | "revoke" | "rotate" | "login";
 
 export interface WalletProofPayload {
   scope: "wallet:proof";

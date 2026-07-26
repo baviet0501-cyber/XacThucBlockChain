@@ -65,6 +65,12 @@ export const ErrorCodes = {
   FACTOR_006: "Invalid Merkle proof",
   FACTOR_007: "Circuit version not supported",
   FACTOR_008: "Active factor already exists — revoke it first",
+  FACTOR_009: "zkAuth epoch continuity proof failed",
+  FACTOR_010: "Legacy zkAuth factor requires re-enrollment",
+
+  // Recovery
+  RECOVERY_001: "Invalid or exhausted recovery code",
+  RECOVERY_002: "Recovery codes are not available",
 
   // ZK
   ZK_001: "Proving key not found",
@@ -104,6 +110,13 @@ export interface FactorInfo {
   walletBound: boolean;
   confirmedAt: string | null;
   createdAt: string;
+  zkAuthEpoch?: number;
+  zkAuthBaseStep?: number;
+  zkAuthExpiresAt?: string;
+  zkAuthPayloadVersion?: number;
+  zkAuthPreviousRootPendingCleanup?: boolean;
+  zkAuthPreviousRoot?: string;
+  zkAuthPreviousValidUntil?: string;
 }
 
 export interface ZkProofData {
@@ -239,6 +252,7 @@ export interface ZkPassEnrollmentChallengeResponse {
 export interface ZkAuthEnrollRequest {
   merkleRoot: string;
   baseStep: number;
+  payloadVersion: 2;
   circuitVersion: string;
   verifierAddress?: string;
   walletProofToken: string;
@@ -275,13 +289,79 @@ export interface ZkPassChallengeResponse {
   expiresAt: string;
 }
 
-export interface ZkAuthChallengeResponse {
+export interface ZkAuthVerifyChallengeResponse {
+  mode: "verify";
   nonce: string;
   timestep: number;
   merkleRoot: string;
   baseStep: number;
+  epoch: number;
+  payloadVersion: number;
   credentialEnvelope: EncryptedFactorEnvelope;
   expiresAt: string;
+}
+
+export interface ZkAuthRotateChallengeResponse {
+  mode: "rotate";
+  rotationChallengeId: string;
+  nonce: string;
+  timestep: number;
+  currentRoot: string;
+  currentBaseStep: number;
+  currentEpoch: number;
+  nextBaseStep: number;
+  nextEpoch: number;
+  payloadVersion: number;
+  credentialEnvelope: EncryptedFactorEnvelope;
+  enrollmentMetadata: EnrollmentMetadataResponse;
+  expiresAt: string;
+}
+
+export type ZkAuthChallengeResponse =
+  | ZkAuthVerifyChallengeResponse
+  | ZkAuthRotateChallengeResponse;
+
+export interface ZkAuthRotationPrepareRequest {
+  factorId: string;
+  walletProofToken: string;
+}
+
+export type ZkAuthRotationPrepareResponse = ZkAuthRotateChallengeResponse;
+
+export interface ZkAuthRotationSubmitRequest {
+  factorId: string;
+  rotationChallengeId: string;
+  newRoot: string;
+  newBaseStep: number;
+  newEpoch: number;
+  timestep: number;
+  proof: ZkProofData;
+  credentialEnvelope: EncryptedFactorEnvelope;
+  chainTxHash?: string;
+}
+
+export interface ZkAuthRotationResponse {
+  status: "rotated";
+  factorId: string;
+  merkleRoot: string;
+  baseStep: number;
+  epoch: number;
+  previousRootValidUntil: string;
+}
+
+export interface ZkAuthLoginRotationRequest extends ZkAuthRotationSubmitRequest {
+  challengeId: string;
+}
+
+export interface ZkAuthRotationCleanupRequest {
+  factorId: string;
+  walletProofToken: string;
+  chainTxHash?: string;
+}
+
+export interface ZkAuthRotationCleanupResponse {
+  status: "previous_root_cleaned";
+  factorId: string;
 }
 
 export interface FactorAuthenticationResponse {
@@ -308,10 +388,10 @@ export interface ZkAuthChallengeRequest {
   walletProofToken: string;
 }
 
-export type WalletChallengePurpose = "enroll" | "revoke" | "login";
+export type WalletChallengePurpose = "enroll" | "revoke" | "rotate" | "login";
 
 export type WalletChallengeRequest =
-  | { address: string; purpose: "enroll" | "revoke" }
+  | { address: string; purpose: "enroll" | "revoke" | "rotate" }
   | { address: string; purpose: "login"; mfaChallengeId: string };
 
 export interface WalletChallengeResponse {

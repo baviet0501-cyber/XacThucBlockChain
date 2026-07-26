@@ -1,8 +1,8 @@
 /**
  * zkAuth browser-side service.
  * Generates TOTP Merkle trees and Groth16 proofs in the browser. The TOTP
- * secret is only used to create the Google Authenticator URI and enrollment
- * leaves; it is never returned, uploaded, or stored.
+ * secret never leaves browser memory in plaintext; v2 enrollment stores it
+ * only inside the MetaMask-encrypted credential envelope for future epochs.
  */
 
 import { buildPoseidon } from "@zkauth/poseidon";
@@ -10,8 +10,9 @@ import { generateTotp, currentTimestep } from "../crypto/totp";
 
 // ─── Constants ──────────────────────────────────────
 
-const MERKLE_TREE_DEPTH = 8;
-const MERKLE_TREE_LEAF_COUNT = 1 << MERKLE_TREE_DEPTH; // 256
+export const MERKLE_TREE_DEPTH = 8;
+export const MERKLE_TREE_LEAF_COUNT = 1 << MERKLE_TREE_DEPTH; // 256
+const BASE32_SECRET_PATTERN = /^[A-Z2-7]{32}$/;
 
 // ─── Types ──────────────────────────────────────────
 
@@ -38,9 +39,18 @@ export interface ZkAuthProofData {
 
 export interface ZkAuthEnrollmentResult {
   otpauthUri: string;        // otpauth:// URI to display/scan
+  totpSecret: string;        // kept only inside the wallet-encrypted v2 payload
   merkleRoot: string;
   baseStep: number;
+  epoch: number;
   treeJson: string;          // full Poseidon tree for the MetaMask-encrypted bundle
+}
+
+export interface ZkAuthEpochResult {
+  merkleRoot: string;
+  baseStep: number;
+  epoch: number;
+  treeJson: string;
 }
 
 export interface ZkAuthChallengeData {
@@ -143,13 +153,17 @@ function createBase32Secret(): string {
 
 // ─── zkAuth Enrollment ──────────────────────────────
 
-/** Build a Poseidon tree over the next 256 real RFC 6238 TOTP codes. */
-export async function createZkAuthEnrollment(): Promise<ZkAuthEnrollmentResult> {
-  const totpSecret = createBase32Secret();
-  const otpauthUri = buildOtpauthUri(totpSecret);
-  const baseStep = currentTimestep();
-  const leaves: string[] = [];
+/** Build a Poseidon tree over 256 RFC 6238 TOTP codes for one epoch. */
+export async function createZkAuthEpoch(
+  totpSecret: string,
+  baseStep: number,
+  epoch: number
+): Promise<ZkAuthEpochResult> {
+  if (!BASE32_SECRET_PATTERN.test(totpSecret)) throw new Error("Invalid zkAuth TOTP secret");
+  if (!Number.isSafeInteger(baseStep) || baseStep < 0) throw new Error("Invalid zkAuth base step");
+  if (!Number.isSafeInteger(epoch) || epoch < 0) throw new Error("Invalid zkAuth epoch");
 
+  const leaves: string[] = [];
   for (let i = 0; i < MERKLE_TREE_LEAF_COUNT; i++) {
     const timestep = baseStep + i;
     const code = await generateTotp(totpSecret, timestep);
@@ -166,10 +180,21 @@ export async function createZkAuthEnrollment(): Promise<ZkAuthEnrollmentResult> 
   };
 
   return {
-    otpauthUri,
     merkleRoot: tree.root,
     baseStep,
+    epoch,
     treeJson: JSON.stringify(treeForStorage),
+  };
+}
+
+/** Create a new secret and the first rotatable zkAuth epoch. */
+export async function createZkAuthEnrollment(): Promise<ZkAuthEnrollmentResult> {
+  const totpSecret = createBase32Secret();
+  const epoch = await createZkAuthEpoch(totpSecret, currentTimestep(), 0);
+  return {
+    ...epoch,
+    totpSecret,
+    otpauthUri: buildOtpauthUri(totpSecret),
   };
 }
 

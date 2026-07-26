@@ -35,6 +35,8 @@ interface ZkAuthArtifacts {
   treeJson: string;
   merkleRoot: string;
   baseStep: number;
+  totpSecret: string;
+  epoch: number;
   otpauthUri: string;
   qrCode: string;
 }
@@ -69,12 +71,14 @@ const defaultServices: EnrollZkAuthServices = {
     const publicKey = await operation?.run(() => getEncryptionPublicKey(provider, account))
       ?? await getEncryptionPublicKey(provider, account);
     return encryptedFactorEnvelope(encryptFactorPayload(publicKey, {
-      version: 1,
+      version: 2,
       factorType: "zk_totp",
       walletAddress: account,
       merkleRoot: artifacts.merkleRoot,
       baseStep: artifacts.baseStep,
       treeJson: artifacts.treeJson,
+      totpSecret: artifacts.totpSecret,
+      epoch: artifacts.epoch,
     }));
   },
   registerOnChain({ provider, account, operation }, metadata, merkleRoot) {
@@ -155,6 +159,7 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
         const enrollment = await services.enroll({
           merkleRoot: artifacts.merkleRoot,
           baseStep: artifacts.baseStep,
+          payloadVersion: 2,
           circuitVersion: "v1.0.0",
           walletProofToken: authorization.walletProofToken,
           credentialEnvelope,

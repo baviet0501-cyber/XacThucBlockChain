@@ -49,16 +49,18 @@ tree/epoch kế tiếp, đăng ký root mới qua `setRoot`, chứng minh mã hi
   một lần mới có khả năng rotation.
 - Login-triggered rotation chỉ cấp session sau khi proof theo newRoot thành công.
 
-## Việc còn lại (TÙY CHỌN — chỉ là dọn trùng lặp, không phải bug)
+## Refactor dọn trùng lặp đã hoàn tất
 
-1. `apps/web/src/pages/SecurityPage.tsx` (~:98 và :139): `handleCleanup` và `handleRotate`
-   lặp scaffolding wallet-operation -> tách helper `withWalletOperation`.
-2. `apps/web/tests/independent-zk-factors-harness.tsx` (:229-267 vs :163-198):
-   `mountZkAuthEnrollment` lặp simulator của `mountZkPassEnrollment` -> tham số hóa 1 helper theo factor type.
-3. `apps/api/src/factor.test.ts` (:402-460) và `apps/api/src/zk-routes.test.ts` (:490-534):
-   cặp test cleanup/grace-period trùng fixture -> gộp bằng `it.each`.
-4. `apps/web/tests/independent-zk-factors.browser.spec.ts:53`: assertion
-   `indexOf(...).toBeLessThan(...)` thừa vì đã có `toEqual([...])` -> xóa.
+- `SecurityPage.tsx` dùng chung `withWalletOperation` cho rotation và previous-root cleanup.
+- Enrollment test harness dùng `createEnrollmentBase` cho cả ZKPass và zkAuth.
+- Các cặp test cleanup/grace-period trong `factor.test.ts` và `zk-routes.test.ts` đã gộp bằng `it.each`.
+- Assertion thứ tự thừa trong `independent-zk-factors.browser.spec.ts` đã được xóa.
+- Validation mục tiêu sau refactor: web TypeScript xanh, 25/25 independent browser tests xanh,
+  và 39/39 API tests trong `factor.test.ts` + `zk-routes.test.ts` xanh.
+
+## Việc còn lại
+
+Không còn hạng mục implementation/refactor đã biết. Chỉ cần review diff, chạy validation cuối và commit/PR theo yêu cầu.
 
 ## Lưu ý
 

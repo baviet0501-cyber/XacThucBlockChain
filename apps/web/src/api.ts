@@ -17,6 +17,13 @@ import type {
   ZkPassChallengeResponse,
   ZkAuthChallengeRequest,
   ZkAuthChallengeResponse,
+  ZkAuthRotationPrepareRequest,
+  ZkAuthRotationPrepareResponse,
+  ZkAuthRotationSubmitRequest,
+  ZkAuthRotationResponse,
+  ZkAuthLoginRotationRequest,
+  ZkAuthRotationCleanupRequest,
+  ZkAuthRotationCleanupResponse,
   FactorAuthenticationResponse,
   PasswordResetRequest,
   PasswordResetRequestResponse,
@@ -227,6 +234,30 @@ export const zkauthApi = {
 
   verify: (data: { challengeId: string; factorId: string; timestep: number; proof: ZkProofData }) =>
     request<FactorAuthenticationResponse>("/zkauth/verify", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  prepareRotation: (data: ZkAuthRotationPrepareRequest) =>
+    request<ZkAuthRotationPrepareResponse>("/factors/zkauth/rotation/prepare", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  submitRotation: (data: ZkAuthRotationSubmitRequest) =>
+    request<ZkAuthRotationResponse>("/factors/zkauth/rotation/submit", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  rotateAndVerify: (data: ZkAuthLoginRotationRequest) =>
+    request<FactorAuthenticationResponse>("/zkauth/rotate-and-verify", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  cleanupPreviousRoot: (data: ZkAuthRotationCleanupRequest) =>
+    request<ZkAuthRotationCleanupResponse>("/factors/zkauth/rotation/cleanup", {
       method: "POST",
       body: JSON.stringify(data),
     }),

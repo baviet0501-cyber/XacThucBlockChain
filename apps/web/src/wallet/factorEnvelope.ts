@@ -7,6 +7,7 @@ const ENCRYPTION_SCHEME = "x25519-xsalsa20-poly1305" as const;
 const ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const DECIMAL_PATTERN = /^(0|[1-9][0-9]*)$/;
+const BASE32_SECRET_PATTERN = /^[A-Z2-7]{32}$/;
 const LEGACY_TREE_PREFIX = "blockmfa:zkauth-tree:";
 
 export const MAX_TREE_JSON_BYTES = 1024 * 1024;
@@ -22,7 +23,7 @@ export interface ZkPassFactorPayload {
   commitment: string;
 }
 
-export interface ZkAuthFactorPayload {
+export interface ZkAuthFactorPayloadV1 {
   version: 1;
   factorType: "zk_totp";
   walletAddress: string;
@@ -31,6 +32,18 @@ export interface ZkAuthFactorPayload {
   treeJson: string;
 }
 
+export interface ZkAuthFactorPayloadV2 {
+  version: 2;
+  factorType: "zk_totp";
+  walletAddress: string;
+  merkleRoot: string;
+  baseStep: number;
+  treeJson: string;
+  totpSecret: string;
+  epoch: number;
+}
+
+export type ZkAuthFactorPayload = ZkAuthFactorPayloadV1 | ZkAuthFactorPayloadV2;
 export type FactorPayload = ZkPassFactorPayload | ZkAuthFactorPayload;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -101,19 +114,31 @@ export function validateZkPassPayload(value: unknown): ZkPassFactorPayload {
 }
 
 export function validateZkAuthPayload(value: unknown): ZkAuthFactorPayload {
-  if (
-    !isRecord(value) ||
-    !hasExactKeys(value, ["version", "factorType", "walletAddress", "merkleRoot", "baseStep", "treeJson"]) ||
-    value.version !== 1 || value.factorType !== "zk_totp" ||
-    !isFieldDecimal(value.merkleRoot, true) ||
-    typeof value.baseStep !== "number" || !Number.isSafeInteger(value.baseStep) || value.baseStep < 0 ||
-    typeof value.treeJson !== "string"
-  ) {
+  if (!isRecord(value) || value.factorType !== "zk_totp") {
     throw new Error("Invalid zkAuth factor payload");
   }
+
+  const commonValid =
+    isFieldDecimal(value.merkleRoot, true) &&
+    typeof value.baseStep === "number" && Number.isSafeInteger(value.baseStep) && value.baseStep >= 0 &&
+    typeof value.treeJson === "string";
+  const v1Valid =
+    value.version === 1 &&
+    hasExactKeys(value, ["version", "factorType", "walletAddress", "merkleRoot", "baseStep", "treeJson"]);
+  const v2Valid =
+    value.version === 2 &&
+    hasExactKeys(value, ["version", "factorType", "walletAddress", "merkleRoot", "baseStep", "treeJson", "totpSecret", "epoch"]) &&
+    typeof value.totpSecret === "string" && BASE32_SECRET_PATTERN.test(value.totpSecret) &&
+    typeof value.epoch === "number" && Number.isSafeInteger(value.epoch) && value.epoch >= 0;
+
+  if (!commonValid || (!v1Valid && !v2Valid)) throw new Error("Invalid zkAuth factor payload");
   normalizeAddress(value.walletAddress);
-  validateTree(value.treeJson, value.merkleRoot, value.baseStep);
+  validateTree(value.treeJson as string, value.merkleRoot as string, value.baseStep as number);
   return value as unknown as ZkAuthFactorPayload;
+}
+
+export function isRotatableZkAuthPayload(payload: ZkAuthFactorPayload): payload is ZkAuthFactorPayloadV2 {
+  return payload.version === 2;
 }
 
 function validatePayload(value: unknown): FactorPayload {

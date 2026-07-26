@@ -17,7 +17,10 @@ import {
 } from "./metamask";
 
 const commitmentAbi = parseAbi(["function register(bytes32 commitment, bytes32 uidHash)"]);
-const merkleRootAbi = parseAbi(["function setRoot(bytes32 root)"]);
+const merkleRootAbi = parseAbi([
+  "function setRoot(bytes32 root)",
+  "function revokeRoot(address user, bytes32 root)",
+]);
 
 export function injectedMetaMask(): Eip1193Provider {
   const ethereum = (window as typeof window & { ethereum?: Eip1193Provider }).ethereum;
@@ -107,7 +110,7 @@ export function createWalletOperation(
 
 export async function authorizeWallet(
   provider: Eip1193Provider,
-  purpose: "enroll" | "revoke" | "login",
+  purpose: "enroll" | "revoke" | "rotate" | "login",
   requiredChainId?: number,
   options: {
     onAbort?: (error: Error) => void;
@@ -169,7 +172,7 @@ async function submitRegistryTransaction(
   metadata: EnrollmentMetadataResponse,
   address: string,
   abi: typeof commitmentAbi | typeof merkleRootAbi,
-  functionName: "register" | "setRoot",
+  functionName: "register" | "setRoot" | "revokeRoot",
   args: readonly unknown[],
   operation?: WalletOperation
 ): Promise<Hash> {
@@ -241,6 +244,27 @@ export async function registerZkAuthOnChain(
     merkleRootAbi,
     "setRoot",
     [fieldBytes32(merkleRoot)],
+    operation
+  );
+}
+
+export async function revokeZkAuthRootOnChain(
+  provider: Eip1193Provider,
+  account: string,
+  metadata: EnrollmentMetadataResponse,
+  merkleRoot: string,
+  operation?: WalletOperation
+): Promise<Hash | undefined> {
+  if (!metadata.requiresClientTransactions) return undefined;
+  if (!metadata.merkleRootRegistryAddress) throw new Error("Merkle root registry address is unavailable");
+  return submitRegistryTransaction(
+    provider,
+    account,
+    metadata,
+    metadata.merkleRootRegistryAddress,
+    merkleRootAbi,
+    "revokeRoot",
+    [account as Address, fieldBytes32(merkleRoot)],
     operation
   );
 }

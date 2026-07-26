@@ -9,6 +9,11 @@ import { createZkAuthChallenge } from "../zkp/zkauth.js";
 import { normalizeZkAuthPublicSignals, verifyZkAuthGroth16Proof } from "../zkp/zkauth-proof.js";
 import { beginMfaProofAttempt, completeMfaChallenge } from "./mfa-completion.js";
 import { consumeLoginWalletProof } from "./mfa-wallet.js";
+import {
+  applyZkAuthRotation,
+  createZkAuthRotationChallenge,
+  isZkAuthExpired,
+} from "./zkauth-rotation.js";
 
 const challengeSchema = z.object({
   challengeId: z.string().uuid(),
@@ -28,7 +33,26 @@ const verifyProofSchema = z.object({
   factorId: z.string().uuid(),
   timestep: z.number().int(),
   proof: proofSchema,
-});
+}).strict();
+
+const encryptedEnvelopeSchema = z.object({
+  ciphertext: z.string().min(1),
+  scheme: z.literal("x25519-xsalsa20-poly1305"),
+  version: z.literal(1),
+}).strict();
+
+const rotateAndVerifySchema = z.object({
+  challengeId: z.string().uuid(),
+  factorId: z.string().uuid(),
+  rotationChallengeId: z.string().uuid(),
+  newRoot: z.string(),
+  newBaseStep: z.number().int().nonnegative(),
+  newEpoch: z.number().int().nonnegative(),
+  timestep: z.number().int().nonnegative(),
+  proof: proofSchema,
+  credentialEnvelope: encryptedEnvelopeSchema,
+  chainTxHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(),
+}).strict();
 
 export function registerZkAuthRoutes(router: Router): Router {
   // ── Create zkAuth Challenge ──────────────────────
@@ -80,8 +104,19 @@ export function registerZkAuthRoutes(router: Router): Router {
         req,
       });
 
-      const { nonce, timestep } = createZkAuthChallenge();
+      if (isZkAuthExpired(factor.zkAuthBaseStep)) {
+        const rotation = await createZkAuthRotationChallenge({
+          userId: challenge.userId,
+          factorId: factor.id,
+          flow: "login",
+          mfaChallengeId: challengeId,
+          req,
+        });
+        res.json(rotation);
+        return;
+      }
 
+      const { nonce, timestep } = createZkAuthChallenge();
       const store = getStore();
       await store.set(
         `zkauth:challenge:${challengeId}`,
@@ -90,10 +125,13 @@ export function registerZkAuthRoutes(router: Router): Router {
       );
 
       res.json({
+        mode: "verify",
         nonce,
         timestep,
         merkleRoot: factor.merkleRoot,
         baseStep: factor.zkAuthBaseStep,
+        epoch: factor.zkAuthEpoch ?? 0,
+        payloadVersion: factor.zkAuthPayloadVersion ?? 1,
         credentialEnvelope: {
           ciphertext: factor.credentialEnvelope.ciphertext,
           scheme: factor.credentialEnvelope.scheme,
@@ -136,12 +174,15 @@ export function registerZkAuthRoutes(router: Router): Router {
       }
 
       const factor = await prisma.factor.findUnique({ where: { id: factorId } });
-      if (
-        !factor ||
-        !factor.merkleRoot ||
-        factor.merkleRoot !== merkleRoot
-      ) {
-        throw new AppError("FACTOR_003", 403, "Invalid factor");
+      const acceptsCurrentRoot = factor?.merkleRoot === merkleRoot;
+      const acceptsPreviousRoot = Boolean(
+        factor &&
+        factor.zkAuthPreviousRoot === merkleRoot &&
+        factor.zkAuthPreviousValidUntil !== null &&
+        factor.zkAuthPreviousValidUntil > new Date()
+      );
+      if (!factor || !factor.merkleRoot || (!acceptsCurrentRoot && !acceptsPreviousRoot)) {
+        throw new AppError("FACTOR_003", 403, "Invalid factor root");
       }
 
       const isValid = await verifyZkAuthGroth16Proof(proof, merkleRoot, timestep, nonce);
@@ -156,6 +197,35 @@ export function registerZkAuthRoutes(router: Router): Router {
         data: { lastUsedStep: timestep },
       });
 
+      res.json({
+        status: "authenticated",
+        accessToken: completion.accessToken,
+        user: completion.user,
+      });
+    })
+  );
+
+  router.post(
+    "/zkauth/rotate-and-verify",
+    wrap(async (req, res) => {
+      const { challengeId, ...submission } = rotateAndVerifySchema.parse(req.body);
+      const attempt = await beginMfaProofAttempt({
+        challengeId,
+        factorId: submission.factorId,
+        factorType: FactorType.ZkTotp,
+        req,
+      });
+
+      await applyZkAuthRotation({
+        userId: attempt.userId,
+        flow: "login",
+        mfaChallengeId: challengeId,
+        submission,
+        req,
+      });
+
+      const completion = await completeMfaChallenge(attempt, req, res);
+      await getStore().del(`zkauth:challenge:${challengeId}`);
       res.json({
         status: "authenticated",
         accessToken: completion.accessToken,

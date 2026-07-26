@@ -19,6 +19,15 @@ import { generateNonce, verifyZKPassProof } from "../zkp/passwordless.js";
 import { verifyZkAuthGroth16Proof } from "../zkp/zkauth-proof.js";
 import { AppError, FactorType, FactorStatus, ZK_TOTP_TIMESTEPS } from "@blockchain-mfa/shared";
 import { parseEncryptedFactorEnvelope } from "../factor-envelope.js";
+import {
+  confirmWalletScopedTransaction,
+  isExpectedMerkleRootRegistration,
+  isExpectedMerkleRootRevocation,
+} from "./chain/wallet-registry.js";
+import {
+  applyZkAuthRotation,
+  createZkAuthRotationChallenge,
+} from "./zkauth-rotation.js";
 
 const ZKPASS_REAL_CIRCUIT_VERSION = "v1.0.0";
 const ZKAUTH_CONFIRMATION_TTL_MS = 5 * 60 * 1000;
@@ -34,14 +43,6 @@ const commitmentEnrollmentAbi = [{
   outputs: [],
   stateMutability: "nonpayable",
 }] as const;
-const merkleRootEnrollmentAbi = [{
-  type: "function",
-  name: "setRoot",
-  inputs: [{ name: "root", type: "bytes32" }],
-  outputs: [],
-  stateMutability: "nonpayable",
-}] as const;
-
 function isBlockchainFactor(type: string): boolean {
   return type === FactorType.ZkPasswordless || type === FactorType.ZkTotp;
 }
@@ -88,10 +89,6 @@ async function chainStateMatches(check: () => Promise<boolean>): Promise<boolean
   }
 }
 
-function sameAddress(left: string | null | undefined, right: string | null | undefined): boolean {
-  return Boolean(left && right && left.toLowerCase() === right.toLowerCase());
-}
-
 function bytes32(value: string): `0x${string}` {
   const normalized = value.trim();
   if (/^0x[0-9a-fA-F]{64}$/.test(normalized)) return normalized.toLowerCase() as `0x${string}`;
@@ -115,42 +112,6 @@ function isExpectedCommitmentRegistration(input: string | undefined, commitment:
     );
   } catch {
     return false;
-  }
-}
-
-function isExpectedMerkleRootRegistration(input: string | undefined, root: string): boolean {
-  if (!input) return false;
-  try {
-    const decoded = decodeFunctionData({ abi: merkleRootEnrollmentAbi, data: input as `0x${string}` });
-    return decoded.functionName === "setRoot" && decoded.args?.[0]?.toLowerCase() === bytes32(root).toLowerCase();
-  } catch {
-    return false;
-  }
-}
-
-async function confirmWalletScopedEnrollment(input: {
-  action: string;
-  transactionHash?: string;
-  walletAddress: string;
-  registryAddress: string | null;
-  isActive: () => Promise<boolean>;
-  hasExpectedCall: (transactionInput: string | undefined) => boolean;
-}) {
-  if (!input.transactionHash) {
-    throw new AppError("BLOCKCHAIN_001", 422, `${input.action} transaction from the bound wallet is required`);
-  }
-  const receipt = await chainClient.waitForTx(input.transactionHash as `0x${string}`);
-  if (
-    !receipt ||
-    receipt.status !== "success" ||
-    !sameAddress(receipt.from, input.walletAddress) ||
-    !sameAddress(receipt.to, input.registryAddress) ||
-    !input.hasExpectedCall(receipt.input)
-  ) {
-    throw new AppError("BLOCKCHAIN_002", 409, `${input.action} transaction was not confirmed for the bound wallet`);
-  }
-  if (!await chainStateMatches(input.isActive)) {
-    throw new AppError("BLOCKCHAIN_002", 409, `${input.action} is not active for the bound wallet`);
   }
 }
 
@@ -208,6 +169,7 @@ const zkpassEnrollSchema = z.object({
 const zkauthEnrollSchema = z.object({
   merkleRoot: z.string(),
   baseStep: z.number().int(),
+  payloadVersion: z.literal(2),
   circuitVersion: z.string(),
   verifierAddress: z.string().optional(),
   walletProofToken: z.string().min(1).max(4096),
@@ -219,6 +181,29 @@ const zkauthConfirmSchema = z.object({
   factorId: z.string().uuid(),
   timestep: z.number().int(),
   proof: proofSchema,
+}).strict();
+
+const zkauthRotationPrepareSchema = z.object({
+  factorId: z.string().uuid(),
+  walletProofToken: z.string().min(1).max(4096),
+}).strict();
+
+const zkauthRotationSubmitSchema = z.object({
+  factorId: z.string().uuid(),
+  rotationChallengeId: z.string().uuid(),
+  newRoot: z.string(),
+  newBaseStep: z.number().int().nonnegative(),
+  newEpoch: z.number().int().nonnegative(),
+  timestep: z.number().int().nonnegative(),
+  proof: proofSchema,
+  credentialEnvelope: encryptedEnvelopeSchema,
+  chainTxHash: z.string().regex(TX_HASH_PATTERN).optional(),
+}).strict();
+
+const zkauthRotationCleanupSchema = z.object({
+  factorId: z.string().uuid(),
+  walletProofToken: z.string().min(1).max(4096),
+  chainTxHash: z.string().regex(TX_HASH_PATTERN).optional(),
 }).strict();
 
 function isEnrollmentBusy(status: string): boolean {
@@ -233,7 +218,7 @@ function isEnrollmentBusy(status: string): boolean {
 async function requireWalletProofForFactor(
   userId: string,
   walletProofToken: string,
-  purpose: "enroll" | "revoke",
+  purpose: "enroll" | "revoke" | "rotate",
   req: { ip?: string; get(name: string): string | undefined }
 ) {
   let proof;
@@ -265,7 +250,7 @@ async function requireWalletProofForFactor(
     return existing;
   }
 
-  if (purpose === "revoke") {
+  if (purpose !== "enroll") {
     throw new AppError("AUTH_004", 409, "Active wallet binding not found");
   }
 
@@ -372,6 +357,21 @@ export function registerFactorRoutes(router: Router): Router {
           walletBound: Boolean(f.walletBindingId),
           confirmedAt: f.confirmedAt?.toISOString() ?? null,
           createdAt: f.createdAt.toISOString(),
+          ...(f.type === FactorType.ZkTotp && f.zkAuthBaseStep !== null
+            ? {
+                zkAuthEpoch: f.zkAuthEpoch ?? 0,
+                zkAuthBaseStep: f.zkAuthBaseStep,
+                zkAuthExpiresAt: new Date((f.zkAuthBaseStep + ZK_TOTP_TIMESTEPS) * 30_000).toISOString(),
+                zkAuthPayloadVersion: f.zkAuthPayloadVersion ?? 1,
+                zkAuthPreviousRootPendingCleanup: Boolean(f.zkAuthPreviousRoot),
+                ...(f.zkAuthPreviousRoot
+                  ? {
+                      zkAuthPreviousRoot: f.zkAuthPreviousRoot,
+                      zkAuthPreviousValidUntil: f.zkAuthPreviousValidUntil?.toISOString(),
+                    }
+                  : {}),
+              }
+            : {}),
         })),
         mfaRequired: factors.some(isCurrentWalletBoundZkFactor),
       });
@@ -446,7 +446,7 @@ export function registerFactorRoutes(router: Router): Router {
         throw new AppError(
           "FACTOR_008",
           409,
-          "Active ZKPass factor already exists â€” revoke it first"
+          "Active ZKPass factor already exists — revoke it first"
         );
       }
 
@@ -501,7 +501,7 @@ export function registerFactorRoutes(router: Router): Router {
         try {
           const isRegistered = async () =>
             await chainClient.commitmentRegistry.verify(commitment, binding.address) === true;
-          await confirmWalletScopedEnrollment({
+          await confirmWalletScopedTransaction({
             action: "Commitment registry enrollment",
             transactionHash: chainTxHash,
             walletAddress: binding.address,
@@ -543,6 +543,7 @@ export function registerFactorRoutes(router: Router): Router {
       const {
         merkleRoot,
         baseStep,
+        payloadVersion,
         circuitVersion,
         verifierAddress,
         walletProofToken,
@@ -566,7 +567,7 @@ export function registerFactorRoutes(router: Router): Router {
         throw new AppError(
           "FACTOR_008",
           409,
-          "Active zkAuth factor already exists â€” revoke it first"
+          "Active zkAuth factor already exists — revoke it first"
         );
       }
 
@@ -585,6 +586,13 @@ export function registerFactorRoutes(router: Router): Router {
               label: `zkAuth-${chainId}`,
               merkleRoot,
               zkAuthBaseStep: baseStep,
+              zkAuthEpoch: 0,
+              zkAuthPayloadVersion: payloadVersion,
+              zkAuthPreviousRoot: null,
+              zkAuthPreviousBaseStep: null,
+              zkAuthPreviousEpoch: null,
+              zkAuthPreviousValidUntil: null,
+              zkAuthRotationTxHash: null,
               treeStorageUri: null,
               circuitVersion,
               verifierContract: verifierAddress,
@@ -606,6 +614,13 @@ export function registerFactorRoutes(router: Router): Router {
               label: `zkAuth-${chainId}`,
               merkleRoot,
               zkAuthBaseStep: baseStep,
+              zkAuthEpoch: 0,
+              zkAuthPayloadVersion: payloadVersion,
+              zkAuthPreviousRoot: null,
+              zkAuthPreviousBaseStep: null,
+              zkAuthPreviousEpoch: null,
+              zkAuthPreviousValidUntil: null,
+              zkAuthRotationTxHash: null,
               treeStorageUri: null,
               circuitVersion,
               verifierContract: verifierAddress,
@@ -630,7 +645,7 @@ export function registerFactorRoutes(router: Router): Router {
         try {
           const isRegistered = async () =>
             await chainClient.merkleRootRegistry.verifyActiveRoot(merkleRoot, binding.address) === true;
-          await confirmWalletScopedEnrollment({
+          await confirmWalletScopedTransaction({
             action: "Merkle root enrollment",
             transactionHash: chainTxHash,
             walletAddress: binding.address,
@@ -659,6 +674,8 @@ export function registerFactorRoutes(router: Router): Router {
           factorId: factor.id,
           root: merkleRoot,
           baseStep,
+          epoch: 0,
+          payloadVersion,
           confirmationNonce,
         }),
         ZKAUTH_CONFIRMATION_TTL_MS
@@ -705,14 +722,96 @@ export function registerFactorRoutes(router: Router): Router {
   );
 
   router.post(
-    "/factors/zkauth/rotate",
+    "/factors/zkauth/rotation/prepare",
     authGuard,
-    wrap(async (_req, _res) => {
-      throw new AppError(
-        "FACTOR_006",
-        400,
-        "zkAuth rotation requires re-enrollment"
+    wrap(async (req, res) => {
+      const { factorId, walletProofToken } = zkauthRotationPrepareSchema.parse(req.body);
+      await requireWalletProofForFactor(
+        req.user!.userId,
+        walletProofToken,
+        "rotate",
+        req
       );
+      const challenge = await createZkAuthRotationChallenge({
+        userId: req.user!.userId,
+        factorId,
+        flow: "authenticated",
+        req,
+      });
+      res.json(challenge);
+    })
+  );
+
+  router.post(
+    "/factors/zkauth/rotation/submit",
+    authGuard,
+    wrap(async (req, res) => {
+      const submission = zkauthRotationSubmitSchema.parse(req.body);
+      const result = await applyZkAuthRotation({
+        userId: req.user!.userId,
+        flow: "authenticated",
+        submission,
+        req,
+      });
+      res.json(result);
+    })
+  );
+
+  router.post(
+    "/factors/zkauth/rotation/cleanup",
+    authGuard,
+    wrap(async (req, res) => {
+      const { factorId, walletProofToken, chainTxHash } = zkauthRotationCleanupSchema.parse(req.body);
+      const binding = await requireWalletProofForFactor(
+        req.user!.userId,
+        walletProofToken,
+        "rotate",
+        req
+      );
+      const factor = await prisma.factor.findUnique({ where: { id: factorId } });
+      if (
+        !factor || factor.userId !== req.user!.userId || factor.type !== FactorType.ZkTotp ||
+        factor.status !== FactorStatus.Active || factor.walletBindingId !== binding.id ||
+        !factor.zkAuthPreviousRoot || !factor.zkAuthPreviousValidUntil
+      ) {
+        throw new AppError("FACTOR_001", 404, "Previous zkAuth root cleanup not found");
+      }
+      if (factor.zkAuthPreviousValidUntil > new Date()) {
+        throw new AppError("FACTOR_006", 409, "Previous zkAuth root is still inside the grace period");
+      }
+
+      const previousRoot = factor.zkAuthPreviousRoot;
+      if (chainClient.enabled) {
+        await confirmWalletScopedTransaction({
+          action: "Previous Merkle root cleanup",
+          transactionHash: chainTxHash,
+          walletAddress: binding.address,
+          registryAddress: chainClient.registryAddresses.merkleRoot,
+          isActive: async () =>
+            await chainClient.merkleRootRegistry.verifyActiveRoot(previousRoot, binding.address) === false,
+          hasExpectedCall: (transactionInput) =>
+            isExpectedMerkleRootRevocation(transactionInput, binding.address, previousRoot),
+        });
+      }
+
+      const cleared = await prisma.factor.updateMany({
+        where: {
+          id: factor.id,
+          userId: req.user!.userId,
+          zkAuthPreviousRoot: previousRoot,
+          zkAuthPreviousValidUntil: { lte: new Date() },
+        },
+        data: {
+          zkAuthPreviousRoot: null,
+          zkAuthPreviousBaseStep: null,
+          zkAuthPreviousEpoch: null,
+          zkAuthPreviousValidUntil: null,
+        },
+      });
+      if (cleared.count !== 1) {
+        throw new AppError("FACTOR_003", 409, "Previous zkAuth root cleanup changed concurrently");
+      }
+      res.json({ status: "previous_root_cleaned", factorId: factor.id });
     })
   );
 

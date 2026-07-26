@@ -1,7 +1,20 @@
 import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Fingerprint, KeyRound, Lock, Mail, ShieldCheck, Smartphone } from "lucide-react";
-import type { FactorAuthenticationResponse, FactorInfo, LoginRequest, LoginResponse, PublicUser, ZkAuthChallengeResponse, ZkPassChallengeResponse, ZkProofData } from "@blockchain-mfa/shared";
+import type {
+  FactorAuthenticationResponse,
+  FactorInfo,
+  LoginRequest,
+  LoginResponse,
+  PublicUser,
+  ZkAuthChallengeResponse,
+  ZkAuthLoginRotationRequest,
+  ZkAuthRotateChallengeResponse,
+  ZkAuthRotationSubmitRequest,
+  ZkAuthVerifyChallengeResponse,
+  ZkPassChallengeResponse,
+  ZkProofData,
+} from "@blockchain-mfa/shared";
 import { authApi, zkauthApi, zkpassApi } from "../api";
 import { BrandPanel } from "../components/auth/BrandPanel";
 import { Button } from "../components/ui/Button";
@@ -17,21 +30,35 @@ import {
   type ZkAuthFactorPayload,
   type ZkPassFactorPayload,
 } from "../wallet/factorEnvelope";
+import { createZkAuthRotationSubmission } from "../zkp/zkauthRotation";
 
 type ZkPassProofInput = Pick<ZkPassChallengeResponse, "uid" | "nonce">;
-type ZkAuthProofInput = Pick<ZkAuthChallengeResponse, "merkleRoot" | "nonce" | "timestep">;
+type ZkAuthProofInput = Pick<ZkAuthVerifyChallengeResponse, "merkleRoot" | "nonce" | "timestep">;
+type LoginAuthorization = {
+  provider: Eip1193Provider;
+  account: string;
+  walletProofToken: string;
+  operation?: WalletOperation;
+};
 
 export interface IndependentLoginServices {
   login(data: LoginRequest): Promise<LoginResponse>;
-  authorize(challengeId: string, chainId: number): Promise<{ provider: Eip1193Provider; account: string; walletProofToken: string; operation?: WalletOperation }>;
+  authorize(challengeId: string, chainId: number): Promise<LoginAuthorization>;
   zkpassChallenge(data: { challengeId: string; factorId: string; walletProofToken: string }): Promise<ZkPassChallengeResponse>;
   zkpassVerify(data: { challengeId: string; factorId: string; proof: ZkProofData }): Promise<FactorAuthenticationResponse>;
   zkauthChallenge(data: { challengeId: string; factorId: string; walletProofToken: string }): Promise<ZkAuthChallengeResponse>;
   zkauthVerify(data: { challengeId: string; factorId: string; timestep: number; proof: ZkProofData }): Promise<FactorAuthenticationResponse>;
+  zkauthRotateAndVerify(data: ZkAuthLoginRotationRequest): Promise<FactorAuthenticationResponse>;
   decryptZkPass(provider: Eip1193Provider, account: string, challenge: ZkPassChallengeResponse): Promise<ZkPassFactorPayload>;
-  decryptZkAuth(provider: Eip1193Provider, account: string, challenge: ZkAuthChallengeResponse): Promise<ZkAuthFactorPayload>;
+  decryptZkAuth(provider: Eip1193Provider, account: string, challenge: ZkAuthVerifyChallengeResponse): Promise<ZkAuthFactorPayload>;
   buildZkPassProof(input: ZkPassProofInput, secret: string): Promise<ZkProofData>;
   buildZkAuthProof(input: ZkAuthProofInput, token: string, treeJson: string): Promise<{ proof: ZkProofData; timestep: number } | null>;
+  buildZkAuthRotation(
+    authorization: LoginAuthorization,
+    factorId: string,
+    challenge: ZkAuthRotateChallengeResponse,
+    token: string
+  ): Promise<ZkAuthRotationSubmitRequest>;
 }
 
 const defaultServices: IndependentLoginServices = {
@@ -41,6 +68,7 @@ const defaultServices: IndependentLoginServices = {
   zkpassVerify: zkpassApi.verify,
   zkauthChallenge: zkauthApi.createChallenge,
   zkauthVerify: zkauthApi.verify,
+  zkauthRotateAndVerify: zkauthApi.rotateAndVerify,
   async decryptZkPass(provider, account, challenge) {
     const payload = await decryptZkPassEnvelope(provider, account, challenge.credentialEnvelope.ciphertext);
     if (payload.uid !== challenge.uid || payload.commitment !== challenge.commitment) {
@@ -62,6 +90,9 @@ const defaultServices: IndependentLoginServices = {
   async buildZkAuthProof(challenge, token, treeJson) {
     const zkauth = await import("../zkp/zkauth");
     return zkauth.generateZkAuthProofFromTree(treeJson, token, challenge);
+  },
+  buildZkAuthRotation(authorization, factorId, challenge, token) {
+    return createZkAuthRotationSubmission({ authorization, factorId, challenge, token });
   },
 };
 
@@ -146,15 +177,28 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
       } else {
         if (!/^\d{6}$/.test(totp)) throw new Error("Enter a six-digit authenticator code.");
         const challenge = await runWithWallet(() => services.zkauthChallenge({ challengeId, factorId: selectedFactor.id, walletProofToken: authorization!.walletProofToken }));
-        const payload = await runWithWallet(() => services.decryptZkAuth(authorization!.provider, authorization!.account, challenge));
-        const generated = await runWithWallet(() => services.buildZkAuthProof(challenge, totp, payload.treeJson));
-        if (!generated) throw new Error("The authenticator code is invalid for this zkAuth tree.");
-        result = await runWithWallet(() => services.zkauthVerify({
-          challengeId,
-          factorId: selectedFactor.id,
-          timestep: generated.timestep,
-          proof: generated.proof,
-        }));
+        if (challenge.mode === "rotate") {
+          const submission = await runWithWallet(() => services.buildZkAuthRotation(
+            authorization!,
+            selectedFactor.id,
+            challenge,
+            totp
+          ));
+          result = await runWithWallet(() => services.zkauthRotateAndVerify({
+            challengeId,
+            ...submission,
+          }));
+        } else {
+          const payload = await runWithWallet(() => services.decryptZkAuth(authorization!.provider, authorization!.account, challenge));
+          const generated = await runWithWallet(() => services.buildZkAuthProof(challenge, totp, payload.treeJson));
+          if (!generated) throw new Error("The authenticator code is invalid for this zkAuth tree.");
+          result = await runWithWallet(() => services.zkauthVerify({
+            challengeId,
+            factorId: selectedFactor.id,
+            timestep: generated.timestep,
+            proof: generated.proof,
+          }));
+        }
       }
     } catch (cause) {
       setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : "Verification failed"));

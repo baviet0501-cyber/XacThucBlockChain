@@ -1,0 +1,253 @@
+# Kiến trúc zkAuth: ZK-TOTP, Merkle tree và xoay root theo epoch
+
+Tài liệu này mô tả cách zkAuth hoạt động trong dự án, ranh giới tin cậy giữa browser/MetaMask, API và blockchain, cùng cơ chế xoay Merkle root theo epoch để sử dụng lâu dài mà không phải quét lại QR.
+
+> **Trạng thái:** Luồng đăng ký, tạo proof, payload v2 mã hóa bằng khóa MetaMask, xoay root chủ động, xoay root khi đăng nhập sau khi tree hết hạn, grace period và cleanup root cũ đã được triển khai. Factor payload v1 cũ vẫn bắt buộc MFA nhưng cần revoke/re-enroll một lần để có khả năng rotation.
+
+## 1. Mục tiêu bảo mật
+
+zkAuth cho phép người dùng chứng minh rằng mã TOTP hiện tại thuộc tập mã đã cam kết bởi một Merkle root mà không gửi mã TOTP, TOTP secret hoặc Merkle path ở dạng plaintext cho API hay blockchain.
+
+Các nguyên tắc chính:
+
+- TOTP secret và witness tạo proof chỉ tồn tại ở phía người dùng.
+- API chỉ lưu credential envelope đã mã hóa và không có khóa giải mã.
+- Blockchain chỉ lưu Merkle root công khai gắn với ví.
+- Groth16 proof được tạo trong browser và được API kiểm tra.
+- Merkle root đang dùng phải còn active trên registry on-chain.
+- Mỗi proof phải gắn với challenge nonce và timestep cụ thể để không thể dùng lại cho challenge khác.
+
+Blockchain không thay thế Authenticator và không sinh mã TOTP. Vai trò của blockchain là giữ public commitment (Merkle root), quyền sở hữu root theo ví và trạng thái active/revoked có thể kiểm chứng.
+
+## 2. QR và TOTP secret không tự hết hạn
+
+QR chứa một URI dạng `otpauth://` trong đó có TOTP secret. Sau khi quét, ứng dụng Authenticator giữ secret đó và có thể sinh mã RFC 6238 mới sau mỗi 30 giây trong thời gian không giới hạn.
+
+Vì vậy:
+
+- QR không hết hạn sau 128 phút.
+- TOTP secret không hết hạn sau 128 phút.
+- Phần hết khả năng sử dụng là **Merkle tree hữu hạn đã tạo trước**.
+
+Bản hiện tại tạo cây có độ sâu 8, tương ứng `2^8 = 256` mã TOTP liên tiếp:
+
+```text
+256 mã × 30 giây = 7.680 giây = 128 phút
+```
+
+Sau khoảng thời gian này, Authenticator vẫn sinh đúng mã từ cùng secret, nhưng mã mới không thuộc cây cũ nên browser không tìm được leaf và không thể tạo proof cho root cũ.
+
+## 3. Thành phần và ranh giới dữ liệu
+
+| Thành phần | Biết hoặc lưu | Không được biết hoặc lưu plaintext |
+| --- | --- | --- |
+| Authenticator | TOTP secret đã quét và mã TOTP hiện tại | Merkle tree, private key của ví |
+| Browser | Secret trong lúc đăng ký; tree đã giải mã; mã người dùng nhập; witness và proof tạm thời | Không ghi secret/tree plaintext vào `localStorage` hoặc log |
+| MetaMask | Private key của ví; khóa dùng để giải mã credential envelope | Không đưa private key cho ứng dụng |
+| API/database | Public root, `baseStep`, trạng thái factor, ciphertext, receipt và challenge metadata | TOTP secret, mã TOTP, tree và witness đã giải mã |
+| Blockchain | Wallet, Merkle root, trạng thái active/revoked và event công khai | Secret, QR, mã TOTP, leaf list, tree, Merkle path hoặc Groth16 witness |
+
+Credential envelope hiện dùng `x25519-xsalsa20-poly1305` và được mã hóa bằng public encryption key của tài khoản MetaMask đã bind. API lưu ciphertext nhưng không có khóa để giải mã nó.
+
+## 4. Luồng hiện tại đã triển khai
+
+### 4.1 Đăng ký zkAuth
+
+```text
+Browser                         MetaMask                API                 Blockchain
+   |                               |                     |                       |
+   |-- tạo TOTP secret ------------|                     |                       |
+   |-- tạo QR cho Authenticator    |                     |                       |
+   |-- sinh 256 mã tương lai       |                     |                       |
+   |-- Poseidon(code, timestep)    |                     |                       |
+   |-- xây Merkle tree/root        |                     |                       |
+   |-- lấy encryption public key ->|                     |                       |
+   |<- public key -----------------|                     |                       |
+   |-- mã hóa tree thành envelope  |                     |                       |
+   |-- ký/ủy quyền ví ------------>|                     |                       |
+   |-- setRoot(root) ----------------------------------------------------------->|
+   |<- receipt -----------------------------------------------------------------|
+   |-- root + ciphertext + tx hash --------------------->|                       |
+   |                               |                     |-- kiểm tra receipt --->|
+   |-- nhập mã TOTP                |                     |                       |
+   |-- tạo Groth16 proof           |                     |                       |
+   |-- proof xác nhận factor --------------------------->|                       |
+```
+
+Chi tiết quan trọng:
+
+1. Browser tạo secret bằng CSPRNG và tạo URI để người dùng quét một lần.
+2. Browser sinh 256 mã cho các timestep liên tiếp bắt đầu từ `baseStep`.
+3. Mỗi leaf là Poseidon hash của `(code, timestep)`; tree và root cũng được tính ở phía client.
+4. Browser mã hóa `treeJson`, root và metadata cho public encryption key của MetaMask.
+5. Ví đăng ký root bằng `MerkleRootRegistry.setRoot`.
+6. API kiểm tra giao dịch, sender, contract đích, calldata và trạng thái root trước khi kích hoạt factor.
+7. Một proof riêng xác nhận rằng Authenticator vừa quét có thể tạo mã thuộc tree.
+
+Với enrollment mới, credential envelope payload v2 giữ `totpSecret`, tree và metadata epoch dưới dạng ciphertext mã hóa cho khóa MetaMask đã bind. Secret chỉ được giải mã trong browser khi tạo proof hoặc xoay epoch; API không thể giải mã. Factor payload v1 cũ vẫn dùng được để hoàn tất MFA trong phạm vi tree hiện có, nhưng phải revoke/re-enroll một lần trước khi có thể rotation.
+
+### 4.2 Đăng nhập bằng zkAuth
+
+```text
+Password đúng
+  -> API tạo MFA challenge ngắn hạn
+  -> người dùng chọn zkAuth
+  -> MetaMask ký SIWE cho challenge đăng nhập
+  -> API trả credential envelope đã mã hóa
+  -> MetaMask eth_decrypt trong browser
+  -> người dùng nhập mã TOTP hiện tại
+  -> browser tìm leaf Poseidon(code, timestep) trong tree
+  -> browser tạo Merkle path và Groth16 proof
+  -> API kiểm tra root, timestep, nonce và Groth16 proof
+  -> API kiểm tra root còn active on-chain
+  -> challenge được hoàn thành và session được cấp
+```
+
+Private witness gồm mã TOTP và Merkle path. Public signals của circuit gồm:
+
+- `nullifier`
+- `root`
+- `timestep`
+- `nonce`
+
+API đối chiếu `root`, `timestep` và `nonce` trong public signals với challenge được cấp. Nonce phải là ngẫu nhiên, ngắn hạn và chỉ dùng một lần. Nullifier cần được kiểm tra/chống tái sử dụng theo policy của factor khi hoàn thiện cơ chế replay protection.
+
+### 4.3 Phần nào thực sự on-chain?
+
+`MerkleRootRegistry` hiện lưu nhiều root theo cặp `(wallet, root)`. Contract có thể:
+
+- thêm root mới bằng `setRoot(root)`;
+- kiểm tra một root đang active;
+- thu hồi root bằng `revokeRoot(wallet, root)`;
+- phát event để audit.
+
+Contract hiện tại **không có một root `immutable` duy nhất**. Mỗi tree vẫn chỉ có 256 leaf nên một epoch bao phủ khoảng 128 phút; ứng dụng giải quyết giới hạn này bằng cách tạo epoch tiếp theo trong browser và đăng ký root mới qua `setRoot`. Registry cho phép nhiều root active, còn API quản lý epoch hiện tại, root trước đó, grace period và cleanup ở cấp ứng dụng; không cần thay đổi contract hoặc thêm thao tác rotation nguyên tử.
+
+Groth16 proof hiện được kiểm tra ở API. Registry on-chain là nơi quản lý ownership/trạng thái của root, không phải verifier trustless cho toàn bộ Groth16 proof.
+
+## 5. Vì sao không lưu secret bằng khóa của backend?
+
+Có thể mã hóa secret bằng AES/KMS của backend và vẫn đăng root on-chain, nhưng khi đó backend có khả năng giải mã secret, sinh mọi TOTP tương lai và tạo các tree tiếp theo. Nếu backend hoặc khóa mã hóa bị xâm nhập, attacker có được năng lực tương đương sở hữu Authenticator.
+
+Cách này không làm blockchain ngừng hoạt động, nhưng làm yếu mục tiêu privacy và trust minimization của zkAuth. Vì vậy thiết kế được chọn là:
+
+- API có thể lưu ciphertext;
+- khóa giải mã phải thuộc phía người dùng/MetaMask;
+- backend không được có khả năng lấy TOTP secret plaintext;
+- blockchain không bao giờ nhận secret hoặc hash có thể dùng thay secret.
+
+## 6. Xoay root theo epoch đã triển khai, không quét lại QR
+
+### 6.1 Credential envelope phiên bản mới
+
+Để tạo tree tiếp theo bằng cùng cấu hình Authenticator, secret phải được giữ trong envelope mã hóa bằng khóa của ví:
+
+```ts
+{
+  version: 2,
+  factorType: "zk_totp",
+  walletAddress,
+  totpSecret,
+  merkleRoot,
+  baseStep,
+  treeJson,
+  epoch
+}
+```
+
+API chỉ nhìn thấy ciphertext. `totpSecret` chỉ xuất hiện sau khi MetaMask giải mã envelope trong browser.
+
+Envelope phải ràng buộc tối thiểu `factorType`, `walletAddress`, `merkleRoot`, `baseStep`, `epoch` và version để client có thể từ chối bundle sai ví, sai factor hoặc bị rollback.
+
+### 6.2 Luồng rotation
+
+Khi epoch hiện tại gần hết:
+
+1. Người dùng đăng nhập và chứng minh quyền kiểm soát ví đã bind.
+2. API trả credential envelope hiện tại.
+3. MetaMask giải mã envelope ở phía client.
+4. Browser lấy cùng `totpSecret` và tạo tree cho dải timestep kế tiếp.
+5. Browser mã hóa bundle mới bằng public encryption key của cùng ví.
+6. Ví gửi `setRoot(newRoot)` và chờ receipt thành công.
+7. API kiểm tra sender, contract, calldata và trạng thái `newRoot` on-chain.
+8. API cập nhật epoch/root/ciphertext hiện tại một cách nguyên tử ở database.
+9. Root cũ được giữ trong một grace period ngắn để tránh gián đoạn, sau đó ví gọi `revokeRoot`.
+
+```text
+Authenticator dùng cùng secret
+             |
+             | mã hiện tại
+             v
+Browser -- MetaMask decrypt --> secret + current tree
+   |
+   | tạo next tree / next root
+   | mã hóa next bundle bằng khóa ví
+   v
+MetaMask -- setRoot(nextRoot) --> MerkleRootRegistry
+   |
+   v
+API kiểm tra receipt, chuyển current epoch, rồi thu hồi old root theo policy
+```
+
+Người dùng **không quét QR lại** vì Authenticator và browser tiếp tục dùng cùng secret. Tuy nhiên, rotation không thể chạy hoàn toàn khi người dùng offline: MetaMask phải có mặt để giải mã secret và ký giao dịch root mới. Đây là đánh đổi có chủ ý để backend không biết secret.
+
+### 6.3 Trạng thái chuyển tiếp
+
+Trong lúc rotation, hệ thống phân biệt:
+
+- `currentRoot`: root đang dùng cho challenge mới;
+- `previousRoot`: root cũ còn được chấp nhận trong grace period;
+- root mới trong rotation challenge: root được browser chuẩn bị và chỉ trở thành `currentRoot` sau khi API xác minh proof, receipt và trạng thái on-chain.
+
+API chỉ phát challenge cho root hợp lệ của factor và gắn rotation challenge với đúng `factorId`, wallet đã bind, root hiện tại, epoch, timestep và nonce. Việc cập nhật database chỉ hoàn tất sau khi giao dịch root mới thành công và được xác nhận.
+
+Contract hiện tại cho phép nhiều root active nên có thể triển khai grace period bằng `setRoot(newRoot)` rồi `revokeRoot(oldRoot)`. Nếu cần rotation nguyên tử và event rõ hơn cho đồ án, có thể triển khai ABI mới như `rotateRoot(oldRoot, newRoot, epoch)`, nhưng đó là cải tiến tùy chọn chứ không phải điều kiện bắt buộc để loại bỏ giới hạn 128 phút.
+
+## 7. Trạng thái triển khai
+
+| Khả năng | Trạng thái hiện tại |
+| --- | --- |
+| Quét QR | Một lần khi enroll |
+| Số mã trong một tree | 256 theo circuit hiện tại |
+| Thời lượng một tree | Khoảng 128 phút |
+| Tổng thời gian dùng factor payload v2 | Không giới hạn về mặt kiến trúc nhờ rotation theo epoch |
+| TOTP secret trong envelope | Có trong payload v2, chỉ dưới dạng mã hóa bằng khóa ví |
+| Backend giải mã secret | Không |
+| Root mới on-chain | Ví đăng ký mỗi epoch bằng `setRoot` |
+| Root cũ | Grace period rồi ví revoke và gọi cleanup endpoint |
+| Yêu cầu người dùng online khi rotate | Có: MetaMask giải mã envelope và ký transaction |
+| Factor payload v1 cũ | Vẫn bắt buộc MFA; cần revoke/re-enroll một lần để hỗ trợ rotation |
+
+Tăng số leaf lên 512, 1.024 hoặc lớn hơn chỉ kéo dài một epoch. Nó làm tăng thời gian tạo tree, kích thước ciphertext, chi phí browser và độ sâu proof/circuit; không tự giải quyết kiến trúc hữu hạn. Epoch rotation mới là giải pháp dài hạn.
+
+## 8. Điều kiện chấp nhận của root rotation
+
+Cơ chế rotation được triển khai theo các điều kiện chấp nhận sau:
+
+1. Người dùng quét QR đúng một lần khi enroll.
+2. Sau khi tree đầu tiên hết dải timestep, cùng Authenticator vẫn tạo mã dùng được với root mới.
+3. TOTP secret không xuất hiện trong request plaintext, log, database plaintext hoặc blockchain.
+4. API không có khóa hoặc API nào cho phép giải mã credential envelope.
+5. Root mới chỉ được chấp nhận sau khi receipt on-chain hợp lệ và sender là ví đã bind.
+6. Root, epoch, ciphertext và trạng thái factor được cập nhật nhất quán khi có lỗi hoặc transaction thất bại.
+7. Challenge cũ, nonce đã dùng và proof của epoch/root khác bị từ chối.
+8. Root cũ hết grace period sẽ bị thu hồi và không thể dùng cho login mới.
+9. Test bao phủ enroll, login cuối epoch, rotation, login đầu epoch mới, rollback khi transaction thất bại và replay rejection.
+
+## 9. Giới hạn và đánh đổi còn lại
+
+- `eth_getEncryptionPublicKey` và `eth_decrypt` đã bị MetaMask đánh dấu deprecated; prototype hiện fail closed với wallet không hỗ trợ. Thiết kế production cần một cơ chế mã hóa phía client được duy trì lâu dài.
+- Nếu mất ví đã bind, người dùng không thể giải mã envelope để lấy lại secret hoặc xoay root; dự án hiện không có wallet rebind/recovery.
+- Nếu chỉ lưu secret trên một browser mà không có encrypted backup, xóa browser data sẽ làm mất khả năng rotation. Lưu ciphertext ở API giải quyết tính sẵn sàng mà không trao secret cho API.
+- Blockchain công khai wallet, root, timestamp và event. Nó không che giấu metadata on-chain.
+- Việc root ở on-chain không tự làm Groth16 verification trustless; proof hiện vẫn được verify ở API.
+- Với grace period, API phải ngăn downgrade/rollback về epoch cũ và chỉ phát challenge theo policy root hiện hành.
+
+## 10. Mã nguồn liên quan
+
+- Tạo secret, QR, Poseidon tree và browser proof: `apps/web/src/zkp/zkauth.ts`
+- Mã hóa credential envelope khi enroll: `apps/web/src/pages/EnrollZkAuthPage.tsx`
+- Kiểu request/response và envelope: `packages/shared/src/index.ts`
+- Chuẩn hóa public signals và verify Groth16: `apps/api/src/zkp/zkauth-proof.ts`
+- Registry root on-chain: `apps/contracts/contracts/MerkleRootRegistry.sol`
+- Ranh giới tổng thể on-chain/off-chain: `docs/blockchain-onchain-offchain.md`

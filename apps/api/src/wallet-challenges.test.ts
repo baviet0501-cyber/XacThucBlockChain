@@ -76,7 +76,7 @@ describe("independent factor wallet challenges", () => {
     app = createApp();
   });
 
-  async function createChallenge(purpose: "enroll" | "revoke") {
+  async function createChallenge(purpose: "enroll" | "revoke" | "rotate") {
     return request(app)
       .post("/v1/wallet/challenges")
       .set("Authorization", `Bearer ${accessToken}`)
@@ -120,6 +120,25 @@ describe("independent factor wallet challenges", () => {
     const challenge = await createChallenge("revoke");
     expect(challenge.status).toBe(201);
     expect(challenge.body.message).toContain("wallet:revoke");
+  });
+
+  it("allows rotate only for the bound address and active binding", async () => {
+    const challenge = await createChallenge("rotate");
+    expect(challenge.status).toBe(201);
+    expect(challenge.body.message).toContain("wallet:rotate");
+
+    const signature = await account.signMessage({ message: challenge.body.message });
+    const verified = await request(app)
+      .post("/v1/wallet/challenges/verify")
+      .set("User-Agent", userAgent)
+      .send({ challengeId: challenge.body.challengeId, address: account.address, signature });
+
+    expect(verified.status).toBe(200);
+    expect(verifyWalletProof(verified.body.walletProofToken, "rotate")).toMatchObject({
+      userId: "user-1",
+      address: account.address.toLowerCase(),
+      purpose: "rotate",
+    });
   });
 
   it("issues a login-scoped proof tied to the pending MFA challenge", async () => {

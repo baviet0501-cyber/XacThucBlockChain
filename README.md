@@ -10,7 +10,7 @@ Prototype MFA that lets an account use independent ZKPass and zkAuth factors wit
 
 ## Wallet-bound independent factors
 
-MetaMask signs single-use SIWE proofs scoped to `enroll`, `revoke`, or a pending password-login MFA challenge.
+MetaMask signs single-use SIWE proofs scoped to `enroll`, `revoke`, `rotate`, or a pending password-login MFA challenge.
 
 - The first ZKPass or zkAuth enrollment creates the account's MetaMask binding.
 - A later enrollment or either factor's revocation must prove control of that same address; another address is rejected.
@@ -18,9 +18,11 @@ MetaMask signs single-use SIWE proofs scoped to `enroll`, `revoke`, or a pending
 - ZKPass owns a wallet-scoped commitment in `CommitmentRegistry`; zkAuth owns a wallet-scoped Merkle root in `MerkleRootRegistry`.
 - Each factor has its own lifecycle. Revoking ZKPass does not revoke zkAuth, and revoking zkAuth does not revoke ZKPass.
 
-ZKPass enrollment has no UID or passphrase input. The API creates an opaque UUID and the browser creates a random BN254 secret, proves the resulting commitment, and encrypts the UID/secret payload for the bound MetaMask account. zkAuth encrypts its validated tree payload the same way. The API stores one opaque `x25519-xsalsa20-poly1305` ciphertext per factor and cannot decrypt it; plaintext exists only in browser memory while enrolling or signing in.
+ZKPass enrollment has no UID or passphrase input. The API creates an opaque UUID and the browser creates a random BN254 secret, proves the resulting commitment, and encrypts the UID/secret payload for the bound MetaMask account. zkAuth encrypts its validated tree, TOTP secret, and epoch metadata the same way. The API stores one opaque `x25519-xsalsa20-poly1305` ciphertext per factor and cannot decrypt it; plaintext exists only in browser memory while enrolling, signing in, or rotating an epoch.
 
 The encryption boundary is MetaMask-specific and uses the deprecated `eth_getEncryptionPublicKey` and `eth_decrypt` RPC methods. Unsupported wallets fail closed; the application never falls back to a passphrase or plaintext browser storage.
+
+See [`docs/zkauth-architecture.md`](docs/zkauth-architecture.md) for the detailed zkAuth data flow. Each Merkle tree still covers 256 codes (~128 minutes), but wallet-encrypted epoch rotation now lets the same Authenticator continue without rescanning its QR. Rotation can run proactively from Security or during login after expiry; the previous root receives a short grace period and is then revoked by the bound wallet.
 
 ## Strict blockchain enrollment
 

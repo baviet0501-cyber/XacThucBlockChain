@@ -38,6 +38,61 @@ test("encrypts and decrypts a strict wallet-bound ZKPass envelope", async ({ pag
   expect(Object.keys(result.envelope).sort()).toEqual(["ciphertext", "ephemPublicKey", "nonce", "version"]);
 });
 
+test("accepts strict legacy and rotatable zkAuth payloads", async ({ page }) => {
+  await page.goto("/");
+  const result = await page.evaluate(async () => {
+    const { validateZkAuthPayload, isRotatableZkAuthPayload } = await import("/src/wallet/factorEnvelope.ts");
+    const walletAddress = "0x1111111111111111111111111111111111111111";
+    const tree = {
+      root: "1",
+      leaves: Array(256).fill("0"),
+      layers: Array.from({ length: 9 }, (_, index) => Array(256 >> index).fill("0")),
+      depth: 8,
+      baseStep: 100,
+    };
+    tree.layers[0] = tree.leaves;
+    tree.layers[8] = [tree.root];
+    const treeJson = JSON.stringify(tree);
+    const legacy = validateZkAuthPayload({
+      version: 1,
+      factorType: "zk_totp",
+      walletAddress,
+      merkleRoot: "1",
+      baseStep: 100,
+      treeJson,
+    });
+    const rotatable = validateZkAuthPayload({
+      version: 2,
+      factorType: "zk_totp",
+      walletAddress,
+      merkleRoot: "1",
+      baseStep: 100,
+      treeJson,
+      totpSecret: "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",
+      epoch: 3,
+    });
+    let rejectedExtraKey = false;
+    try {
+      validateZkAuthPayload({ ...rotatable, plaintext: "leak" });
+    } catch {
+      rejectedExtraKey = true;
+    }
+    return {
+      legacyRotatable: isRotatableZkAuthPayload(legacy),
+      v2Rotatable: isRotatableZkAuthPayload(rotatable),
+      epoch: rotatable.version === 2 ? rotatable.epoch : -1,
+      rejectedExtraKey,
+    };
+  });
+
+  expect(result).toEqual({
+    legacyRotatable: false,
+    v2Rotatable: true,
+    epoch: 3,
+    rejectedExtraKey: true,
+  });
+});
+
 test("rejects malformed factor payloads and purges legacy plaintext trees", async ({ page }) => {
   await page.goto("/");
   const result = await page.evaluate(async () => {

@@ -95,14 +95,18 @@ function enrollmentFactor(
   };
 }
 
-export function mountLogin(mode: "both" | "zkpass") {
+export function mountLogin(mode: "both" | "zkpass" | "expired") {
   const harness = state();
   const services: IndependentLoginServices = {
     login: async () => ({
       status: "requires_mfa",
       challengeId: "11111111-1111-4111-8111-111111111111",
       walletChainId: 300,
-      factors: mode === "both" ? [factor("zkpass", "zk_passwordless"), factor("zkauth", "zk_totp")] : [factor("zkpass", "zk_passwordless")],
+      factors: mode === "both"
+        ? [factor("zkpass", "zk_passwordless"), factor("zkauth", "zk_totp")]
+        : mode === "expired"
+          ? [factor("zkauth", "zk_totp")]
+          : [factor("zkpass", "zk_passwordless")],
       expiresAt: "2026-07-11T01:00:00.000Z",
     }),
     authorize: async () => {
@@ -111,18 +115,56 @@ export function mountLogin(mode: "both" | "zkpass") {
     },
     zkpassChallenge: async () => { harness.calls.push("zkpass.challenge"); return { nonce: "1", uid: "550e8400-e29b-41d4-a716-446655440099", commitment: "1", credentialEnvelope, provingKeyURI: "", circuitWasmURI: "", expiresAt: "" }; },
     zkpassVerify: async () => { harness.calls.push("zkpass.verify"); return { status: "authenticated", accessToken: "token", user: { id: "user", email: "user@example.test", displayName: "User", roles: ["member"], mfaEnabled: true, createdAt: "", lastLoginAt: null } }; },
-    zkauthChallenge: async () => { harness.calls.push("zkauth.challenge"); return { nonce: "2", timestep: 3, merkleRoot: "4", baseStep: 3, credentialEnvelope, expiresAt: "" }; },
+    zkauthChallenge: async () => {
+      harness.calls.push("zkauth.challenge");
+      if (mode === "expired") {
+        return {
+          mode: "rotate",
+          rotationChallengeId: "22222222-2222-4222-8222-222222222222",
+          nonce: "2",
+          timestep: 3,
+          currentRoot: "4",
+          currentBaseStep: 3,
+          currentEpoch: 0,
+          nextBaseStep: 2,
+          nextEpoch: 1,
+          payloadVersion: 2,
+          credentialEnvelope,
+          enrollmentMetadata: { chainId: 300, requiresClientTransactions: false },
+          expiresAt: "",
+        };
+      }
+      return { mode: "verify", nonce: "2", timestep: 3, merkleRoot: "4", baseStep: 3, epoch: 0, payloadVersion: 1, credentialEnvelope, expiresAt: "" };
+    },
     zkauthVerify: async () => { harness.calls.push("zkauth.verify"); return { status: "authenticated", accessToken: "token", user: { id: "user", email: "user@example.test", displayName: "User", roles: ["member"], mfaEnabled: true, createdAt: "", lastLoginAt: null } }; },
+    zkauthRotateAndVerify: async () => { harness.calls.push("zkauth.rotate-verify"); return { status: "authenticated", accessToken: "token", user: { id: "user", email: "user@example.test", displayName: "User", roles: ["member"], mfaEnabled: true, createdAt: "", lastLoginAt: null } }; },
     decryptZkPass: async () => { harness.calls.push("wallet:decrypt-zkpass"); return { version: 1, factorType: "zk_passwordless", walletAddress, uid: "550e8400-e29b-41d4-a716-446655440099", secret: "1", commitment: "1" }; },
     decryptZkAuth: async () => { harness.calls.push("wallet:decrypt-zkauth"); return { version: 1, factorType: "zk_totp", walletAddress, merkleRoot: "4", baseStep: 3, treeJson: "{}" }; },
     buildZkPassProof: async () => { harness.calls.push("zkpass.proof"); return proof; },
     buildZkAuthProof: async () => { harness.calls.push("zkauth.proof"); return { proof, timestep: 3 }; },
+    buildZkAuthRotation: async (_authorization, factorId, challenge) => {
+      harness.calls.push("zkauth.rotation");
+      return {
+        factorId,
+        rotationChallengeId: challenge.rotationChallengeId,
+        newRoot: "5",
+        newBaseStep: challenge.nextBaseStep,
+        newEpoch: challenge.nextEpoch,
+        timestep: challenge.timestep,
+        proof,
+        credentialEnvelope,
+      };
+    },
   };
   render(<LoginPage services={services} onLogin={() => harness.calls.push("onLogin")} />);
 }
 
 const authorization = { provider: {} as any, account: walletAddress, walletProofToken: "wallet-proof" };
-export function mountZkPassEnrollment(options: EnrollmentFactorScenario = {}) {
+
+function createEnrollmentBase(
+  factorType: "zk_passwordless" | "zk_totp",
+  options: EnrollmentFactorScenario,
+) {
   const harness = state();
   let failuresRemaining = options.listFailures ?? 0;
   let postSuccessFailuresRemaining = options.postSuccessListFailures ?? 0;
@@ -133,7 +175,8 @@ export function mountZkPassEnrollment(options: EnrollmentFactorScenario = {}) {
     resolveFirstList = resolve;
   });
   if (options.deferFirstList) harness.resolveFactorList = resolveFirstList;
-  const services: EnrollZkPassServices = {
+
+  const baseServices = {
     listFactors: async () => {
       harness.calls.push("factors.list");
       const callNumber = ++listCalls;
@@ -155,7 +198,7 @@ export function mountZkPassEnrollment(options: EnrollmentFactorScenario = {}) {
       return {
         factors: responseStatus === "none"
           ? []
-          : [enrollmentFactor("zk_passwordless", responseStatus)],
+          : [enrollmentFactor(factorType, responseStatus)],
         mfaRequired: responseStatus === "active",
       };
     },
@@ -167,6 +210,17 @@ export function mountZkPassEnrollment(options: EnrollmentFactorScenario = {}) {
       } as any;
     },
     enrollmentMetadata: async () => { harness.calls.push("enrollment.metadata"); return factorApi.enrollmentMetadata(); },
+  };
+
+  const setFactorStatus = (status: FactorInfo["status"] | "none") => { factorStatus = status; };
+
+  return { harness, baseServices, setFactorStatus };
+}
+
+export function mountZkPassEnrollment(options: EnrollmentFactorScenario = {}) {
+  const { harness, baseServices, setFactorStatus } = createEnrollmentBase("zk_passwordless", options);
+  const services: EnrollZkPassServices = {
+    ...baseServices,
     enrollmentChallenge: async () => {
       harness.calls.push("zkpass.enrollment-challenge");
       return { enrollmentId: "enrollment-challenge", uid: "550e8400-e29b-41d4-a716-446655440099", nonce: "4", expiresAt: "2026-07-11T01:00:00.000Z" };
@@ -178,7 +232,7 @@ export function mountZkPassEnrollment(options: EnrollmentFactorScenario = {}) {
     enroll: async (data) => {
       harness.calls.push("zkpass.enroll");
       harness.enrollments.push(data);
-      factorStatus = "active";
+      setFactorStatus("active");
       return { factorId: "factor", status: "active" };
     },
   };
@@ -191,52 +245,11 @@ export function mountZkPassEnrollment(options: EnrollmentFactorScenario = {}) {
 export function mountZkAuthEnrollment(options: EnrollmentFactorScenario & {
   confirmationMode?: "success" | "retry";
 } = {}) {
-  const harness = state();
-  let failuresRemaining = options.listFailures ?? 0;
-  let postSuccessFailuresRemaining = options.postSuccessListFailures ?? 0;
-  let factorStatus = options.factorStatus ?? "none";
-  let listCalls = 0;
-  let resolveFirstList = () => {};
-  const firstListReady = new Promise<void>((resolve) => {
-    resolveFirstList = resolve;
-  });
-  if (options.deferFirstList) harness.resolveFactorList = resolveFirstList;
+  const { harness, baseServices, setFactorStatus } = createEnrollmentBase("zk_totp", options);
   let confirmationAttempts = 0;
   const services: EnrollZkAuthServices = {
-    listFactors: async () => {
-      harness.calls.push("factors.list");
-      const callNumber = ++listCalls;
-      if (callNumber === 1 && options.deferFirstList) {
-        await firstListReady;
-        harness.calls.push("factors.list:deferred-resolved");
-      }
-      if (failuresRemaining > 0) {
-        failuresRemaining--;
-        throw new Error("factor status unavailable");
-      }
-      if (factorStatus === "active" && postSuccessFailuresRemaining > 0) {
-        postSuccessFailuresRemaining--;
-        throw new Error("factor status unavailable");
-      }
-      const responseStatus = callNumber === 1
-        ? options.firstListStatus ?? factorStatus
-        : factorStatus;
-      return {
-        factors: responseStatus === "none"
-          ? []
-          : [enrollmentFactor("zk_totp", responseStatus)],
-        mfaRequired: responseStatus === "active",
-      };
-    },
-    authorize: async () => {
-      harness.calls.push("wallet:enroll");
-      return {
-        ...authorization,
-        operation: { dispose: () => harness.calls.push("wallet.dispose") },
-      } as any;
-    },
-    enrollmentMetadata: async () => { harness.calls.push("enrollment.metadata"); return factorApi.enrollmentMetadata(); },
-    createArtifacts: async () => { harness.calls.push("zkauth.artifacts"); return { treeJson: "{}", merkleRoot: "2", baseStep: 3, otpauthUri: "otpauth://test", qrCode: "data:image/png;base64,AA==" }; },
+    ...baseServices,
+    createArtifacts: async () => { harness.calls.push("zkauth.artifacts"); return { treeJson: "{}", merkleRoot: "2", baseStep: 3, totpSecret: "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", epoch: 0, otpauthUri: "otpauth://test", qrCode: "data:image/png;base64,AA==" }; },
     encrypt: async () => { harness.calls.push("wallet:encrypt-zkauth"); return credentialEnvelope; },
     registerOnChain: async () => { harness.calls.push("zkauth.transaction"); return `0x${"b".repeat(64)}`; },
     enroll: async (data) => { harness.calls.push("zkauth.enroll"); harness.enrollments.push(data); return { factorId: "factor", status: "pending", confirmationNonce: "4" as any }; },
@@ -245,7 +258,7 @@ export function mountZkAuthEnrollment(options: EnrollmentFactorScenario & {
       confirmationAttempts++;
       harness.calls.push(`zkauth.confirm:${confirmationAttempts}`);
       if (options.confirmationMode === "retry" && confirmationAttempts === 1) throw new Error("invalid confirmation");
-      factorStatus = "active";
+      setFactorStatus("active");
       return { status: "active" };
     },
   };
@@ -257,7 +270,7 @@ export function mountZkAuthEnrollment(options: EnrollmentFactorScenario & {
     <Route path="/security" element={<LocationProbe />} />
   </Routes>;
   harness.showEnrollmentFactorStatus = (status) => {
-    factorStatus = status;
+    setFactorStatus(status);
     rerender(enrollmentRoutes(), options);
   };
   render(enrollmentRoutes(), options);

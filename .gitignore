@@ -56,3 +56,7 @@ scripts/bin/
 *.swp
 *.swo
 nul
+
+# Claude CLI artifacts (repo convention is AGENTS.md)
+.claude/
+CLAUDE.md

@@ -4,7 +4,7 @@ vi.mock("./db/prisma.js", () => {
   const prisma = {
     $transaction: vi.fn(async (callback: (tx: typeof prisma) => unknown) => callback(prisma)),
     user: { findUnique: vi.fn(), update: vi.fn() },
-    factor: { findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn(), findMany: vi.fn() },
+    factor: { findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn(), updateMany: vi.fn(), findMany: vi.fn() },
     session: { create: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
     mfaChallenge: { create: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn() },
     authEvent: { create: vi.fn(), update: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), count: vi.fn(), groupBy: vi.fn() },
@@ -100,9 +100,9 @@ const userAgent = "independent-zk-factor-test";
 const encryptedEnvelope = {
   ciphertext: JSON.stringify({
     version: "x25519-xsalsa20-poly1305",
-    nonce: "bm9uY2U=",
-    ephemPublicKey: "cHVibGljLWtleQ==",
-    ciphertext: "Y2lwaGVydGV4dA==",
+    nonce: Buffer.alloc(24).toString("base64"),
+    ephemPublicKey: Buffer.alloc(32).toString("base64"),
+    ciphertext: Buffer.alloc(16).toString("base64"),
   }),
   scheme: "x25519-xsalsa20-poly1305",
   version: 1,
@@ -171,6 +171,10 @@ describe("independent ZK factor completion", () => {
         label: "zkAuth-300",
         merkleRoot: "root",
         zkAuthBaseStep: Math.floor(Date.now() / 30_000) - 1,
+        zkAuthEpoch: 0,
+        zkAuthPayloadVersion: 2,
+        zkAuthPreviousRoot: null,
+        zkAuthPreviousValidUntil: null,
         credentialEnvelope: encryptedEnvelope,
         walletBindingId: binding.id,
         walletBinding: binding,
@@ -193,7 +197,12 @@ describe("independent ZK factor completion", () => {
     }));
     (prisma.user.update as any).mockResolvedValue({});
     (prisma.factor.findFirst as any).mockImplementation(async ({ where }: any) =>
-      Object.values(factors).find((factor: any) => factor.type === where.type && factor.status === "active") ?? null
+      Object.values(factors).find((factor: any) =>
+        (!where.id || factor.id === where.id) &&
+        (!where.userId || factor.userId === where.userId) &&
+        (!where.type || factor.type === where.type) &&
+        (!where.status || factor.status === where.status)
+      ) ?? null
     );
     (prisma.factor.findUnique as any).mockImplementation(async ({ where }: any) => factors[where.id] ?? null);
     (prisma.factorCredentialEnvelope.findUnique as any).mockImplementation(async ({ where }: any) =>
@@ -203,6 +212,16 @@ describe("independent ZK factor completion", () => {
       where.id === binding.id ? binding : null
     );
     (prisma.factor.update as any).mockResolvedValue({});
+    (prisma.factor.updateMany as any).mockImplementation(async ({ where, data }: any) => {
+      const factor = factors[where.id];
+      if (!factor || factor.merkleRoot !== where.merkleRoot) return { count: 0 };
+      Object.assign(factor, data);
+      return { count: 1 };
+    });
+    (prisma.factorCredentialEnvelope.upsert as any).mockImplementation(async ({ where, update }: any) => {
+      if (factors[where.factorId]) factors[where.factorId].credentialEnvelope = update;
+      return {};
+    });
     (prisma.mfaChallenge.create as any).mockImplementation(async ({ data }: any) => ({ ...challenge, ...data }));
     (prisma.mfaChallenge.findUnique as any).mockImplementation(async () => challenge);
     (prisma.mfaChallenge.updateMany as any).mockImplementation(async ({ data }: any) => {
@@ -412,6 +431,90 @@ describe("independent ZK factor completion", () => {
     expect(response.body.status).toBe("authenticated");
     expect(verifyZkAuthGroth16Proof).toHaveBeenCalledOnce();
     expect(verifyZKPassProof).not.toHaveBeenCalled();
+  });
+
+  it("rotates an expired zkAuth epoch before creating the login session and rejects replay", async () => {
+    factors[zkauthFactorId].zkAuthBaseStep = Math.floor(Date.now() / 30_000) - 256;
+    await passwordLogin();
+    const issued = await request(app)
+      .post("/v1/zkauth/challenge")
+      .set("User-Agent", userAgent)
+      .send({ challengeId, factorId: zkauthFactorId, walletProofToken: await loginWalletProof() });
+
+    expect(issued.status).toBe(200);
+    expect(issued.body).toMatchObject({
+      mode: "rotate",
+      currentRoot: "root",
+      currentEpoch: 0,
+      nextEpoch: 1,
+      payloadVersion: 2,
+    });
+    expect(prisma.session.create).not.toHaveBeenCalled();
+
+    const rotationProof = {
+      ...proof,
+      pub_signals: ["nullifier", "new-root", String(issued.body.timestep), issued.body.nonce],
+    };
+    const body = {
+      challengeId,
+      factorId: zkauthFactorId,
+      rotationChallengeId: issued.body.rotationChallengeId,
+      newRoot: "new-root",
+      newBaseStep: issued.body.nextBaseStep,
+      newEpoch: issued.body.nextEpoch,
+      timestep: issued.body.timestep,
+      proof: rotationProof,
+      credentialEnvelope: encryptedEnvelope,
+    };
+
+    const rotated = await request(app)
+      .post("/v1/zkauth/rotate-and-verify")
+      .set("User-Agent", userAgent)
+      .send(body);
+    const replay = await request(app)
+      .post("/v1/zkauth/rotate-and-verify")
+      .set("User-Agent", userAgent)
+      .send(body);
+
+    expect(rotated.status).toBe(200);
+    expect(rotated.body.status).toBe("authenticated");
+    expect(factors[zkauthFactorId]).toMatchObject({
+      merkleRoot: "new-root",
+      zkAuthEpoch: 1,
+      zkAuthPreviousRoot: "root",
+    });
+    expect(prisma.session.create).toHaveBeenCalledTimes(1);
+    expect(replay.status).toBe(400);
+  });
+
+  it.each([
+    { label: "accepts during grace period", offsetMs: 60_000, expectedStatus: 200, sessionCreated: true },
+    { label: "rejects after grace period", offsetMs: -1, expectedStatus: 403, sessionCreated: false },
+  ])("previous-root proof: $label", async ({ offsetMs, expectedStatus, sessionCreated }) => {
+    const issued = await issueZkAuthChallenge();
+    factors[zkauthFactorId] = {
+      ...factors[zkauthFactorId],
+      merkleRoot: "new-root",
+      zkAuthEpoch: 1,
+      zkAuthPreviousRoot: "root",
+      zkAuthPreviousValidUntil: new Date(Date.now() + offsetMs),
+    };
+    const oldRootProof = {
+      ...proof,
+      pub_signals: ["nullifier", "root", String(issued.body.timestep), issued.body.nonce],
+    };
+
+    const response = await request(app)
+      .post("/v1/zkauth/verify")
+      .set("User-Agent", userAgent)
+      .send({ challengeId, factorId: zkauthFactorId, timestep: issued.body.timestep, proof: oldRootProof });
+
+    expect(response.status).toBe(expectedStatus);
+    if (sessionCreated) {
+      expect(prisma.session.create).toHaveBeenCalledOnce();
+    } else {
+      expect(prisma.session.create).not.toHaveBeenCalled();
+    }
   });
 
   it("rejects a selected factor owned by another user", async () => {
