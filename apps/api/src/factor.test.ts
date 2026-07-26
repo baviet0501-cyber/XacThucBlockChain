@@ -10,7 +10,7 @@ vi.mock("./db/prisma.js", () => {
     factor: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     session: { create: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
     mfaChallenge: { create: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn() },
-    authEvent: { create: vi.fn(), update: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), count: vi.fn(), groupBy: vi.fn() },
+    authEvent: { create: vi.fn(), updateMany: vi.fn(async () => ({ count: 1 })), update: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), count: vi.fn(), groupBy: vi.fn() },
     auditAnchor: { upsert: vi.fn() },
     contractState: { findMany: vi.fn() },
     walletBinding: { findUnique: vi.fn(), create: vi.fn(), findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn() },

@@ -11,6 +11,7 @@ import {
   randomId,
   passwordSchema,
 } from "../security.js";
+import { clientIp, clientUserAgent, requestContextHashes } from "../request-context.js";
 import { getStore } from "../store.js";
 import { authGuard } from "../middleware/auth.js";
 import { wrap } from "../middleware/async.js";
@@ -150,8 +151,8 @@ export function registerAuthRoutes(router: Router): Router {
     wrap(async (req, res) => {
       const { email, password, displayName } = registerSchema.parse(req.body);
       const { requestId } = req;
-      const ip = req.ip ?? "unknown";
-      const ua = req.headers["user-agent"] ?? "unknown";
+      const ip = clientIp(req);
+      const ua = clientUserAgent(req);
 
       // Check existing user
       const existing = await prisma.user.findUnique({ where: { email } });
@@ -198,8 +199,8 @@ export function registerAuthRoutes(router: Router): Router {
     wrap(async (req, res) => {
       const { email, password } = loginSchema.parse(req.body);
       const { requestId } = req;
-      const ip = req.ip ?? "unknown";
-      const ua = req.headers["user-agent"] ?? "unknown";
+      const ip = clientIp(req);
+      const ua = clientUserAgent(req);
 
       // Find user
       const user = await prisma.user.findUnique({
@@ -243,8 +244,9 @@ export function registerAuthRoutes(router: Router): Router {
         throw new AppError("AUTH_001", 401, "Invalid email or password");
       }
 
-      const ipHash = sha256Hex(ip);
-      const uaHash = sha256Hex(ua);
+      // The same helper the wallet-challenge and MFA verifiers use, so the
+      // hashes stored on the challenge row below can actually be reproduced.
+      const { ipHash, userAgentHash: uaHash } = requestContextHashes(req);
       const activeZkFactors = user.factors.filter(isCurrentZkFactor);
 
       if (activeZkFactors.length > 0) {
@@ -351,15 +353,24 @@ export function registerAuthRoutes(router: Router): Router {
           throw new AppError("AUTH_001", 401, "Session not found or revoked");
         }
 
-        // Create new tokens
-        const ip = req.ip ?? "unknown";
-        const ua = req.headers["user-agent"] ?? "unknown";
+        // Email and roles come from the user row, never from the token the
+        // client just handed us. A refresh token minted before a demotion
+        // carries the old roles in its payload, and copying them forward let
+        // every rotation re-mint them for the token's full 30-day life — a
+        // revoked admin kept admin claims as long as they kept refreshing.
+        const user = await prisma.user.findUnique({
+          where: { id: payload.userId },
+        });
+        if (!user) {
+          throw new AppError("AUTH_001", 401, "Session not found or revoked");
+        }
+
         const tokens = await createTokens(
-          payload.userId,
-          payload.email,
-          payload.roles,
-          ip,
-          ua,
+          user.id,
+          user.email,
+          user.roles,
+          clientIp(req),
+          clientUserAgent(req),
           sourceSession.factorsUsed,
           sourceSession.factorsRequired
         );

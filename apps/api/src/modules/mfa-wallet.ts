@@ -2,7 +2,7 @@ import type { Request } from "express";
 import { AppError } from "@blockchain-mfa/shared";
 import { config } from "../config.js";
 import { prisma } from "../db/prisma.js";
-import { sha256Hex } from "../security.js";
+import { requestContextHashes } from "../request-context.js";
 import { getStore } from "../store.js";
 import { verifyWalletProof, walletProofStoreKey } from "../wallet-tokens.js";
 
@@ -25,8 +25,7 @@ export async function verifyLoginWalletProof(args: {
   } catch {
     throw new AppError("AUTH_001", 401, "Valid login wallet proof required");
   }
-  const ipHash = sha256Hex(args.req.ip ?? "unknown");
-  const userAgentHash = sha256Hex(args.req.get("user-agent") ?? "unknown");
+  const { ipHash, userAgentHash } = requestContextHashes(args.req);
   if (
     proof.userId !== args.userId || proof.mfaChallengeId !== args.challengeId ||
     proof.ipHash !== ipHash || proof.userAgentHash !== userAgentHash

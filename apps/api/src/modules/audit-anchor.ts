@@ -10,6 +10,13 @@ import { sha256Hex } from "../security.js";
 const AUDIT_RETRY_BASE_MS = 60_000;
 const AUDIT_RETRY_MAX_MS = 60 * 60_000;
 
+/**
+ * How long a claimed row stays hidden from other anchor attempts. Comfortably
+ * longer than a send plus a receipt wait, short enough that a process killed
+ * mid-send has its row picked up again without operator action.
+ */
+const ANCHOR_LEASE_MS = 5 * 60_000;
+
 function computeNextRetryDelayMs(nextAttemptNumber: number) {
   return Math.min(
     AUDIT_RETRY_BASE_MS * 2 ** Math.max(nextAttemptNumber - 1, 0),
@@ -69,6 +76,41 @@ function markAuditEvent(
   ).catch((e) => console.warn("[audit] status update failed:", e));
 }
 
+/**
+ * Take the row before spending a transaction on it.
+ *
+ * Three paths reach anchorAuditEventNow concurrently — the fire-and-forget send
+ * that createAuthEvent starts, the interval worker, and the admin reconcile
+ * route — and until now none of them wrote anything to the row before sending.
+ * The reconcile query matches on `nextAnchorAttemptAt <= now`, so a row whose
+ * first transaction was still waiting for its receipt looked exactly like a row
+ * nobody had touched, and the worker anchored it a second time. The contract's
+ * "already anchored" revert caught that only after the gas was spent, and not
+ * at all while the first transaction was unmined.
+ *
+ * Pushing `nextAnchorAttemptAt` into the future takes the row out of that query
+ * for the lease window, which is why no new status value — and so no migration
+ * — is needed. The claim deliberately leaves `anchorAttempts` alone: attempts
+ * are counted once per outcome by the terminal write, and incrementing here
+ * would inflate the retry backoff on every claim.
+ */
+async function claimAuditEvent(eventId: string, now: Date): Promise<boolean> {
+  const claimed = await prisma.authEvent.updateMany({
+    where: {
+      id: eventId,
+      anchorStatus: {
+        in: [AuditAnchorStatus.Queued, AuditAnchorStatus.Failed],
+      },
+      OR: [
+        { nextAnchorAttemptAt: null },
+        { nextAnchorAttemptAt: { lte: now } },
+      ],
+    },
+    data: { nextAnchorAttemptAt: new Date(now.getTime() + ANCHOR_LEASE_MS) },
+  });
+  return claimed.count === 1;
+}
+
 async function anchorAuditEventNow(
   eventId: string,
   eventHash: string,
@@ -76,6 +118,12 @@ async function anchorAuditEventNow(
 ): Promise<AuditAnchorStatus> {
   const attemptedAt = new Date();
   const nextAttemptNumber = currentAttempts + 1;
+
+  if (!(await claimAuditEvent(eventId, attemptedAt))) {
+    // Another attempt holds the lease, or the row already reached a terminal
+    // status. Either way this caller must not send a transaction for it.
+    return AuditAnchorStatus.Queued;
+  }
 
   if (!chainClient.enabled) {
     await markAuditEvent(eventId, AuditAnchorStatus.Simulated, {
@@ -196,7 +244,12 @@ async function anchorAuditEventNow(
 
 export function anchorEventAsync(eventId: string | undefined, eventHash: string) {
   if (!eventId) return;
-  void anchorAuditEventNow(eventId, eventHash);
+  // Anchoring is best-effort bookkeeping running outside the request. Since the
+  // lease claim can now reject on its own (a database problem, not an anchoring
+  // one), swallow it here rather than surfacing an unhandled rejection.
+  void anchorAuditEventNow(eventId, eventHash).catch((err) =>
+    console.warn("[audit] anchor attempt failed:", err)
+  );
 }
 
 export async function reconcileAuditAnchors(limit = 25) {
@@ -216,7 +269,7 @@ export async function reconcileAuditAnchors(limit = 25) {
   });
 
   const summary = {
-    retried: pendingEvents.length,
+    retried: 0,
     anchored: 0,
     simulated: 0,
     failed: 0,
@@ -228,6 +281,10 @@ export async function reconcileAuditAnchors(limit = 25) {
       event.eventHash,
       event.anchorAttempts ?? 0
     );
+    // Still Queued means the claim went to someone else between this query and
+    // the attempt. Counting it as retried would report work never done.
+    if (status === AuditAnchorStatus.Queued) continue;
+    summary.retried += 1;
     if (status === AuditAnchorStatus.Anchored) summary.anchored += 1;
     if (status === AuditAnchorStatus.Simulated) summary.simulated += 1;
     if (status === AuditAnchorStatus.Failed) summary.failed += 1;

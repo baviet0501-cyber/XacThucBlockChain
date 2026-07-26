@@ -22,6 +22,7 @@ import {
   createRecoveryCodeHash,
   verifyRecoveryCode,
 } from "./security.js";
+import { deriveRefreshSecret } from "./config.js";
 
 describe("Security: Password Hashing", () => {
   it("should hash and verify a password", async () => {
@@ -159,6 +160,19 @@ describe("Security: JWT", () => {
     const token = signAccessToken(payload);
     const decoded = verifyToken(token);
     expect(decoded.userId).toBe(payload.userId);
+  });
+
+  it("derives a refresh signing key that is not the access key", () => {
+    // Leaving REFRESH_JWT_SECRET unset used to make the two keys identical, so
+    // an access token and a refresh token were the same artifact to a verifier.
+    expect(deriveRefreshSecret("access-secret")).toBe(sha256Hex("access-secret:refresh"));
+    expect(deriveRefreshSecret("access-secret")).not.toBe("access-secret");
+  });
+
+  it("refuses an access token presented as a refresh token", () => {
+    const accessToken = signAccessToken(payload);
+    expect(() => verifyRefreshToken(accessToken)).toThrow();
+    expect(() => verifyAccessToken(signRefreshToken(payload))).toThrow();
   });
 });
 

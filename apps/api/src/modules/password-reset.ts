@@ -10,6 +10,7 @@ import {
   passwordSchema,
   verifyPassword,
 } from "../security.js";
+import { clientIp, clientUserAgent, type RequestLike } from "../request-context.js";
 import { createAuthEvent } from "./audit-anchor.js";
 
 const OTP_TTL_MS = 10 * 60 * 1000;
@@ -50,17 +51,16 @@ async function recordResetEvent(
   eventType: string,
   outcome: AuthEventOutcome,
   reason: string | undefined,
-  req: { requestId?: string; ip?: string; headers: { [key: string]: string | string[] | undefined } }
+  req: RequestLike & { requestId?: string }
 ) {
-  const userAgent = req.headers["user-agent"];
   await createAuthEvent(
     userId,
     eventType,
     outcome,
     reason,
     req.requestId ?? "unknown",
-    req.ip ?? "unknown",
-    Array.isArray(userAgent) ? userAgent.join(" ") : userAgent ?? "unknown"
+    clientIp(req),
+    clientUserAgent(req)
   );
 }
 

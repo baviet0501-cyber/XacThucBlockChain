@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from "express";
+import { clientIp } from "../request-context.js";
 import { getStore } from "../store.js";
 import { RATE_LIMIT_WINDOW_MS, RATE_LIMIT_MAX_REQUESTS, ErrorCodes, AppError } from "@blockchain-mfa/shared";
 
@@ -13,7 +14,11 @@ export function rateLimitMiddleware(
     return;
   }
 
-  const key = `ratelimit:${req.ip}:${req.method}:${req.path}`;
+  // Interpolating req.ip directly turned an undetermined address into the
+  // literal string "undefined", so every such client shared one 300/min
+  // bucket and could lock the others out. The placeholder is still shared,
+  // but it is now the same one the audit and challenge paths record.
+  const key = `ratelimit:${clientIp(req)}:${req.method}:${req.path}`;
   const store = getStore();
 
   store.incr(key).then((count) => {

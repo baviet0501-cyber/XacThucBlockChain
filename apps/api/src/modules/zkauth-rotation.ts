@@ -14,7 +14,8 @@ import {
 import { config } from "../config.js";
 import { prisma } from "../db/prisma.js";
 import { parseEncryptedFactorEnvelope } from "../factor-envelope.js";
-import { randomId, randomToken, sha256Hex } from "../security.js";
+import { randomId, randomToken } from "../security.js";
+import { clientIp, clientUserAgent, requestContextHashes } from "../request-context.js";
 import { getStore } from "../store.js";
 import { normalizeZkAuthPublicSignals, verifyZkAuthGroth16Proof } from "../zkp/zkauth-proof.js";
 import { createAuthEvent } from "./audit-anchor.js";
@@ -100,8 +101,8 @@ async function recordRotationDenial(
       AuthEventOutcome.Failure,
       code,
       req.requestId,
-      req.ip ?? "unknown",
-      req.get("user-agent") ?? "unknown",
+      clientIp(req),
+      clientUserAgent(req),
       { merkleRoot: challenge.currentRoot }
     );
   } catch (err) {
@@ -122,8 +123,8 @@ async function recordRotationSuccess(
       AuthEventOutcome.Success,
       undefined,
       req.requestId,
-      req.ip ?? "unknown",
-      req.get("user-agent") ?? "unknown",
+      clientIp(req),
+      clientUserAgent(req),
       { merkleRoot }
     );
   } catch (err) {
@@ -132,10 +133,7 @@ async function recordRotationSuccess(
 }
 
 function requestContext(req: RotationRequest) {
-  return {
-    ipHash: sha256Hex(req.ip ?? "unknown"),
-    userAgentHash: sha256Hex(req.get("user-agent") ?? "unknown"),
-  };
+  return requestContextHashes(req);
 }
 
 export function currentZkAuthTimestep(): number {

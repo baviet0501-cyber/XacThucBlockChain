@@ -47,6 +47,7 @@ Enroll, revoke, va moi lan dung ZK factor deu co SIWE wallet proof mot lan, duoc
 
 - Neo event hash va public metadata cho audit.
 - Khong phai noi verify toan bo Groth16 proof va khong thay the factor registry.
+- Ba duong cung goi anchor: send fire-and-forget luc tao event, interval worker, va route reconcile cua admin. API lease row truoc khi gui transaction bang mot CAS `updateMany` day `nextAnchorAttemptAt` len 5 phut, nen reconcile khong nhat lai row dang cho receipt. Lease o database, khong o process, nen no chan ca truong hop nhieu instance. Revert "already anchored" cua contract con lai la lop cuoi, va no chi bat sau khi gas da tieu.
 
 ## Du lieu API va browser
 
@@ -83,7 +84,11 @@ Response request reset luon la `{ status: "accepted" }` va UI khong bao gio hien
 - `eth_getEncryptionPublicKey` va `eth_decrypt` la RPC MetaMask da deprecated; prototype fail closed neu wallet khong ho tro.
 - Groth16 duoc verify o API; registry on-chain quan ly ownership cua commitment/root cong khai, khong la verifier trustless cua toan bo proof.
 - Browser proving tai WASM/zkey lon va ton CPU/RAM; can benchmark tren thiet bi muc tieu.
-- Mat wallet da bind khong co rebind path. Day la gioi han co chu y cua prototype hien tai.
+- Mat wallet da bind khong the giai ma envelope cu. Duong ra duy nhat la `/auth/recovery/reset-factors`: recovery code revoke moi ZK factor va chinh `WalletBinding`, roi user enroll lai bang wallet moi. Endpoint nay khong mint session, nen no khong phai duong tat qua MFA.
+- Challenge va wallet proof duoc bind vao cap (IP, User-Agent) qua sha256. Ca hai gia tri deu do client gui va deu forge duoc boi ke o cung duong mang, nen rang buoc nay chi chan replay tu mot client **khac**, khong chan attacker o cung vi tri mang. Moi module dung chung mot helper (`apps/api/src/request-context.ts`) va cung mot placeholder `"unknown"`; truoc day `wallet-challenges.ts` hash chuoi rong nen client khong gui User-Agent bi 403 vinh vien.
+- API khong goi `app.set("trust proxy")`. Dat sau reverse proxy thi `req.ip` la dia chi cua proxy, nen rate-limit bucket va context hash gom ve mot gia tri cho moi proxy. **Co y khong sua**: bat trust proxy ma sai so hop khien client tu forge `X-Forwarded-For` de vua ne rate limit vua dau doc context binding, va gia tri dung phu thuoc tung deployment.
+- `NODE_ENV=production` ma thieu `REDIS_URL` van chay tiep bang store in-memory thay vi fail closed. **Co y khong sua**: rate limit, wallet challenge, va state single-use cua proof/nonce khi do chi ton tai trong tung process — nhieu instance khong chia se, restart la mat.
+- Access token va refresh token da tach key: khi khong dat `REFRESH_JWT_SECRET`, API derive `sha256(JWT_SECRET + ":refresh")` thay vi dung lai `JWT_SECRET`. Deploy lan dau se lam moi refresh token cu het hieu luc — cac session do phai dang nhap lai mot lan.
 
 ## Strict deployment checklist
 

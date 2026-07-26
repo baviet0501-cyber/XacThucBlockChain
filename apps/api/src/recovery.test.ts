@@ -10,7 +10,7 @@ vi.mock("./db/prisma.js", () => {
     mfaChallenge: { findUnique: vi.fn(), updateMany: vi.fn() },
     recoveryCode: { findMany: vi.fn(), updateMany: vi.fn(), createMany: vi.fn(), deleteMany: vi.fn() },
     session: { create: vi.fn(), updateMany: vi.fn(), findFirst: vi.fn() },
-    authEvent: { create: vi.fn(), update: vi.fn() },
+    authEvent: { create: vi.fn(), updateMany: vi.fn(async () => ({ count: 1 })), update: vi.fn() },
     auditAnchor: { upsert: vi.fn() },
   };
   return { prisma };

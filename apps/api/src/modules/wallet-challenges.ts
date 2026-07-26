@@ -5,6 +5,7 @@ import { AppError } from "@blockchain-mfa/shared";
 import { config } from "../config.js";
 import { prisma } from "../db/prisma.js";
 import { wrap } from "../middleware/async.js";
+import { requestContextHashes } from "../request-context.js";
 import { randomId, randomToken, sha256Hex, verifyAccessToken } from "../security.js";
 import { getStore } from "../store.js";
 import {
@@ -61,10 +62,13 @@ function checksumAddress(address: string): string {
 }
 
 function requestContext(req: Request): { ipHash: string; userAgentHash: string } {
-  return {
-    ipHash: sha256Hex(req.ip ?? ""),
-    userAgentHash: sha256Hex(req.get("user-agent") ?? ""),
-  };
+  // This module used to fall back to the empty string while every other module
+  // used "unknown". The hashes it stores are compared in three places outside
+  // this file — the pending MFA challenge row written by login, and the
+  // enroll/revoke/rotate and login wallet-proof verifiers — so a request
+  // missing an IP or a User-Agent header failed all three with a context
+  // mismatch it could never resolve.
+  return requestContextHashes(req);
 }
 
 function walletDomain(): string {

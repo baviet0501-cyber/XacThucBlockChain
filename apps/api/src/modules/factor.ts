@@ -12,6 +12,7 @@ import {
   randomToken,
   sha256Hex,
 } from "../security.js";
+import { requestContextHashes } from "../request-context.js";
 import { config } from "../config.js";
 import { getStore } from "../store.js";
 import { verifyWalletProof, walletProofStoreKey } from "../wallet-tokens.js";
@@ -224,8 +225,7 @@ async function requireWalletProofForFactor(
   } catch {
     throw new AppError("AUTH_001", 401, `Valid ${purpose} wallet proof required`);
   }
-  const ipHash = sha256Hex(req.ip ?? "unknown");
-  const userAgentHash = sha256Hex(req.get("user-agent") ?? "unknown");
+  const { ipHash, userAgentHash } = requestContextHashes(req);
   if (proof.userId !== userId || proof.ipHash !== ipHash || proof.userAgentHash !== userAgentHash) {
     throw new AppError("AUTH_004", 403, "Wallet proof request context mismatch");
   }

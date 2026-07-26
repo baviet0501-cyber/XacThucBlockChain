@@ -33,9 +33,9 @@ import { wrap } from "../middleware/async.js";
 import {
   createRecoveryCodeHash,
   createRecoveryCodes,
-  sha256Hex,
   verifyRecoveryCode,
 } from "../security.js";
+import { clientIp, clientUserAgent, requestContextHashes } from "../request-context.js";
 import { createAuthEvent } from "./audit-anchor.js";
 import { chainClient } from "./chain/client.js";
 
@@ -47,10 +47,7 @@ const resetFactorsSchema = z.object({
 type RecoveryRequest = Pick<Request, "ip" | "get" | "requestId">;
 
 function challengeContext(req: RecoveryRequest) {
-  return {
-    ipHash: sha256Hex(req.ip ?? "unknown"),
-    userAgentHash: sha256Hex(req.get("user-agent") ?? "unknown"),
-  };
+  return requestContextHashes(req);
 }
 
 /**
@@ -155,8 +152,8 @@ export function registerRecoveryRoutes(router: Router): Router {
           AuthEventOutcome.Failure,
           "RECOVERY_001",
           req.requestId,
-          req.ip ?? "unknown",
-          req.get("user-agent") ?? "unknown"
+          clientIp(req),
+          clientUserAgent(req)
         );
         throw new AppError(
           stored.length === 0 ? "RECOVERY_002" : "RECOVERY_001",
@@ -224,8 +221,8 @@ export function registerRecoveryRoutes(router: Router): Router {
         AuthEventOutcome.Success,
         undefined,
         req.requestId,
-        req.ip ?? "unknown",
-        req.get("user-agent") ?? "unknown"
+        clientIp(req),
+        clientUserAgent(req)
       );
 
       res.json({
@@ -273,8 +270,8 @@ export function registerRecoveryRoutes(router: Router): Router {
         AuthEventOutcome.Success,
         undefined,
         req.requestId,
-        req.ip ?? "unknown",
-        req.get("user-agent") ?? "unknown"
+        clientIp(req),
+        clientUserAgent(req)
       );
 
       res.json({ recoveryCodes });

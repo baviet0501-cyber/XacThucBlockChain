@@ -109,8 +109,13 @@ Ghi contract address, transaction hash, explorer screenshot, receipt/block/gas, 
 
 ## 7. Hạn chế và threat model
 
-- Mất wallet đã bind không có rebind path trong prototype hiện tại.
-- Ciphertext ZKPass và zkAuth được lưu trên API nhưng chỉ đúng MetaMask mới giải mã được; mất bound wallet không có rebind path trong phạm vi hiện tại.
+- Ciphertext ZKPass và zkAuth được lưu trên API nhưng chỉ đúng MetaMask mới giải mã được. Mất bound wallet thì đường ra duy nhất là `/auth/recovery/reset-factors`: recovery code revoke mọi ZK factor và chính `WalletBinding`, rồi user enroll lại bằng wallet mới. Endpoint đó không mint session nên không phải đường tắt qua MFA.
+- Challenge và wallet proof được bind vào cặp (IP, User-Agent) qua sha256. Cả hai giá trị đều do client gửi và đều forge được bởi kẻ ở cùng đường mạng, nên ràng buộc này chỉ chặn replay từ một client **khác**, không chặn attacker ở cùng vị trí mạng.
+- **Hạn chế đã biết, có ý không sửa** — trust proxy: API không gọi `app.set("trust proxy")`. Đặt sau reverse proxy thì `req.ip` là địa chỉ của proxy, nên rate-limit bucket và context hash gom về một giá trị cho mỗi proxy. Bật nó mà sai số hop khiến client tự forge `X-Forwarded-For` để vừa né rate limit vừa đầu độc context binding, và giá trị đúng phụ thuộc từng deployment.
+- **Hạn chế đã biết, có ý không sửa** — Redis: `NODE_ENV=production` mà thiếu `REDIS_URL` vẫn chạy tiếp bằng store in-memory thay vì fail closed. Khi đó rate limit, wallet challenge, và state single-use của proof/nonce chỉ tồn tại trong từng process: nhiều instance không chia sẻ, restart là mất.
+- Access token và refresh token đã tách key: khi không đặt `REFRESH_JWT_SECRET`, API derive `sha256(JWT_SECRET + ":refresh")` thay vì dùng lại `JWT_SECRET`. Deploy lần đầu làm mọi refresh token cũ hết hiệu lực — các session đó phải đăng nhập lại một lần.
+- Refresh đọc lại `email` và `roles` từ user row thay vì tin payload của token cũ, nên một tài khoản bị hạ quyền không giữ được claim cũ suốt 30 ngày. Không có cột disabled/status trên `User`, nên refresh chỉ kiểm tra được user còn tồn tại, không kiểm tra được account lock.
+- Audit anchor lease ở database (CAS `updateMany` đẩy `nextAnchorAttemptAt` lên 5 phút) chặn cả trường hợp nhiều instance cùng anchor một event; process chết giữa lúc gửi thì row được nhặt lại sau khi lease hết. Revert "already anchored" của contract còn lại là lớp cuối và chỉ bắt sau khi gas đã tiêu.
 - Tree zkAuth có 256 bước 30 giây; hết epoch thì xoay bằng continuity proof (không gas, không re-enroll), nhưng cần MetaMask có mặt để giải mã envelope.
 - Groth16 verifier nằm ở API; registry on-chain chỉ quản lý public state và ownership.
 - Browser WASM/zkey proving có chi phí bandwidth, CPU, và RAM đáng kể; cần benchmark thật trước production.

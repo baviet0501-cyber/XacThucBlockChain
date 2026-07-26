@@ -163,6 +163,41 @@ describe("independent factor wallet challenges", () => {
     expect(proof).toMatchObject({ userId: "user-1", mfaChallengeId });
   });
 
+  it("issues a login-scoped proof to a client that sends no User-Agent", async () => {
+    const mfaChallengeId = "550e8400-e29b-41d4-a716-446655440000";
+    // What login stores for a request with no User-Agent header. This module used
+    // to hash the empty string instead, so the pending challenge it had just been
+    // handed could never match — and the same "" hash then travelled inside the
+    // minted proof to the factor and login verifiers, which also expect
+    // "unknown". A client without the header was locked out of every wallet flow.
+    (prisma.mfaChallenge.findUnique as any).mockResolvedValue({
+      id: mfaChallengeId,
+      userId: "user-1",
+      status: "pending",
+      ipHash: sha256Hex("::ffff:127.0.0.1"),
+      userAgentHash: sha256Hex("unknown"),
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+
+    const challenge = await request(app)
+      .post("/v1/wallet/challenges")
+      .unset("User-Agent")
+      .send({ address: account.address, purpose: "login", mfaChallengeId });
+
+    expect(challenge.status).toBe(201);
+    const signature = await account.signMessage({ message: challenge.body.message });
+
+    const verified = await request(app)
+      .post("/v1/wallet/challenges/verify")
+      .unset("User-Agent")
+      .send({ challengeId: challenge.body.challengeId, address: account.address, signature });
+
+    expect(verified.status).toBe(200);
+    const proof = verifyWalletProof(verified.body.walletProofToken, "login");
+    expect(proof.userAgentHash).toBe(sha256Hex("unknown"));
+    expect(proof.userAgentHash).not.toBe(sha256Hex(""));
+  });
+
   it.each(["bind", "rebind"])("does not retain the %s challenge alias", async (purpose) => {
     const response = await request(app)
       .post("/v1/wallet/challenges")

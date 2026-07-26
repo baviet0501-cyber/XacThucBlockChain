@@ -4,7 +4,7 @@ import { config } from "../config.js";
 import { prisma } from "../db/prisma.js";
 import { authGuard } from "../middleware/auth.js";
 import { wrap } from "../middleware/async.js";
-import { sha256Hex } from "../security.js";
+import { requestContextHashes } from "../request-context.js";
 import { getStore } from "../store.js";
 import { beginMfaProofAttempt, completeMfaChallenge } from "./mfa-completion.js";
 import { consumeLoginWalletProof } from "./mfa-wallet.js";
@@ -68,8 +68,7 @@ export function registerZKPassRoutes(router: Router): Router {
         });
         throw new AppError("AUTH_007", 410, "Challenge expired");
       }
-      const ipHash = sha256Hex(req.ip ?? "unknown");
-      const userAgentHash = sha256Hex(req.get("user-agent") ?? "unknown");
+      const { ipHash, userAgentHash } = requestContextHashes(req);
       if (challenge.ipHash !== ipHash || challenge.userAgentHash !== userAgentHash) {
         throw new AppError("AUTH_004", 403, "Challenge context mismatch");
       }

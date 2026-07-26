@@ -71,6 +71,7 @@ vi.mock("./config.js", () => ({
   config: {
     appEncryptionKey: "test-key-32-bytes-long-for-testing!",
     jwtSecret: "test-jwt-secret",
+    refreshJwtSecret: "test-refresh-jwt-secret",
     jwtExpiresIn: "15m",
     refreshExpiresIn: "30d",
     issuerName: "Test MFA",

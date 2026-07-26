@@ -146,7 +146,9 @@ export function signRefreshToken(payload: JwtPayload): string {
   const options = {
     expiresIn: config.refreshExpiresIn,
   } as SignOptions;
-  return jwt.sign({ ...payload }, config.refreshJwtSecret ?? config.jwtSecret, options);
+  // No fallback to jwtSecret: config always derives a distinct refresh key, and
+  // silently signing with the access key would undo that separation.
+  return jwt.sign({ ...payload }, config.refreshJwtSecret, options);
 }
 
 export function verifyAccessToken(token: string): JwtPayload {
@@ -154,7 +156,7 @@ export function verifyAccessToken(token: string): JwtPayload {
 }
 
 export function verifyRefreshToken(token: string): JwtPayload {
-  return jwt.verify(token, config.refreshJwtSecret ?? config.jwtSecret) as JwtPayload;
+  return jwt.verify(token, config.refreshJwtSecret) as JwtPayload;
 }
 
 export function verifyToken(token: string): JwtPayload {

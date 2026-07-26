@@ -12,6 +12,7 @@ import { config } from "../config.js";
 import { prisma } from "../db/prisma.js";
 import { setRefreshCookie } from "../refresh-cookie.js";
 import { randomId, sha256Hex, signAccessToken, signRefreshToken } from "../security.js";
+import { clientIp, clientUserAgent, requestContextHashes } from "../request-context.js";
 import { createAuthEvent } from "./audit-anchor.js";
 import { chainClient } from "./chain/client.js";
 
@@ -29,9 +30,9 @@ export interface MfaProofAttempt {
 }
 
 function challengeContext(req: MfaRequest) {
-  const ip = req.ip ?? "unknown";
-  const userAgent = req.get("user-agent") ?? "unknown";
-  return { ip, userAgent, ipHash: sha256Hex(ip), userAgentHash: sha256Hex(userAgent) };
+  const ip = clientIp(req);
+  const userAgent = clientUserAgent(req);
+  return { ip, userAgent, ...requestContextHashes(req) };
 }
 
 function publicUser(user: {

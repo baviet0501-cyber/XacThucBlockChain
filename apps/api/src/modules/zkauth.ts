@@ -2,7 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../db/prisma.js";
 import { wrap } from "../middleware/async.js";
-import { sha256Hex } from "../security.js";
+import { requestContextHashes } from "../request-context.js";
 import { getStore } from "../store.js";
 import { AppError, ChallengeStatus, FactorType, FactorStatus, ZK_TOTP_SKEW_STEPS, isCanonicalFieldElement } from "@blockchain-mfa/shared";
 import { createZkAuthChallenge } from "../zkp/zkauth.js";
@@ -86,8 +86,7 @@ export function registerZkAuthRoutes(router: Router): Router {
         });
         throw new AppError("AUTH_007", 410, "Challenge expired");
       }
-      const ipHash = sha256Hex(req.ip ?? "unknown");
-      const userAgentHash = sha256Hex(req.get("user-agent") ?? "unknown");
+      const { ipHash, userAgentHash } = requestContextHashes(req);
       if (challenge.ipHash !== ipHash || challenge.userAgentHash !== userAgentHash) {
         throw new AppError("AUTH_004", 403, "Challenge context mismatch");
       }

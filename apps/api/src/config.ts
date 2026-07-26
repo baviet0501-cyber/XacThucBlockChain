@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { config as dotEnvConfig } from "dotenv";
 dotEnvConfig();
 
@@ -40,7 +41,26 @@ const zkpassProofMode = optionalEnum(
 );
 const nodeEnv = optional("NODE_ENV", "development");
 const jwtSecret = required("JWT_SECRET");
-const refreshJwtSecret = optional("REFRESH_JWT_SECRET", jwtSecret);
+
+/**
+ * Access tokens and refresh tokens used to be signed and verified with the same
+ * key whenever REFRESH_JWT_SECRET was left unset, so nothing cryptographic
+ * distinguished the two classes — a token of either kind verified as both, and
+ * only the session-row lookup at /auth/refresh kept an access token from being
+ * redeemed there. Deriving a separate key restores that separation without
+ * asking a single-secret dev setup to configure anything.
+ *
+ * Deploying this invalidates refresh tokens already issued by an environment
+ * that never set REFRESH_JWT_SECRET: those sessions require one fresh login.
+ */
+export function deriveRefreshSecret(secret: string): string {
+  return createHash("sha256").update(`${secret}:refresh`).digest("hex");
+}
+
+const refreshJwtSecret = optional(
+  "REFRESH_JWT_SECRET",
+  deriveRefreshSecret(jwtSecret)
+);
 
 if (nodeEnv === "production" && refreshJwtSecret === jwtSecret) {
   throw new Error("REFRESH_JWT_SECRET must differ from JWT_SECRET in production");

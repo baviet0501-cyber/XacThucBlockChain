@@ -7,6 +7,7 @@ vi.mock("./db/prisma.js", () => ({
       findMany: vi.fn(),
       findUnique: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(async () => ({ count: 1 })),
       create: vi.fn(),
       count: vi.fn(),
       groupBy: vi.fn(),

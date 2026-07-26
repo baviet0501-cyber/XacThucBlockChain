@@ -20,7 +20,7 @@ vi.mock("./db/prisma.js", () => ({
       update: vi.fn(),
       updateMany: vi.fn(),
     },
-    authEvent: { create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), count: vi.fn(), groupBy: vi.fn() },
+    authEvent: { create: vi.fn(), updateMany: vi.fn(async () => ({ count: 1 })), findMany: vi.fn(), findUnique: vi.fn(), count: vi.fn(), groupBy: vi.fn() },
     auditAnchor: { create: vi.fn(), upsert: vi.fn() },
     contractState: { findMany: vi.fn() },
   },
@@ -31,6 +31,7 @@ vi.mock("./config.js", () => ({
   config: {
     appEncryptionKey: "test-key-32-bytes-long-for-testing!",
     jwtSecret: "test-jwt-secret",
+    refreshJwtSecret: "test-refresh-jwt-secret",
     jwtExpiresIn: "15m",
     refreshExpiresIn: "30d",
     issuerName: "Test MFA",
@@ -204,7 +205,9 @@ describe("Auth API", () => {
           ...user,
           factors: [],
           sessions: [{ id: "session-2", revokedAt: null, createdAt: new Date() }],
-        });
+        })
+        // Refresh re-reads the user row for its email and roles.
+        .mockResolvedValue(user);
       (prisma.user.update as any).mockResolvedValue({});
       (prisma.session.create as any).mockResolvedValue({});
       (prisma.factor.findMany as any).mockResolvedValue([]);
@@ -355,6 +358,11 @@ describe("Auth API", () => {
 
       (prisma.session.updateMany as any).mockResolvedValue({ count: 1 });
       (prisma.session.create as any).mockResolvedValue({});
+      (prisma.user.findUnique as any).mockResolvedValue({
+        id: "user-1",
+        email: "test@test.com",
+        roles: ["member"],
+      });
 
       const res = await request(app)
         .post("/v1/auth/refresh")
@@ -373,6 +381,60 @@ describe("Auth API", () => {
           }),
         })
       );
+    });
+
+    it("mints the rotated token from the user row, not the presented token's claims", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      const { signRefreshToken, verifyAccessToken } = await import("./security.js");
+      // A refresh token issued while this account was still an admin.
+      const refreshToken = signRefreshToken({
+        userId: "user-1",
+        email: "old@test.com",
+        roles: ["admin"],
+        sessionId: "session-1",
+      });
+
+      (prisma.session.updateMany as any).mockResolvedValue({ count: 1 });
+      (prisma.session.create as any).mockResolvedValue({});
+      (prisma.user.findUnique as any).mockResolvedValue({
+        id: "user-1",
+        email: "current@test.com",
+        roles: ["member"],
+      });
+
+      const res = await request(app)
+        .post("/v1/auth/refresh")
+        .send({ refreshToken });
+
+      expect(res.status).toBe(200);
+      const claims = verifyAccessToken(res.body.accessToken);
+      expect(claims.roles).toEqual(["member"]);
+      expect(claims.email).toBe("current@test.com");
+      expect(prisma.user.findUnique).toHaveBeenCalledWith({
+        where: { id: "user-1" },
+      });
+    });
+
+    it("refuses to rotate a session whose user row is gone", async () => {
+      const { prisma } = await import("./db/prisma.js");
+      const { signRefreshToken } = await import("./security.js");
+      const refreshToken = signRefreshToken({
+        userId: "user-1",
+        email: "test@test.com",
+        roles: ["member"],
+        sessionId: "session-1",
+      });
+
+      (prisma.session.updateMany as any).mockResolvedValue({ count: 1 });
+      (prisma.session.create as any).mockResolvedValue({});
+      (prisma.user.findUnique as any).mockResolvedValue(null);
+
+      const res = await request(app)
+        .post("/v1/auth/refresh")
+        .send({ refreshToken });
+
+      expect(res.status).toBe(401);
+      expect(prisma.session.create).not.toHaveBeenCalled();
     });
 
     it("sends the scoped cookie to logout, revokes its session, and clears it", async () => {
@@ -395,6 +457,11 @@ describe("Auth API", () => {
         }));
       (prisma.session.updateMany as any).mockResolvedValue({ count: 1 });
       (prisma.session.create as any).mockResolvedValue({});
+      (prisma.user.findUnique as any).mockResolvedValue({
+        id: "user-1",
+        email: "test@test.com",
+        roles: ["member"],
+      });
 
       const rotated = await browser.post("/v1/auth/refresh").send({ refreshToken });
       expect(rotated.status).toBe(200);
