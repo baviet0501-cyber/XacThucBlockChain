@@ -81,6 +81,120 @@ export const en = {
   "login.factorDesc.zk_totp": "ZK TOTP with on-chain verification",
   "login.chooseMethod": "Choose how to verify",
   "login.chooseMethodDesc": "Pick one of your authentication methods to continue",
+  "login.mfaLead": "Complete one independent ZK protocol to sign in.",
+  "login.verifyWith": "Verify with {factor}",
+  "login.zkpassPrompt": "MetaMask will unlock the encrypted ZKPass secret for this sign-in.",
+  "login.forgotPassword": "Forgot password?",
+  "login.codeTooShort": "Enter a six-digit authenticator code.",
+  "login.noFactorAvailable": "No active ZK factor is available for this account.",
+  "login.staleFactor":
+    "This zkAuth factor changed while signing in — it may have rotated in another session. Start the sign-in again.",
+  "login.staleCode":
+    "That code does not match the current time window — your phone's clock may be out of sync, or the code expired while MetaMask was open. Enter a fresh code and try again.",
+  "login.recovery.open": "Can't use any of these factors?",
+  "login.recovery.explain":
+    "Enter a recovery code to remove your ZK factors. This does not sign you in — you will sign in again with your password alone.",
+  "login.recovery.label": "Recovery code",
+  "login.recovery.submit": "Remove factors and start over",
+  "login.recovery.rejected": "That recovery code was not accepted.",
+  "login.recovery.done":
+    "Your ZK factors were removed. Sign in with your email and password, then enroll a new factor from the security page.",
+
+  // ── ZK flow progress (shared by login and enrollment) ──
+  "flow.wallet": "Confirm your wallet",
+  "flow.wallet.hint": "MetaMask will ask you to sign a sign-in message. Nothing is spent.",
+  "flow.challenge": "Request a challenge from the server",
+  "flow.decrypt": "Unlock your encrypted factor",
+  "flow.decrypt.hint": "Approve the Decrypt request in MetaMask — only your wallet can open it.",
+  "flow.proof": "Build the zero-knowledge proof",
+  "flow.proof.hint": "Runs entirely in this browser and takes a few seconds. Your secret never leaves it.",
+  "flow.rotate": "Renew the code epoch and prove continuity",
+  "flow.rotate.hint":
+    "MetaMask decrypts the factor, then this browser proves the current epoch before submitting the next one. No transaction, no gas.",
+  "flow.verify": "Verify with the server",
+  "flow.chain": "Register on-chain",
+  "flow.chain.hint": "MetaMask will ask you to confirm a transaction. This one costs gas.",
+
+  "flow.tree": "Build the local code tree",
+  "flow.tree.hint": "256 time-based codes hashed into a Merkle tree, here in this browser.",
+  "flow.encrypt": "Encrypt the factor to your wallet",
+  "flow.encrypt.hint": "MetaMask returns your encryption key. The server only ever stores the ciphertext.",
+  "flow.register": "Register the factor with the server",
+  "flow.metadata": "Read the enrollment settings",
+  "flow.secret": "Generate the secret locally",
+
+  // ── zkAuth code window ──
+  "zkauth.window.label": "Current code window",
+  "zkauth.window.remaining": "changes in {seconds}s",
+  "zkauth.window.low": "Wait for the next code — this one may roll over while MetaMask is open.",
+
+  // ── Login brand panel ──
+  "login.brandTitle": "Independent ZK authentication",
+  "login.brandSubtitle": "Choose ZKPass or zkAuth after your password is verified.",
+
+  // ── Enrollment gate (shared by both enroll pages) ──
+  "gate.loading": "Loading {protocol} status",
+  "gate.loadErrorTitle": "Unable to load {protocol} status",
+  "gate.tryAgain": "Try again",
+  "gate.restart": "Restart enrollment",
+  "gate.reload": "Reload status",
+  "gate.manage": "Manage in Security",
+  "gate.active.title": "{protocol} is active",
+  "gate.active.desc": "This authentication factor is already active for your account.",
+  "gate.pending.title": "{protocol} confirmation is pending",
+  "gate.pending.desc": "Confirmation was not completed. Restart enrollment to create fresh client artifacts.",
+  "gate.chainPending.title": "{protocol} is waiting for blockchain confirmation",
+  "gate.chainPending.desc": "Do not submit a duplicate enrollment while the previous transaction is pending.",
+  "gate.pendingRevoke.title": "{protocol} revocation is in progress",
+  "gate.pendingRevoke.desc": "Manage the existing factor before attempting another enrollment.",
+  "gate.chainFailed.title": "{protocol} blockchain enrollment failed",
+  "gate.chainFailed.desc": "The previous blockchain transaction did not activate this factor.",
+  "gate.upgrade.title": "{protocol} requires a security upgrade",
+  "gate.upgrade.desc": "Revoke the legacy factor in Security before enrolling its encrypted replacement.",
+  "gate.unavailable.title": "{protocol} enrollment is unavailable",
+  "gate.revoked.desc": "This revoked factor is no longer available for enrollment actions.",
+  "gate.unknown.desc": "Current factor status: {status}",
+
+  // ── Enroll zkAuth ──
+  "enroll.zkauth.pageTitle": "Enroll zkAuth",
+  "enroll.zkauth.lead": "Generate a browser-local TOTP tree, then activate its independent Merkle-root factor.",
+  "enroll.zkauth.prepareLead": "MetaMask signs an enrollment proof before this browser creates the local zkAuth tree.",
+  "enroll.zkauth.prepare": "Prepare zkAuth",
+  "enroll.zkauth.scanLead": "Scan this code with an authenticator app, then confirm its current six-digit code.",
+  "enroll.zkauth.uriLabel": "Authenticator URI",
+  "enroll.zkauth.qrAlt": "zkAuth QR code",
+  "enroll.zkauth.confirm": "Confirm zkAuth",
+  "enroll.zkauth.setupFailed": "zkAuth setup failed",
+  "enroll.zkauth.failed": "zkAuth enrollment failed",
+  "enroll.zkauth.staleCode":
+    "That code does not match the current 30-second window. Check that your phone's clock is set automatically, wait for a fresh code, and confirm again — your enrollment is still saved.",
+  "enroll.recovery.title": "Save your recovery codes",
+  "enroll.recovery.explain":
+    "These are shown once. If you lose access to the bound MetaMask account, a recovery code is the only way to remove this factor and sign in again with your password.",
+  "enroll.recovery.listLabel": "Recovery codes",
+  "enroll.recovery.ack": "I have saved these codes",
+
+  // ── Enroll ZKPass ──
+  "enroll.zkpass.pageTitle": "Enroll ZKPass",
+  "enroll.zkpass.lead": "Generate a random wallet-encrypted secret and register this factor independently.",
+  "enroll.zkpass.explain":
+    "A random UID and ZK secret will be generated locally. MetaMask encrypts the secret before the API stores it.",
+  "enroll.zkpass.action": "Enroll ZKPass",
+  "enroll.zkpass.failed": "ZKPass enrollment failed",
+
+  // ── Forgot password ──
+  "forgot.brandTitle": "Reset your password",
+  "forgot.brandSubtitle": "Use the one-time reset code sent to your email. No wallet recovery is required.",
+  "forgot.title": "Forgot password?",
+  "forgot.lead": "Request a reset code, then choose a new password.",
+  "forgot.request": "Request reset code",
+  "forgot.otp": "One-time password",
+  "forgot.newPassword": "New password",
+  "forgot.reset": "Reset password",
+  "forgot.done": "Password reset complete.",
+  "forgot.backToSignIn": "Back to sign in",
+  "forgot.requestFailed": "Unable to request a reset code",
+  "forgot.resetFailed": "Unable to reset password",
 
   // ── Register ───────────────────────────────────────
   "register.brandTitle": "Create your secure account",

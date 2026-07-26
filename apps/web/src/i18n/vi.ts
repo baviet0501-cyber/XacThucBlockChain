@@ -82,6 +82,120 @@ export const vi: Dict = {
   "login.factorDesc.zk_totp": "ZK TOTP xác thực on-chain",
   "login.chooseMethod": "Chọn cách xác thực",
   "login.chooseMethodDesc": "Chọn một phương thức xác thực để tiếp tục",
+  "login.mfaLead": "Hoàn tất một giao thức ZK độc lập để đăng nhập.",
+  "login.verifyWith": "Xác thực bằng {factor}",
+  "login.zkpassPrompt": "MetaMask sẽ mở khóa secret ZKPass đã mã hóa cho lần đăng nhập này.",
+  "login.forgotPassword": "Quên mật khẩu?",
+  "login.codeTooShort": "Hãy nhập mã sáu chữ số từ ứng dụng xác thực.",
+  "login.noFactorAvailable": "Tài khoản này không có factor ZK nào đang hoạt động.",
+  "login.staleFactor":
+    "Factor zkAuth này đã thay đổi trong lúc bạn đăng nhập — có thể nó đã xoay epoch ở một phiên khác. Hãy đăng nhập lại từ đầu.",
+  "login.staleCode":
+    "Mã không khớp cửa sổ thời gian hiện tại — đồng hồ điện thoại của bạn có thể bị lệch, hoặc mã đã hết hạn khi MetaMask còn đang mở. Hãy nhập mã mới và thử lại.",
+  "login.recovery.open": "Không dùng được factor nào ở trên?",
+  "login.recovery.explain":
+    "Nhập mã khôi phục để xóa các factor ZK. Việc này không đăng nhập cho bạn — bạn sẽ đăng nhập lại chỉ bằng mật khẩu.",
+  "login.recovery.label": "Mã khôi phục",
+  "login.recovery.submit": "Xóa factor và bắt đầu lại",
+  "login.recovery.rejected": "Mã khôi phục không được chấp nhận.",
+  "login.recovery.done":
+    "Các factor ZK của bạn đã được xóa. Hãy đăng nhập bằng email và mật khẩu, rồi enroll factor mới ở trang bảo mật.",
+
+  // ── ZK flow progress (shared by login and enrollment) ──
+  "flow.wallet": "Xác nhận ví của bạn",
+  "flow.wallet.hint": "MetaMask sẽ yêu cầu bạn ký một thông điệp đăng nhập. Không tốn phí.",
+  "flow.challenge": "Xin challenge từ server",
+  "flow.decrypt": "Mở khóa factor đã mã hóa",
+  "flow.decrypt.hint": "Hãy chấp nhận yêu cầu Decrypt trong MetaMask — chỉ ví của bạn mở được.",
+  "flow.proof": "Tạo zero-knowledge proof",
+  "flow.proof.hint": "Chạy hoàn toàn trong trình duyệt này và mất vài giây. Secret của bạn không bao giờ rời khỏi đây.",
+  "flow.rotate": "Xoay epoch mã và chứng minh tính liên tục",
+  "flow.rotate.hint":
+    "MetaMask giải mã factor, rồi trình duyệt chứng minh epoch hiện tại trước khi gửi epoch kế tiếp. Không giao dịch, không gas.",
+  "flow.verify": "Xác minh với server",
+  "flow.chain": "Ghi danh lên blockchain",
+  "flow.chain.hint": "MetaMask sẽ yêu cầu bạn xác nhận một giao dịch. Giao dịch này tốn gas.",
+
+  "flow.tree": "Dựng cây mã cục bộ",
+  "flow.tree.hint": "256 mã theo thời gian được băm thành cây Merkle, ngay trong trình duyệt này.",
+  "flow.encrypt": "Mã hóa factor về ví của bạn",
+  "flow.encrypt.hint": "MetaMask trả về khóa mã hóa của bạn. Server chỉ lưu ciphertext.",
+  "flow.register": "Ghi danh factor với server",
+  "flow.metadata": "Đọc cấu hình enrollment",
+  "flow.secret": "Sinh secret cục bộ",
+
+  // ── zkAuth code window ──
+  "zkauth.window.label": "Cửa sổ mã hiện tại",
+  "zkauth.window.remaining": "đổi sau {seconds} giây",
+  "zkauth.window.low": "Chờ mã kế tiếp — mã này có thể đổi khi MetaMask đang mở.",
+
+  // ── Login brand panel ──
+  "login.brandTitle": "Xác thực ZK độc lập",
+  "login.brandSubtitle": "Chọn ZKPass hoặc zkAuth sau khi mật khẩu được xác minh.",
+
+  // ── Enrollment gate (shared by both enroll pages) ──
+  "gate.loading": "Đang tải trạng thái {protocol}",
+  "gate.loadErrorTitle": "Không tải được trạng thái {protocol}",
+  "gate.tryAgain": "Thử lại",
+  "gate.restart": "Enroll lại từ đầu",
+  "gate.reload": "Tải lại trạng thái",
+  "gate.manage": "Quản lý ở trang Bảo mật",
+  "gate.active.title": "{protocol} đang hoạt động",
+  "gate.active.desc": "Factor xác thực này đã hoạt động cho tài khoản của bạn.",
+  "gate.pending.title": "{protocol} chưa xác nhận xong",
+  "gate.pending.desc": "Việc xác nhận chưa hoàn tất. Hãy enroll lại từ đầu để tạo artifact mới cho client.",
+  "gate.chainPending.title": "{protocol} đang chờ blockchain xác nhận",
+  "gate.chainPending.desc": "Đừng gửi enrollment trùng khi giao dịch trước còn đang chờ.",
+  "gate.pendingRevoke.title": "{protocol} đang trong quá trình revoke",
+  "gate.pendingRevoke.desc": "Hãy xử lý factor hiện có trước khi enroll cái mới.",
+  "gate.chainFailed.title": "{protocol} ghi danh blockchain thất bại",
+  "gate.chainFailed.desc": "Giao dịch blockchain trước đó không kích hoạt được factor này.",
+  "gate.upgrade.title": "{protocol} cần nâng cấp bảo mật",
+  "gate.upgrade.desc": "Hãy revoke factor legacy ở trang Bảo mật trước khi enroll bản mã hóa thay thế.",
+  "gate.unavailable.title": "{protocol} không khả dụng để enroll",
+  "gate.revoked.desc": "Factor đã revoke này không còn dùng được cho các thao tác enroll.",
+  "gate.unknown.desc": "Trạng thái factor hiện tại: {status}",
+
+  // ── Enroll zkAuth ──
+  "enroll.zkauth.pageTitle": "Enroll zkAuth",
+  "enroll.zkauth.lead": "Tạo cây TOTP cục bộ trong trình duyệt, rồi kích hoạt factor Merkle-root độc lập của nó.",
+  "enroll.zkauth.prepareLead": "MetaMask ký một proof enrollment trước khi trình duyệt này tạo cây zkAuth cục bộ.",
+  "enroll.zkauth.prepare": "Chuẩn bị zkAuth",
+  "enroll.zkauth.scanLead": "Quét mã này bằng ứng dụng xác thực, rồi xác nhận mã sáu chữ số hiện tại của nó.",
+  "enroll.zkauth.uriLabel": "URI ứng dụng xác thực",
+  "enroll.zkauth.qrAlt": "Mã QR zkAuth",
+  "enroll.zkauth.confirm": "Xác nhận zkAuth",
+  "enroll.zkauth.setupFailed": "Chuẩn bị zkAuth thất bại",
+  "enroll.zkauth.failed": "Enroll zkAuth thất bại",
+  "enroll.zkauth.staleCode":
+    "Mã không khớp cửa sổ 30 giây hiện tại. Hãy kiểm tra đồng hồ điện thoại đang đặt tự động, chờ mã mới, rồi xác nhận lại — enrollment của bạn vẫn được giữ.",
+  "enroll.recovery.title": "Lưu lại mã khôi phục",
+  "enroll.recovery.explain":
+    "Các mã này chỉ hiện một lần. Nếu bạn mất quyền truy cập ví MetaMask đã bind, mã khôi phục là cách duy nhất để xóa factor này và đăng nhập lại bằng mật khẩu.",
+  "enroll.recovery.listLabel": "Mã khôi phục",
+  "enroll.recovery.ack": "Tôi đã lưu các mã này",
+
+  // ── Enroll ZKPass ──
+  "enroll.zkpass.pageTitle": "Enroll ZKPass",
+  "enroll.zkpass.lead": "Sinh một secret ngẫu nhiên được ví mã hóa và ghi danh factor này độc lập.",
+  "enroll.zkpass.explain":
+    "Một UID và secret ZK ngẫu nhiên sẽ được sinh cục bộ. MetaMask mã hóa secret trước khi API lưu.",
+  "enroll.zkpass.action": "Enroll ZKPass",
+  "enroll.zkpass.failed": "Enroll ZKPass thất bại",
+
+  // ── Forgot password ──
+  "forgot.brandTitle": "Đặt lại mật khẩu",
+  "forgot.brandSubtitle": "Dùng mã đặt lại một lần được gửi tới email của bạn. Không cần khôi phục ví.",
+  "forgot.title": "Quên mật khẩu?",
+  "forgot.lead": "Xin mã đặt lại, rồi chọn mật khẩu mới.",
+  "forgot.request": "Xin mã đặt lại",
+  "forgot.otp": "Mật khẩu một lần",
+  "forgot.newPassword": "Mật khẩu mới",
+  "forgot.reset": "Đặt lại mật khẩu",
+  "forgot.done": "Đặt lại mật khẩu hoàn tất.",
+  "forgot.backToSignIn": "Quay lại đăng nhập",
+  "forgot.requestFailed": "Không xin được mã đặt lại",
+  "forgot.resetFailed": "Không đặt lại được mật khẩu",
 
   // ── Register ───────────────────────────────────────
   "register.brandTitle": "Tạo tài khoản bảo mật",

@@ -13,9 +13,12 @@ import { factorApi, zkauthApi } from "../api";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { CodeBlock } from "../components/ui/CodeBlock";
+import { FlowProgress, type FlowStep } from "../components/ui/FlowProgress";
 import { Input } from "../components/ui/Input";
+import { TotpWindowMeter } from "../components/ui/TotpWindowMeter";
 import { EnrollmentFactorGate } from "../components/security/EnrollmentFactorGate";
 import { useEnrollmentFactor } from "../hooks/useEnrollmentFactor";
+import { useI18n } from "../hooks/useI18n";
 import { authorizeWallet, injectedMetaMask, registerZkAuthOnChain, type WalletOperation } from "../wallet/mfaFlow";
 import type { Eip1193Provider } from "../wallet/metamask";
 import {
@@ -111,7 +114,34 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [stage, setStage] = useState<string | null>(null);
+  const { t } = useI18n();
   const operationRef = useRef<WalletOperation | undefined>(undefined);
+
+  /** Getting the QR code: read settings, sign with the wallet, build the tree. */
+  const prepareSteps: FlowStep[] = [
+    { id: "metadata", label: t("flow.metadata") },
+    { id: "wallet", label: t("flow.wallet"), hint: t("flow.wallet.hint") },
+    { id: "tree", label: t("flow.tree"), hint: t("flow.tree.hint") },
+  ];
+
+  /**
+   * Activating it. The chain step is the slow one — it waits for a receipt — and
+   * it is skipped entirely once the factor is registered, so a retry after a bad
+   * code goes straight to proving.
+   */
+  const confirmSteps: FlowStep[] = confirmation
+    ? [
+        { id: "proof", label: t("flow.proof"), hint: t("flow.proof.hint") },
+        { id: "verify", label: t("flow.verify") },
+      ]
+    : [
+        { id: "encrypt", label: t("flow.encrypt"), hint: t("flow.encrypt.hint") },
+        { id: "chain", label: t("flow.chain"), hint: t("flow.chain.hint") },
+        { id: "register", label: t("flow.register") },
+        { id: "proof", label: t("flow.proof"), hint: t("flow.proof.hint") },
+        { id: "verify", label: t("flow.verify") },
+      ];
 
   const disposeOperation = () => {
     operationRef.current?.dispose();
@@ -128,24 +158,29 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
     setConfirmation(null);
     setToken("");
     setError("");
+    setStage(null);
     factorState.restart({ focus: true });
   };
 
   const prepare = async () => {
     setLoading(true);
     setError("");
+    setStage("metadata");
     let nextAuthorization: WalletAuthorization | undefined;
     try {
       const metadata = await services.enrollmentMetadata();
+      setStage("wallet");
       nextAuthorization = await services.authorize(metadata);
       operationRef.current = nextAuthorization.operation;
+      setStage("tree");
       const nextArtifacts = await services.createArtifacts();
       setAuthorization(nextAuthorization);
       setEnrollmentMetadata(metadata);
       setArtifacts(nextArtifacts);
+      setStage(null);
     } catch (cause) {
       if (nextAuthorization?.operation === operationRef.current) disposeOperation();
-      setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : "zkAuth setup failed"));
+      setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : t("enroll.zkauth.setupFailed")));
     } finally {
       setLoading(false);
     }
@@ -159,8 +194,11 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
     try {
       let currentConfirmation = confirmation;
       if (!currentConfirmation) {
+        setStage("encrypt");
         const credentialEnvelope = await services.encrypt(authorization, artifacts);
+        setStage("chain");
         const chainTxHash = await services.registerOnChain(authorization, enrollmentMetadata, artifacts.merkleRoot);
+        setStage("register");
         const enrollment = await services.enroll({
           merkleRoot: artifacts.merkleRoot,
           baseStep: artifacts.baseStep,
@@ -173,8 +211,10 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
         currentConfirmation = { factorId: enrollment.factorId, nonce: enrollment.confirmationNonce };
         setConfirmation(currentConfirmation);
       }
+      setStage("proof");
       const generated = await services.buildProof(artifacts, token, currentConfirmation.nonce);
-      if (!generated) throw new Error("That code does not match the current 30-second window. Check that your phone's clock is set automatically, wait for a fresh code, and confirm again — your enrollment is still saved.");
+      if (!generated) throw new Error(t("enroll.zkauth.staleCode"));
+      setStage("verify");
       const confirmed = await services.confirm({ factorId: currentConfirmation.factorId, timestep: generated.timestep, proof: generated.proof });
       setToken("");
       disposeOperation();
@@ -186,13 +226,13 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
       }
       await factorState.reload({ focus: true });
     } catch (cause) {
-      setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : "zkAuth enrollment failed"));
+      setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : t("enroll.zkauth.failed")));
     } finally { setLoading(false); }
   };
 
   return (
     <div className="mx-auto max-w-2xl animate-fade-in">
-      <div className="mb-8"><h1 className="text-title text-text">Enroll zkAuth</h1><p className="mt-1 text-sm text-text-muted">Generate a browser-local TOTP tree, then activate its independent Merkle-root factor.</p></div>
+      <div className="mb-8"><h1 className="text-title text-text">{t("enroll.zkauth.pageTitle")}</h1><p className="mt-1 text-sm text-text-muted">{t("enroll.zkauth.lead")}</p></div>
       <EnrollmentFactorGate
         protocol="zkAuth"
         view={factorState.view}
@@ -204,14 +244,14 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
         <Card padding="lg">
           {recoveryCodes ? (
             <div className="space-y-5">
-              <h2 className="text-lg font-semibold text-text">Save your recovery codes</h2>
-              <p className="text-sm text-text-muted">
-                These are shown once. If you lose access to the bound MetaMask account, a recovery
-                code is the only way to remove this factor and sign in again with your password.
-              </p>
-              <ul className="grid grid-cols-2 gap-2" aria-label="Recovery codes">
+              <h2 className="text-lg font-semibold text-text">{t("enroll.recovery.title")}</h2>
+              <p className="text-sm text-text-muted">{t("enroll.recovery.explain")}</p>
+              <ul className="grid grid-cols-2 gap-2" aria-label={t("enroll.recovery.listLabel")}>
                 {recoveryCodes.map((code) => (
-                  <li key={code} className="rounded-lg bg-surface-muted px-3 py-2 text-center font-mono text-sm text-text">
+                  // bg-surface-muted is not a theme token, so these sat on no
+                  // background at all — the one screen the user must be able to
+                  // read carefully rendered as bare text.
+                  <li key={code} className="rounded-lg border border-border-default bg-surface-card-hover px-3 py-2 text-center font-mono text-sm text-text">
                     {code}
                   </li>
                 ))}
@@ -224,19 +264,29 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
                   await factorState.reload({ focus: true });
                 }}
               >
-                I have saved these codes
+                {t("enroll.recovery.ack")}
               </Button>
             </div>
           ) : !artifacts ? (
-            <div className="space-y-5 text-center"><Activity className="mx-auto h-10 w-10 text-primary-500" /><p className="text-sm text-text-muted">MetaMask signs an enrollment proof before this browser creates the local zkAuth tree.</p><Button className="w-full" size="lg" loading={loading} onClick={prepare}>Prepare zkAuth</Button>{error && <p role="alert" className="text-sm text-danger-600">{error}</p>}</div>
+            <div className="space-y-5 text-center">
+              <Activity className="mx-auto h-10 w-10 text-primary-500" />
+              <p className="text-sm text-text-muted">{t("enroll.zkauth.prepareLead")}</p>
+              <Button className="w-full" size="lg" loading={loading} onClick={prepare}>{t("enroll.zkauth.prepare")}</Button>
+              <FlowProgress steps={prepareSteps} activeId={stage} failed={Boolean(error)} className="text-left" />
+              {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
+            </div>
           ) : (
             <form className="space-y-5" onSubmit={confirm}>
-              <p className="text-sm text-text-muted">Scan this code with an authenticator app, then confirm its current six-digit code.</p>
-              <div className="flex justify-center"><img src={artifacts.qrCode} alt="zkAuth QR code" className="h-48 w-48 rounded-xl bg-white p-3" /></div>
-              <CodeBlock value={artifacts.otpauthUri} label="Authenticator URI" />
-              <Input label="Authenticator code" inputMode="numeric" maxLength={6} value={token} onChange={(event) => setToken(event.target.value.replace(/\D/g, "").slice(0, 6))} required />
+              <p className="text-sm text-text-muted">{t("enroll.zkauth.scanLead")}</p>
+              <div className="flex justify-center"><img src={artifacts.qrCode} alt={t("enroll.zkauth.qrAlt")} className="h-48 w-48 rounded-xl bg-white p-3" /></div>
+              <CodeBlock value={artifacts.otpauthUri} label={t("enroll.zkauth.uriLabel")} />
+              <div className="space-y-2.5">
+                <Input label={t("login.factorName.totp")} inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={token} onChange={(event) => setToken(event.target.value.replace(/\D/g, "").slice(0, 6))} required />
+                <TotpWindowMeter active={!loading} />
+              </div>
+              <FlowProgress steps={confirmSteps} activeId={stage} failed={Boolean(error)} />
               {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
-              <Button type="submit" className="w-full" size="lg" loading={loading} disabled={token.length !== 6}>Confirm zkAuth</Button>
+              <Button type="submit" className="w-full" size="lg" loading={loading} disabled={token.length !== 6}>{t("enroll.zkauth.confirm")}</Button>
             </form>
           )}
         </Card>

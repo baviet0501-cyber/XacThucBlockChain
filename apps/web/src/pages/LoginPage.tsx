@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Fingerprint, KeyRound, Lock, Mail, ShieldCheck, Smartphone } from "lucide-react";
 import type {
@@ -19,9 +19,11 @@ import { authApi, zkauthApi, zkpassApi } from "../api";
 import { BrandPanel } from "../components/auth/BrandPanel";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
+import { FlowProgress, type FlowStep } from "../components/ui/FlowProgress";
 import { Input } from "../components/ui/Input";
 import { LocaleToggle } from "../components/ui/LocaleToggle";
-import { useI18n } from "../hooks/useI18n";
+import { TotpWindowMeter } from "../components/ui/TotpWindowMeter";
+import { getInitialLocale, translateNow, useI18n } from "../hooks/useI18n";
 import { authorizeWallet, injectedMetaMask, type WalletOperation } from "../wallet/mfaFlow";
 import type { Eip1193Provider } from "../wallet/metamask";
 import {
@@ -61,6 +63,12 @@ export interface IndependentLoginServices {
     challenge: ZkAuthRotateChallengeResponse,
     token: string
   ): Promise<ZkAuthRotationSubmitRequest>;
+  /**
+   * Optional: begin fetching the proving code before the user asks for it.
+   * Left optional so test doubles simply omit it and never pull the real
+   * multi-megabyte vendor chunks into a harness run.
+   */
+  prefetchProver?(factorType: FactorInfo["type"]): void;
 }
 
 const defaultServices: IndependentLoginServices = {
@@ -82,7 +90,9 @@ const defaultServices: IndependentLoginServices = {
   async decryptZkAuth(provider, account, challenge) {
     const payload = await decryptZkAuthEnvelope(provider, account, challenge.credentialEnvelope.ciphertext);
     if (payload.merkleRoot !== challenge.merkleRoot || payload.baseStep !== challenge.baseStep) {
-      throw new Error("This zkAuth factor changed while signing in — it may have rotated in another session. Start the sign-in again.");
+      // Thrown from module scope, outside the provider, so the locale is read
+      // straight from storage rather than from context.
+      throw new Error(translateNow(getInitialLocale(), "login.staleFactor"));
     }
     if (payload.treeJson) return { ...payload, treeJson: payload.treeJson };
     if (!isRotatableZkAuthPayload(payload)) {
@@ -104,6 +114,14 @@ const defaultServices: IndependentLoginServices = {
   },
   buildZkAuthRotation(authorization, factorId, challenge, token) {
     return createZkAuthRotationSubmission({ authorization, factorId, challenge, token });
+  },
+  prefetchProver(factorType) {
+    // Poseidon's WASM and snarkjs together are the better part of a megabyte
+    // gzipped. Fetching them only after Verify is pressed adds that download to
+    // a wait the user already experiences as slow, so start it now and let the
+    // browser cache serve it. Failures are ignored: the real import retries.
+    if (factorType === "zk_totp") void import("../zkp/zkauth").catch(() => {});
+    else void import("../zkp").catch(() => {});
   },
 };
 
@@ -139,8 +157,39 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
   const [showRecovery, setShowRecovery] = useState(false);
   const [recoveryCode, setRecoveryCode] = useState("");
   const [recoveryDone, setRecoveryDone] = useState(false);
+  const [stage, setStage] = useState<string | null>(null);
+  const [rotating, setRotating] = useState(false);
 
   const selectedFactor = factors.find((factor) => factor.id === selectedFactorId) ?? factors[0];
+
+  // Warm the prover as soon as the factor is known, which is one screen and at
+  // least a six-digit code before it is needed.
+  const selectedFactorType = selectedFactor?.type;
+  useEffect(() => {
+    if (!selectedFactorType) return;
+    services.prefetchProver?.(selectedFactorType);
+  }, [selectedFactorType, services]);
+
+  /**
+   * The steps the user is about to live through. Whether the epoch has to be
+   * renewed is only known once the server answers, so the list is rebuilt when
+   * `rotating` flips rather than fixed up front.
+   */
+  const flowSteps = (): FlowStep[] => {
+    const wallet: FlowStep = { id: "wallet", label: t("flow.wallet"), hint: t("flow.wallet.hint") };
+    const challenge: FlowStep = { id: "challenge", label: t("flow.challenge") };
+    const verify: FlowStep = { id: "verify", label: t("flow.verify") };
+    if (rotating) {
+      return [wallet, challenge, { id: "rotate", label: t("flow.rotate"), hint: t("flow.rotate.hint") }, verify];
+    }
+    return [
+      wallet,
+      challenge,
+      { id: "decrypt", label: t("flow.decrypt"), hint: t("flow.decrypt.hint") },
+      { id: "proof", label: t("flow.proof"), hint: t("flow.proof.hint") },
+      verify,
+    ];
+  };
 
   const complete = (result: FactorAuthenticationResponse) => {
     onLogin(result.accessToken, result.user);
@@ -161,7 +210,7 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
         return;
       }
       const activeZkFactors = result.factors.filter((factor) => factor.status === "active" && isZkFactor(factor));
-      if (!activeZkFactors.length) throw new Error("No active ZK factor is available for this account.");
+      if (!activeZkFactors.length) throw new Error(t("login.noFactorAvailable"));
       setChallengeId(result.challengeId);
       setWalletChainId(result.walletChainId);
       setFactors(activeZkFactors);
@@ -176,36 +225,55 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
   const verifySelectedFactor = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!challengeId || !selectedFactor || walletChainId === null) return;
+    // Validate before touching the wallet: this check used to run after the SIWE
+    // signature, so a mistyped code cost the user a MetaMask prompt to be told
+    // the code was too short.
+    if (selectedFactor.type === "zk_totp" && !/^\d{6}$/.test(totp)) {
+      setError(t("login.codeTooShort"));
+      return;
+    }
     setLoading(true);
     setError("");
+    setRotating(false);
+    setStage("wallet");
     let authorization: Awaited<ReturnType<IndependentLoginServices["authorize"]>> | undefined;
     let result: FactorAuthenticationResponse | undefined;
     try {
       authorization = await services.authorize(challengeId, walletChainId);
       const runWithWallet = <T,>(work: () => Promise<T>) => authorization?.operation?.run(work) ?? work();
       if (selectedFactor.type === "zk_passwordless") {
+        setStage("challenge");
         const challenge = await runWithWallet(() => services.zkpassChallenge({ challengeId, factorId: selectedFactor.id, walletProofToken: authorization!.walletProofToken }));
+        setStage("decrypt");
         const payload = await runWithWallet(() => services.decryptZkPass(authorization!.provider, authorization!.account, challenge));
+        setStage("proof");
         const proof = await runWithWallet(() => services.buildZkPassProof(challenge, payload.secret));
+        setStage("verify");
         result = await runWithWallet(() => services.zkpassVerify({ challengeId, factorId: selectedFactor.id, proof }));
       } else {
-        if (!/^\d{6}$/.test(totp)) throw new Error("Enter a six-digit authenticator code.");
+        setStage("challenge");
         const challenge = await runWithWallet(() => services.zkauthChallenge({ challengeId, factorId: selectedFactor.id, walletProofToken: authorization!.walletProofToken }));
         if (challenge.mode === "rotate") {
+          setRotating(true);
+          setStage("rotate");
           const submission = await runWithWallet(() => services.buildZkAuthRotation(
             authorization!,
             selectedFactor.id,
             challenge,
             totp
           ));
+          setStage("verify");
           result = await runWithWallet(() => services.zkauthRotateAndVerify({
             challengeId,
             ...submission,
           }));
         } else {
+          setStage("decrypt");
           const payload = await runWithWallet(() => services.decryptZkAuth(authorization!.provider, authorization!.account, challenge));
+          setStage("proof");
           const generated = await runWithWallet(() => services.buildZkAuthProof(challenge, totp, payload.treeJson));
-          if (!generated) throw new Error("That code does not match the current time window — your phone's clock may be out of sync, or the code expired while MetaMask was open. Enter a fresh code and try again.");
+          if (!generated) throw new Error(t("login.staleCode"));
+          setStage("verify");
           result = await runWithWallet(() => services.zkauthVerify({
             challengeId,
             factorId: selectedFactor.id,
@@ -215,7 +283,9 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
         }
       }
     } catch (cause) {
-      setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : "Verification failed"));
+      // The stage is deliberately left where it failed, so the progress list
+      // shows which step broke instead of collapsing back to nothing.
+      setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : t("login.verifyFailed")));
     } finally {
       authorization?.operation?.dispose();
       setLoading(false);
@@ -236,8 +306,9 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
       setRecoveryCode("");
       setFactors([]);
       setChallengeId(null);
+      setStage(null);
     } catch (cause) {
-      setError((cause as { error?: string }).error || "That recovery code was not accepted.");
+      setError((cause as { error?: string }).error || t("login.recovery.rejected"));
     } finally {
       setLoading(false);
     }
@@ -255,14 +326,17 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
               setChallengeId(null);
               setFactors([]);
               setError("");
+              setStage(null);
+              setTotp("");
+              setShowRecovery(false);
             }}
           >
-            Back
+            {t("common.back")}
           </button>
           <div className="mb-6 text-center">
             <Icon className="mx-auto mb-3 h-10 w-10 text-primary-500" />
-            <h1 className="text-subtitle text-text">Choose a verification factor</h1>
-            <p className="mt-1 text-sm text-text-muted">Complete one independent ZK protocol to sign in.</p>
+            <h1 className="text-subtitle text-text">{t("login.chooseMethod")}</h1>
+            <p className="mt-1 text-sm text-text-muted">{t("login.mfaLead")}</p>
           </div>
           {factors.length > 1 && (
             <div className="mb-5 grid gap-2 sm:grid-cols-2">
@@ -275,6 +349,7 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
                     setSelectedFactorId(factor.id);
                     setError("");
                     setTotp("");
+                    setStage(null);
                   }}
                 >
                   {factorName(factor)}
@@ -285,21 +360,30 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
           <form className="space-y-4" onSubmit={verifySelectedFactor}>
             {isZkPass ? (
               <p className="rounded-lg border border-border-default bg-surface-card-hover p-3 text-sm text-text-muted">
-                MetaMask will unlock the encrypted ZKPass secret for this sign-in.
+                {t("login.zkpassPrompt")}
               </p>
             ) : (
-              <Input
-                label="Authenticator code"
-                inputMode="numeric"
-                maxLength={6}
-                value={totp}
-                onChange={(event) => setTotp(event.target.value.replace(/\D/g, "").slice(0, 6))}
-                required
-              />
+              <div className="space-y-2.5">
+                <Input
+                  label={t("login.factorName.totp")}
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  value={totp}
+                  onChange={(event) => setTotp(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                  required
+                />
+                {/* Stops ticking once the flow starts: the code is already
+                    captured, so a countdown would only add false urgency. */}
+                <TotpWindowMeter active={!loading} />
+              </div>
             )}
-            {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
+            <FlowProgress steps={flowSteps()} activeId={stage} failed={Boolean(error)} />
+            {error && (
+              <p role="alert" className="text-sm text-danger-600">{error}</p>
+            )}
             <Button type="submit" className="w-full" size="lg" loading={loading}>
-              {isZkPass ? "Verify with ZKPass" : "Verify with zkAuth"}
+              {t("login.verifyWith", { factor: factorName(selectedFactor) })}
             </Button>
           </form>
 
@@ -308,24 +392,21 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
               <button
                 type="button"
                 className="text-sm font-medium text-text-subtle hover:text-text"
-                onClick={() => { setShowRecovery(true); setError(""); }}
+                onClick={() => { setShowRecovery(true); setError(""); setStage(null); }}
               >
-                Can't use any of these factors?
+                {t("login.recovery.open")}
               </button>
             ) : (
               <form className="space-y-3" onSubmit={redeemRecoveryCode}>
-                <p className="text-sm text-text-muted">
-                  Enter a recovery code to remove your ZK factors. This does not sign you in — you
-                  will sign in again with your password alone.
-                </p>
+                <p className="text-sm text-text-muted">{t("login.recovery.explain")}</p>
                 <Input
-                  label="Recovery code"
+                  label={t("login.recovery.label")}
                   value={recoveryCode}
                   onChange={(event) => setRecoveryCode(event.target.value.trim().toUpperCase())}
                   required
                 />
                 <Button type="submit" variant="outline" className="w-full" loading={loading}>
-                  Remove factors and start over
+                  {t("login.recovery.submit")}
                 </Button>
               </form>
             )}
@@ -344,21 +425,36 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
         </div>
         {recoveryDone && (
           <p role="status" className="mb-4 rounded-lg border border-border-default bg-surface-card-hover p-3 text-sm text-text-muted">
-            Your ZK factors were removed. Sign in with your email and password, then enroll a new
-            factor from the security page.
+            {t("login.recovery.done")}
           </p>
         )}
         <form className="space-y-4" onSubmit={handlePasswordLogin}>
-          <Input label="Email" type="email" icon={Mail} value={email} onChange={(event) => setEmail(event.target.value)} required />
-          <Input label="Password" type="password" icon={Lock} value={password} onChange={(event) => setPassword(event.target.value)} required />
+          <Input
+            label={t("login.email")}
+            type="email"
+            icon={Mail}
+            autoComplete="email"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            required
+          />
+          <Input
+            label={t("login.password")}
+            type="password"
+            icon={Lock}
+            autoComplete="current-password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            required
+          />
           {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
-          <Button type="submit" size="lg" className="w-full" loading={loading}>Sign in</Button>
+          <Button type="submit" size="lg" className="w-full" loading={loading}>{t("login.signIn")}</Button>
         </form>
         <p className="mt-6 text-center text-sm text-text-muted">
           {t("login.noAccount")} <button className="font-semibold text-primary-600 hover:underline" onClick={() => navigate("/register")}>{t("login.createOne")}</button>
         </p>
         <p className="mt-3 text-center text-sm">
-          <button className="font-semibold text-primary-600 hover:underline" onClick={() => navigate("/forgot-password")}>Forgot password?</button>
+          <button className="font-semibold text-primary-600 hover:underline" onClick={() => navigate("/forgot-password")}>{t("login.forgotPassword")}</button>
         </p>
       </Card>
     </AuthShell>

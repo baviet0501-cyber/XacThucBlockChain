@@ -65,6 +65,23 @@
   --color-accent-red-800: #991b1b;
   --color-accent-red-900: #7f1d1d;
 
+  /* ── Danger (semantic role, same ramp as Accent Red) ──
+     Components reference the role, not the palette, so error affordances stay
+     consistent. This ramp was used by 15 call sites before it existed as a
+     token: Tailwind v4 silently emits nothing for an unknown colour name, so
+     every form error rendered in ordinary body text and the SecurityPage
+     warning cards lost their tint and border entirely. */
+  --color-danger-50: #fef2f2;
+  --color-danger-100: #fee2e2;
+  --color-danger-200: #fecaca;
+  --color-danger-300: #fca5a5;
+  --color-danger-400: #f87171;
+  --color-danger-500: #ef4444;
+  --color-danger-600: #dc2626;
+  --color-danger-700: #b91c1c;
+  --color-danger-800: #991b1b;
+  --color-danger-900: #7f1d1d;
+
   /* ── Accent Yellow ── */
   --color-accent-yellow-50: #fffbeb;
   --color-accent-yellow-100: #fef3c7;

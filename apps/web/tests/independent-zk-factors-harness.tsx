@@ -31,6 +31,8 @@ declare global {
 
 interface IndependentZkHarnessState {
   calls: string[];
+  /** Kept out of `calls` so prefetching does not perturb the pinned call orders. */
+  prefetched: string[];
   enrollments: unknown[];
   resets: unknown[];
   resetConfirmation?: unknown;
@@ -41,7 +43,7 @@ interface IndependentZkHarnessState {
 let root: Root | null = null;
 
 function state() {
-  const value: IndependentZkHarnessState = { calls: [], enrollments: [], resets: [] };
+  const value: IndependentZkHarnessState = { calls: [], prefetched: [], enrollments: [], resets: [] };
   window.__independentZkHarness = value;
   return value;
 }
@@ -96,7 +98,7 @@ function enrollmentFactor(
   };
 }
 
-export function mountLogin(mode: "both" | "zkpass" | "expired") {
+export function mountLogin(mode: "both" | "zkpass" | "expired" | "stale-code") {
   const harness = state();
   const services: IndependentLoginServices = {
     login: async () => ({
@@ -105,7 +107,7 @@ export function mountLogin(mode: "both" | "zkpass" | "expired") {
       walletChainId: 300,
       factors: mode === "both"
         ? [factor("zkpass", "zk_passwordless"), factor("zkauth", "zk_totp")]
-        : mode === "expired"
+        : mode === "expired" || mode === "stale-code"
           ? [factor("zkauth", "zk_totp")]
           : [factor("zkpass", "zk_passwordless")],
       expiresAt: "2026-07-11T01:00:00.000Z",
@@ -144,7 +146,16 @@ export function mountLogin(mode: "both" | "zkpass" | "expired") {
     decryptZkPass: async () => { harness.calls.push("wallet:decrypt-zkpass"); return { version: 1, factorType: "zk_passwordless", walletAddress, uid: "550e8400-e29b-41d4-a716-446655440099", secret: "1", commitment: "1" }; },
     decryptZkAuth: async () => { harness.calls.push("wallet:decrypt-zkauth"); return { version: 1, factorType: "zk_totp", walletAddress, merkleRoot: "4", baseStep: 3, treeJson: "{}" }; },
     buildZkPassProof: async () => { harness.calls.push("zkpass.proof"); return proof; },
-    buildZkAuthProof: async () => { harness.calls.push("zkauth.proof"); return { proof, timestep: 3 }; },
+    // Records intent only — the real implementation would pull in the megabyte
+    // vendor chunks, which a harness run has no reason to download.
+    prefetchProver: (factorType) => { harness.prefetched.push(factorType); },
+    // Returning null is how the real prover reports "this code matches no
+    // timestep in the challenge window" — the failure the progress list must
+    // attribute to the proof step rather than to the wallet.
+    buildZkAuthProof: async () => {
+      harness.calls.push("zkauth.proof");
+      return mode === "stale-code" ? null : { proof, timestep: 3 };
+    },
     buildZkAuthRotation: async (_authorization, factorId, challenge) => {
       harness.calls.push("zkauth.rotation");
       return {

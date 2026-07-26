@@ -12,8 +12,10 @@ import { factorApi, zkpassApi } from "../api";
 import { sha256Hex } from "../crypto";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
+import { FlowProgress, type FlowStep } from "../components/ui/FlowProgress";
 import { EnrollmentFactorGate } from "../components/security/EnrollmentFactorGate";
 import { useEnrollmentFactor } from "../hooks/useEnrollmentFactor";
+import { useI18n } from "../hooks/useI18n";
 import { injectedMetaMask } from "../wallet/mfaFlow";
 import { authorizeWallet, registerZkPassOnChain, type WalletOperation } from "../wallet/mfaFlow";
 import type { Eip1193Provider } from "../wallet/metamask";
@@ -79,29 +81,50 @@ export function EnrollZkPassPage({ services = defaultServices }: { services?: En
   const factorState = useEnrollmentFactor(FactorType.ZkPasswordless, services.listFactors);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [stage, setStage] = useState<string | null>(null);
+  const { t } = useI18n();
 
   const restartEnrollment = () => {
     setError("");
+    setStage(null);
     factorState.restart({ focus: true });
   };
+
+  /** Every step is a separate wallet or browser wait, so each one is named. */
+  const steps: FlowStep[] = [
+    { id: "metadata", label: t("flow.metadata") },
+    { id: "wallet", label: t("flow.wallet"), hint: t("flow.wallet.hint") },
+    { id: "secret", label: t("flow.secret") },
+    { id: "proof", label: t("flow.proof"), hint: t("flow.proof.hint") },
+    { id: "encrypt", label: t("flow.encrypt"), hint: t("flow.encrypt.hint") },
+    { id: "chain", label: t("flow.chain"), hint: t("flow.chain.hint") },
+    { id: "register", label: t("flow.register") },
+  ];
 
   const enroll = async () => {
     setLoading(true);
     setError("");
+    setStage("metadata");
     let authorization: WalletAuthorization | undefined;
     try {
       const metadata = await services.enrollmentMetadata();
+      setStage("wallet");
       authorization = await services.authorize(metadata);
+      setStage("secret");
       const enrollmentChallenge = await services.enrollmentChallenge();
       const secret = services.generateSecret();
+      setStage("proof");
       const { commitment, proof } = await services.buildProof(enrollmentChallenge.uid, secret, enrollmentChallenge.nonce);
+      setStage("encrypt");
       const credentialEnvelope = await services.encrypt(authorization, enrollmentChallenge.uid, secret, commitment);
+      setStage("chain");
       const chainTxHash = await services.registerOnChain(
         authorization,
         metadata,
         commitment,
         `0x${await sha256Hex(enrollmentChallenge.uid)}`
       );
+      setStage("register");
       await services.enroll({
         uid: enrollmentChallenge.uid,
         commitment,
@@ -114,7 +137,7 @@ export function EnrollZkPassPage({ services = defaultServices }: { services?: En
       });
       await factorState.reload({ focus: true });
     } catch (cause) {
-      setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : "ZKPass enrollment failed"));
+      setError((cause as { error?: string }).error || (cause instanceof Error ? cause.message : t("enroll.zkpass.failed")));
     } finally {
       authorization?.operation?.dispose();
       setLoading(false);
@@ -123,7 +146,7 @@ export function EnrollZkPassPage({ services = defaultServices }: { services?: En
 
   return (
     <div className="mx-auto max-w-2xl animate-fade-in">
-      <div className="mb-8"><h1 className="text-title text-text">Enroll ZKPass</h1><p className="mt-1 text-sm text-text-muted">Generate a random wallet-encrypted secret and register this factor independently.</p></div>
+      <div className="mb-8"><h1 className="text-title text-text">{t("enroll.zkpass.pageTitle")}</h1><p className="mt-1 text-sm text-text-muted">{t("enroll.zkpass.lead")}</p></div>
       <EnrollmentFactorGate
         protocol="ZKPass"
         view={factorState.view}
@@ -134,9 +157,10 @@ export function EnrollZkPassPage({ services = defaultServices }: { services?: En
       >
         <Card padding="lg">
           <div className="space-y-4">
-            <p className="text-sm text-text-muted">A random UID and ZK secret will be generated locally. MetaMask encrypts the secret before the API stores it.</p>
+            <p className="text-sm text-text-muted">{t("enroll.zkpass.explain")}</p>
+            <FlowProgress steps={steps} activeId={stage} failed={Boolean(error)} />
             {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
-            <Button type="button" className="w-full" size="lg" loading={loading} onClick={enroll}>Enroll ZKPass</Button>
+            <Button type="button" className="w-full" size="lg" loading={loading} onClick={enroll}>{t("enroll.zkpass.action")}</Button>
           </div>
         </Card>
       </EnrollmentFactorGate>
