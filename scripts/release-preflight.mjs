@@ -117,14 +117,22 @@ if (!zkauthSource.includes("generateZkAuthProofFromTree") || !zkauthSource.inclu
 }
 
 const activeWebFiles = [
-  "apps/web/src/pages/EnrollWalletMfaPage.tsx",
+  "apps/web/src/pages/EnrollZkPassPage.tsx",
+  "apps/web/src/pages/EnrollZkAuthPage.tsx",
   "apps/web/src/pages/LoginPage.tsx",
   "apps/web/src/wallet/mfaFlow.ts",
   "apps/web/src/zkp/index.ts",
   "apps/web/src/zkp/zkauth.ts",
+  "apps/web/src/zkp/zkauthRotation.ts",
 ];
 const forbidden = [/pbkdf2/i, /passphrase/i, /VITE_ZKPASS_REAL_PROOFS/, /useRealProofs\s*\(/, /stubProof/i];
 for (const relativePath of activeWebFiles) {
+  // A missing file is a preflight failure, not a crash: the gate must still report
+  // everything else it collected instead of dying on the first ENOENT.
+  if (!fs.existsSync(fromRoot(relativePath))) {
+    fail(`Active web file ${relativePath} is missing — update activeWebFiles in this script`);
+    continue;
+  }
   const source = fs.readFileSync(fromRoot(relativePath), "utf8");
   for (const pattern of forbidden) {
     if (pattern.test(source)) fail(`${relativePath} still contains obsolete active-path token ${pattern}`);
