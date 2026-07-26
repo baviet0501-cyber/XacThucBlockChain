@@ -6,6 +6,7 @@ import {
   FactorType,
   ZK_TOTP_TIMESTEPS,
   type EncryptedFactorEnvelope,
+  type ZkAuthLeafProofMode,
   type ZkProofData,
 } from "@blockchain-mfa/shared";
 import { config } from "../config.js";
@@ -37,6 +38,8 @@ interface StoredRotationChallenge {
   currentEpoch: number;
   nextBaseStep: number;
   nextEpoch: number;
+  continuityStep: number;
+  continuityMode: ZkAuthLeafProofMode;
   nonce: string;
   timestep: number;
   ipHash: string;
@@ -51,6 +54,7 @@ interface RotationSubmission {
   newEpoch: number;
   timestep: number;
   proof: ZkProofData;
+  continuityProof: ZkProofData;
   credentialEnvelope: EncryptedFactorEnvelope;
   chainTxHash?: string;
 }
@@ -80,6 +84,24 @@ export function isZkAuthExpired(baseStep: number, timestep = currentZkAuthTimest
 
 export function isZkAuthRotationDue(baseStep: number, timestep = currentZkAuthTimestep()): boolean {
   return timestep >= zkAuthExpiryStep(baseStep) - ROTATION_WARNING_STEPS;
+}
+
+/**
+ * Choose the leaf of the enrolled epoch that the continuity proof must open.
+ * While the epoch is live the user's current code is itself a leaf. Once it has
+ * expired no current code is in the tree any more, so the server names a random
+ * leaf instead: only a client holding the decrypted epoch can open it, which is
+ * exactly the possession the rotation flow otherwise fails to demand.
+ */
+function pickContinuityStep(
+  baseStep: number,
+  timestep: number
+): { step: number; mode: ZkAuthLeafProofMode } {
+  if (timestep >= baseStep && timestep < baseStep + ZK_TOTP_TIMESTEPS) {
+    return { step: timestep, mode: "live" };
+  }
+  const index = Number(BigInt(`0x${randomToken(8)}`) % BigInt(ZK_TOTP_TIMESTEPS));
+  return { step: baseStep + index, mode: "sampled" };
 }
 
 export async function createZkAuthRotationChallenge(input: {
@@ -117,6 +139,7 @@ export async function createZkAuthRotationChallenge(input: {
   const currentEpoch = factor.zkAuthEpoch ?? 0;
   // Include the previous step so an authenticator one window behind can still confirm the new tree.
   const nextBaseStep = Math.max(0, timestep - 1);
+  const continuity = pickContinuityStep(factor.zkAuthBaseStep, timestep);
   const challenge: StoredRotationChallenge = {
     id: randomId(),
     flow: input.flow,
@@ -128,6 +151,8 @@ export async function createZkAuthRotationChallenge(input: {
     currentEpoch,
     nextBaseStep,
     nextEpoch: currentEpoch + 1,
+    continuityStep: continuity.step,
+    continuityMode: continuity.mode,
     nonce: BigInt(`0x${randomToken(16)}`).toString(),
     timestep,
     ...requestContext(input.req),
@@ -144,6 +169,8 @@ export async function createZkAuthRotationChallenge(input: {
     currentEpoch: challenge.currentEpoch,
     nextBaseStep: challenge.nextBaseStep,
     nextEpoch: challenge.nextEpoch,
+    continuityStep: challenge.continuityStep,
+    continuityMode: challenge.continuityMode,
     payloadVersion,
     credentialEnvelope: {
       ciphertext: factor.credentialEnvelope.ciphertext,
@@ -201,6 +228,38 @@ export async function applyZkAuthRotation(input: {
     throw new AppError("FACTOR_005", 401, "zkAuth rotation proof timestep is outside the challenge window");
   }
 
+  // Continuity gate. The epoch proof below is taken against a root the caller
+  // chose, so on its own it proves nothing about the enrolled factor. This proof
+  // is taken against the root the server already trusts, at a step the server
+  // named, under this challenge's single-use nonce — it can only be produced by
+  // a client that decrypted the enrolled epoch. It runs before the epoch proof
+  // and before any RPC call, so a forged submission never reaches the chain and
+  // never touches Factor.merkleRoot.
+  const continuitySignals = normalizeZkAuthPublicSignals(input.submission.continuityProof.pub_signals);
+  const continuityStep = continuitySignals ? Number(continuitySignals.timestep) : Number.NaN;
+  const acceptedContinuitySteps = challenge.continuityMode === "live"
+    ? [challenge.continuityStep - 1, challenge.continuityStep, challenge.continuityStep + 1]
+    : [challenge.continuityStep];
+  if (
+    !continuitySignals ||
+    continuitySignals.root !== challenge.currentRoot ||
+    continuitySignals.nonce !== challenge.nonce ||
+    !Number.isSafeInteger(continuityStep) ||
+    !acceptedContinuitySteps.includes(continuityStep) ||
+    continuityStep < challenge.currentBaseStep ||
+    continuityStep >= challenge.currentBaseStep + ZK_TOTP_TIMESTEPS
+  ) {
+    throw new AppError("FACTOR_009", 401, "zkAuth continuity proof does not match the rotation challenge");
+  }
+  if (!await verifyZkAuthGroth16Proof(
+    input.submission.continuityProof,
+    challenge.currentRoot,
+    continuityStep,
+    challenge.nonce
+  )) {
+    throw new AppError("FACTOR_009", 401, "zkAuth rotation is not authorized by the enrolled epoch");
+  }
+
   const signals = normalizeZkAuthPublicSignals(input.submission.proof.pub_signals);
   if (
     !signals || signals.root !== input.submission.newRoot ||
@@ -236,6 +295,11 @@ export async function applyZkAuthRotation(input: {
     (factor.zkAuthEpoch ?? 0) !== challenge.currentEpoch || (factor.zkAuthPayloadVersion ?? 1) !== 2
   ) {
     throw new AppError("FACTOR_003", 409, "zkAuth factor changed during rotation");
+  }
+  // Rotating back onto the root still inside its grace window would resurrect an
+  // epoch the user is in the middle of retiring.
+  if (factor.zkAuthPreviousRoot === input.submission.newRoot) {
+    throw new AppError("FACTOR_006", 409, "Invalid zkAuth epoch transition");
   }
 
   if (chainClient.enabled) {

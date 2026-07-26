@@ -301,6 +301,15 @@ export interface ZkAuthVerifyChallengeResponse {
   expiresAt: string;
 }
 
+/**
+ * Which leaf of the enrolled epoch the continuity proof must open.
+ * "live" — the epoch is still running, so the user's current code is a leaf and
+ * the neighbouring steps are accepted for clock skew.
+ * "sampled" — the epoch has expired, so the server names one leaf at random and
+ * only that leaf is accepted. The browser derives its code from the stored secret.
+ */
+export type ZkAuthLeafProofMode = "live" | "sampled";
+
 export interface ZkAuthRotateChallengeResponse {
   mode: "rotate";
   rotationChallengeId: string;
@@ -311,6 +320,9 @@ export interface ZkAuthRotateChallengeResponse {
   currentEpoch: number;
   nextBaseStep: number;
   nextEpoch: number;
+  /** Leaf of the CURRENT (enrolled) epoch the continuity proof must open. */
+  continuityStep: number;
+  continuityMode: ZkAuthLeafProofMode;
   payloadVersion: number;
   credentialEnvelope: EncryptedFactorEnvelope;
   enrollmentMetadata: EnrollmentMetadataResponse;
@@ -336,6 +348,12 @@ export interface ZkAuthRotationSubmitRequest {
   newEpoch: number;
   timestep: number;
   proof: ZkProofData;
+  /**
+   * Membership proof against the CURRENT root. Without it the new root is a
+   * value the caller chose freely, so rotation would prove no possession of the
+   * enrolled factor at all.
+   */
+  continuityProof: ZkProofData;
   credentialEnvelope: EncryptedFactorEnvelope;
   chainTxHash?: string;
 }

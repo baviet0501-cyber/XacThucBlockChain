@@ -29,6 +29,44 @@ test("builds deterministic zkAuth epochs from the same secret", async ({ page })
   });
 });
 
+test("opens a server-sampled leaf of an expired epoch from the stored secret", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto("/");
+  const result = await page.evaluate(async () => {
+    const modulePath = "/src/zkp/zkauth.ts";
+    const { createZkAuthEpoch, proveZkAuthSampledLeaf } = await import(modulePath);
+    const secret = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    const baseStep = 1000;
+    const nonce = "424242";
+    const epoch = await createZkAuthEpoch(secret, baseStep, 0);
+
+    // The server may name any leaf of the enrolled window. The browser must be
+    // able to reopen it from the stored secret alone, long after those codes
+    // stopped being current — that is what proves possession of the epoch a
+    // rotation is retiring.
+    const sampledStep = baseStep + 137;
+    const opened = await proveZkAuthSampledLeaf(
+      epoch.treeJson, secret, sampledStep, epoch.merkleRoot, nonce
+    );
+    const outsideEpoch = await proveZkAuthSampledLeaf(
+      epoch.treeJson, secret, baseStep + 999, epoch.merkleRoot, nonce
+    );
+
+    return {
+      timestep: opened?.timestep ?? null,
+      signals: opened?.proof.pub_signals ?? null,
+      root: epoch.merkleRoot,
+      refusedOutsideEpoch: outsideEpoch === null,
+    };
+  });
+
+  expect(result.timestep).toBe(1137);
+  expect(result.signals?.[1]).toBe(result.root);
+  expect(result.signals?.[2]).toBe("1137");
+  expect(result.signals?.[3]).toBe("424242");
+  expect(result.refusedOutsideEpoch).toBe(true);
+});
+
 test("loads zkAuth Poseidon hashing through Vite in Chromium", async ({ page }) => {
   await page.goto("/");
 

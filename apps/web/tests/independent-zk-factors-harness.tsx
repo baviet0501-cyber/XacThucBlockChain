@@ -128,6 +128,8 @@ export function mountLogin(mode: "both" | "zkpass" | "expired") {
           currentEpoch: 0,
           nextBaseStep: 2,
           nextEpoch: 1,
+          continuityStep: 17,
+          continuityMode: "sampled",
           payloadVersion: 2,
           credentialEnvelope,
           enrollmentMetadata: { chainId: 300, requiresClientTransactions: false },
@@ -152,6 +154,7 @@ export function mountLogin(mode: "both" | "zkpass" | "expired") {
         newEpoch: challenge.nextEpoch,
         timestep: challenge.timestep,
         proof,
+        continuityProof: proof,
         credentialEnvelope,
       };
     },

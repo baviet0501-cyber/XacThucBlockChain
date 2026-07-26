@@ -48,7 +48,37 @@ export async function createZkAuthRotationSubmission(input: {
     throw new Error("Decrypted zkAuth payload does not match the rotation challenge.");
   }
 
-  const { createZkAuthEpoch, generateZkAuthProofFromTree } = await import("./zkauth");
+  const { createZkAuthEpoch, proveZkAuthLeaf, proveZkAuthSampledLeaf } = await import("./zkauth");
+
+  // Prove we hold the epoch that is being retired, before spending any gas on
+  // the new one. While the epoch is live the typed code is itself a leaf; once
+  // it has expired the server names a leaf and we derive its code from the
+  // decrypted secret.
+  const continuity = input.challenge.continuityMode === "live"
+    ? await proveZkAuthLeaf(payload.treeJson, input.token, {
+        merkleRoot: input.challenge.currentRoot,
+        nonce: input.challenge.nonce,
+        steps: [
+          input.challenge.continuityStep,
+          input.challenge.continuityStep - 1,
+          input.challenge.continuityStep + 1,
+        ],
+      })
+    : await proveZkAuthSampledLeaf(
+        payload.treeJson,
+        payload.totpSecret,
+        input.challenge.continuityStep,
+        input.challenge.currentRoot,
+        input.challenge.nonce
+      );
+  if (!continuity) {
+    throw new Error(
+      input.challenge.continuityMode === "live"
+        ? "The authenticator code is invalid for the current zkAuth epoch."
+        : "Could not prove the currently enrolled zkAuth epoch. Unlock this factor with the bound MetaMask account, or revoke and re-enroll."
+    );
+  }
+
   const epoch = await createZkAuthEpoch(
     payload.totpSecret,
     input.challenge.nextBaseStep,
@@ -65,10 +95,14 @@ export async function createZkAuthRotationSubmission(input: {
     totpSecret: payload.totpSecret,
     epoch: epoch.epoch,
   }));
-  const generated = await generateZkAuthProofFromTree(epoch.treeJson, input.token, {
+  const generated = await proveZkAuthLeaf(epoch.treeJson, input.token, {
     merkleRoot: epoch.merkleRoot,
     nonce: input.challenge.nonce,
-    timestep: input.challenge.timestep,
+    steps: [
+      input.challenge.timestep,
+      input.challenge.timestep - 1,
+      input.challenge.timestep + 1,
+    ],
   });
   if (!generated) {
     throw new Error("The authenticator code is invalid for the new zkAuth epoch.");
@@ -89,6 +123,7 @@ export async function createZkAuthRotationSubmission(input: {
     newEpoch: epoch.epoch,
     timestep: generated.timestep,
     proof: generated.proof,
+    continuityProof: continuity.proof,
     credentialEnvelope,
     ...(chainTxHash ? { chainTxHash } : {}),
   };

@@ -50,6 +50,7 @@ const rotateAndVerifySchema = z.object({
   newEpoch: z.number().int().nonnegative(),
   timestep: z.number().int().nonnegative(),
   proof: proofSchema,
+  continuityProof: proofSchema,
   credentialEnvelope: encryptedEnvelopeSchema,
   chainTxHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(),
 }).strict();

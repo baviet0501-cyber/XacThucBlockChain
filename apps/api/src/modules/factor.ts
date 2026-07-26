@@ -196,6 +196,7 @@ const zkauthRotationSubmitSchema = z.object({
   newEpoch: z.number().int().nonnegative(),
   timestep: z.number().int().nonnegative(),
   proof: proofSchema,
+  continuityProof: proofSchema,
   credentialEnvelope: encryptedEnvelopeSchema,
   chainTxHash: z.string().regex(TX_HASH_PATTERN).optional(),
 }).strict();

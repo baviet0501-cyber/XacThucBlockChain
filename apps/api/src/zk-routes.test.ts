@@ -34,7 +34,19 @@ vi.mock("./zkp/zkauth-proof.js", () => ({
           snarkSignals: signals,
         }
       : null,
-  verifyZkAuthGroth16Proof: vi.fn(async () => true),
+  // Root-aware so a proof taken against the wrong root cannot pass verification
+  // just because the stub is permissive.
+  verifyZkAuthGroth16Proof: vi.fn(
+    async (
+      proof: { pub_signals: string[] },
+      expectedRoot: string,
+      expectedTimestep: number,
+      expectedNonce: string
+    ) =>
+      proof.pub_signals[1] === expectedRoot &&
+      proof.pub_signals[2] === String(expectedTimestep) &&
+      proof.pub_signals[3] === expectedNonce
+  ),
 }));
 
 vi.mock("./config.js", () => ({
@@ -451,9 +463,17 @@ describe("independent ZK factor completion", () => {
     });
     expect(prisma.session.create).not.toHaveBeenCalled();
 
+    expect(issued.body.continuityMode).toBe("sampled");
+    expect(issued.body.continuityStep).toBeGreaterThanOrEqual(factors[zkauthFactorId].zkAuthBaseStep);
+    expect(issued.body.continuityStep).toBeLessThan(factors[zkauthFactorId].zkAuthBaseStep + 256);
+
     const rotationProof = {
       ...proof,
       pub_signals: ["nullifier", "new-root", String(issued.body.timestep), issued.body.nonce],
+    };
+    const continuityProof = {
+      ...proof,
+      pub_signals: ["nullifier", "root", String(issued.body.continuityStep), issued.body.nonce],
     };
     const body = {
       challengeId,
@@ -464,6 +484,7 @@ describe("independent ZK factor completion", () => {
       newEpoch: issued.body.nextEpoch,
       timestep: issued.body.timestep,
       proof: rotationProof,
+      continuityProof,
       credentialEnvelope: encryptedEnvelope,
     };
 
@@ -485,6 +506,127 @@ describe("independent ZK factor completion", () => {
     });
     expect(prisma.session.create).toHaveBeenCalledTimes(1);
     expect(replay.status).toBe(400);
+  });
+
+  describe("rotation continuity proof", () => {
+    async function expiredRotationChallenge() {
+      factors[zkauthFactorId].zkAuthBaseStep = Math.floor(Date.now() / 30_000) - 256;
+      await passwordLogin();
+      const issued = await request(app)
+        .post("/v1/zkauth/challenge")
+        .set("User-Agent", userAgent)
+        .send({ challengeId, factorId: zkauthFactorId, walletProofToken: await loginWalletProof() });
+      expect(issued.body.mode).toBe("rotate");
+      return issued;
+    }
+
+    function submissionFor(issued: request.Response, continuityPubSignals?: string[]) {
+      const body: Record<string, unknown> = {
+        challengeId,
+        factorId: zkauthFactorId,
+        rotationChallengeId: issued.body.rotationChallengeId,
+        newRoot: "new-root",
+        newBaseStep: issued.body.nextBaseStep,
+        newEpoch: issued.body.nextEpoch,
+        timestep: issued.body.timestep,
+        proof: {
+          ...proof,
+          pub_signals: ["nullifier", "new-root", String(issued.body.timestep), issued.body.nonce],
+        },
+        credentialEnvelope: encryptedEnvelope,
+      };
+      if (continuityPubSignals) {
+        body.continuityProof = { ...proof, pub_signals: continuityPubSignals };
+      }
+      return body;
+    }
+
+    // The confirmed attack: password plus one phished SIWE signature, then a
+    // self-generated tree. Without the continuity gate this issued a session and
+    // overwrote the victim's root.
+    it("rejects a rotation whose continuity proof is over an attacker-chosen root", async () => {
+      const issued = await expiredRotationChallenge();
+
+      const response = await request(app)
+        .post("/v1/zkauth/rotate-and-verify")
+        .set("User-Agent", userAgent)
+        .send(submissionFor(issued, [
+          "nullifier",
+          "attacker-root",
+          String(issued.body.continuityStep),
+          issued.body.nonce,
+        ]));
+
+      expect(response.status).toBe(401);
+      expect(response.body.error?.code ?? response.body.code).toBe("FACTOR_009");
+      expect(factors[zkauthFactorId].merkleRoot).toBe("root");
+      expect(prisma.session.create).not.toHaveBeenCalled();
+    });
+
+    it("rejects a rotation that carries no continuity proof at all", async () => {
+      const issued = await expiredRotationChallenge();
+
+      const response = await request(app)
+        .post("/v1/zkauth/rotate-and-verify")
+        .set("User-Agent", userAgent)
+        .send(submissionFor(issued));
+
+      expect(response.status).toBe(422);
+      expect(factors[zkauthFactorId].merkleRoot).toBe("root");
+      expect(prisma.session.create).not.toHaveBeenCalled();
+    });
+
+    it("rejects a continuity proof opened at a leaf the server did not sample", async () => {
+      const issued = await expiredRotationChallenge();
+
+      const response = await request(app)
+        .post("/v1/zkauth/rotate-and-verify")
+        .set("User-Agent", userAgent)
+        .send(submissionFor(issued, [
+          "nullifier",
+          "root",
+          String(issued.body.continuityStep + 1),
+          issued.body.nonce,
+        ]));
+
+      expect(response.status).toBe(401);
+      expect(factors[zkauthFactorId].merkleRoot).toBe("root");
+    });
+
+    it("rejects a continuity proof bound to a stale nonce", async () => {
+      const issued = await expiredRotationChallenge();
+
+      const response = await request(app)
+        .post("/v1/zkauth/rotate-and-verify")
+        .set("User-Agent", userAgent)
+        .send(submissionFor(issued, [
+          "nullifier",
+          "root",
+          String(issued.body.continuityStep),
+          "9999999999",
+        ]));
+
+      expect(response.status).toBe(401);
+      expect(factors[zkauthFactorId].merkleRoot).toBe("root");
+    });
+
+    it("never verifies the new-epoch proof when continuity fails", async () => {
+      const issued = await expiredRotationChallenge();
+      vi.mocked(verifyZkAuthGroth16Proof).mockClear();
+
+      await request(app)
+        .post("/v1/zkauth/rotate-and-verify")
+        .set("User-Agent", userAgent)
+        .send(submissionFor(issued, [
+          "nullifier",
+          "attacker-root",
+          String(issued.body.continuityStep),
+          issued.body.nonce,
+        ]));
+
+      const verifiedRoots = vi.mocked(verifyZkAuthGroth16Proof).mock.calls.map((call) => call[1]);
+      expect(verifiedRoots).not.toContain("new-root");
+    });
   });
 
   it.each([

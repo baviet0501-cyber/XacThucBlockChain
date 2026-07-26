@@ -442,6 +442,68 @@ describe("independent wallet-scoped ZK factors", () => {
     }
   });
 
+  // Mirror of the login-flow regression in zk-routes.test.ts: the authenticated
+  // rotation route must refuse a new root that is not authorized by a proof over
+  // the currently enrolled epoch, otherwise a session holder could silently
+  // replace the factor with a tree of their own.
+  it("rejects an authenticated rotation whose continuity proof is over another root", async () => {
+    const factorId = "550e8400-e29b-41d4-a716-446655440013";
+    binding = { id: "binding-1", userId: "user-1", address, chainId: 300, status: "active" };
+    const baseStep = Math.floor(Date.now() / 30_000) - 256;
+    const factor = {
+      id: factorId,
+      userId: "user-1",
+      type: "zk_totp",
+      status: "active",
+      walletBindingId: binding.id,
+      walletBinding: binding,
+      merkleRoot: "enrolled-root",
+      zkAuthBaseStep: baseStep,
+      zkAuthEpoch: 0,
+      zkAuthPayloadVersion: 2,
+      credentialEnvelope: encryptedEnvelope,
+    };
+    (prisma.factor.findUnique as any).mockResolvedValue(factor);
+    (prisma.factor.findFirst as any).mockResolvedValue(factor);
+
+    const prepared = await request(app)
+      .post("/v1/factors/zkauth/rotation/prepare")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .set("User-Agent", userAgent)
+      .send({ factorId, walletProofToken: await walletProof("rotate") });
+
+    expect(prepared.status).toBe(200);
+    expect(prepared.body.mode).toBe("rotate");
+    expect(prepared.body.continuityMode).toBe("sampled");
+
+    const forged = (root: string, timestep: number) => ({
+      pi_a: ["1", "2"],
+      pi_b: [["1", "2"], ["3", "4"]],
+      pi_c: ["5", "6"],
+      pub_signals: ["nullifier", root, String(timestep), prepared.body.nonce],
+    });
+
+    const response = await request(app)
+      .post("/v1/factors/zkauth/rotation/submit")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .set("User-Agent", userAgent)
+      .send({
+        factorId,
+        rotationChallengeId: prepared.body.rotationChallengeId,
+        newRoot: "attacker-root",
+        newBaseStep: prepared.body.nextBaseStep,
+        newEpoch: prepared.body.nextEpoch,
+        timestep: prepared.body.timestep,
+        proof: forged("attacker-root", prepared.body.timestep),
+        continuityProof: forged("attacker-root", prepared.body.continuityStep),
+        credentialEnvelope: encryptedEnvelope,
+      });
+
+    expect(response.status).toBe(401);
+    expect(response.body.error?.code ?? response.body.code).toBe("FACTOR_009");
+    expect(prisma.factor.updateMany).not.toHaveBeenCalled();
+  });
+
   it("publishes only enrollment metadata to authenticated users", async () => {
     const unauthenticated = await request(app).get("/v1/factors/enrollment/metadata");
     expect(unauthenticated.status).toBe(401);

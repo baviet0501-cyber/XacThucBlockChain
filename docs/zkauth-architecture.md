@@ -164,14 +164,15 @@ Envelope phải ràng buộc tối thiểu `factorType`, `walletAddress`, `merkl
 Khi epoch hiện tại gần hết:
 
 1. Người dùng đăng nhập và chứng minh quyền kiểm soát ví đã bind.
-2. API trả credential envelope hiện tại.
+2. API trả credential envelope hiện tại **kèm một lá của epoch hiện tại mà nó chỉ định** (`continuityStep`/`continuityMode`).
 3. MetaMask giải mã envelope ở phía client.
-4. Browser lấy cùng `totpSecret` và tạo tree cho dải timestep kế tiếp.
-5. Browser mã hóa bundle mới bằng public encryption key của cùng ví.
-6. Ví gửi `setRoot(newRoot)` và chờ receipt thành công.
-7. API kiểm tra sender, contract, calldata và trạng thái `newRoot` on-chain.
-8. API cập nhật epoch/root/ciphertext hiện tại một cách nguyên tử ở database.
-9. Root cũ được giữ trong một grace period ngắn để tránh gián đoạn, sau đó ví gọi `revokeRoot`.
+4. Browser **chứng minh membership của lá được chỉ định trên root hiện tại** (continuity proof) — xem 6.4.
+5. Browser lấy cùng `totpSecret` và tạo tree cho dải timestep kế tiếp.
+6. Browser mã hóa bundle mới bằng public encryption key của cùng ví.
+7. Ví gửi `setRoot(newRoot)` và chờ receipt thành công.
+8. API kiểm tra **continuity proof trước tiên**, rồi proof của epoch mới, rồi sender/contract/calldata và trạng thái `newRoot` on-chain.
+9. API cập nhật epoch/root/ciphertext hiện tại một cách nguyên tử ở database.
+10. Root cũ được giữ trong một grace period ngắn để tránh gián đoạn, sau đó ví gọi `revokeRoot`.
 
 ```text
 Authenticator dùng cùng secret
@@ -203,6 +204,21 @@ API chỉ phát challenge cho root hợp lệ của factor và gắn rotation ch
 
 Contract hiện tại cho phép nhiều root active nên có thể triển khai grace period bằng `setRoot(newRoot)` rồi `revokeRoot(oldRoot)`. Nếu cần rotation nguyên tử và event rõ hơn cho đồ án, có thể triển khai ABI mới như `rotateRoot(oldRoot, newRoot, epoch)`, nhưng đó là cải tiến tùy chọn chứ không phải điều kiện bắt buộc để loại bỏ giới hạn 128 phút.
 
+### 6.4 Continuity proof: rotation phải chứng minh sở hữu epoch đang bị thay
+
+`newRoot` là giá trị do client tự chọn. Nếu API chỉ xác minh proof **trên chính `newRoot` đó**, thì phép chứng minh không nói gì về factor đã đăng ký: bất kỳ ai tạo được một cây Merkle của riêng mình cũng vượt qua. Vì vậy mỗi submission rotation phải kèm **một proof thứ hai trên `currentRoot`** — root mà server đã tin — tại **một lá do server chỉ định**:
+
+- `continuityMode: "live"` — epoch còn đang chạy, nên mã người dùng đang gõ chính là một lá; chấp nhận lệch ±1 bước cho sai số đồng hồ.
+- `continuityMode: "sampled"` — epoch đã hết hạn nên không mã hiện tại nào còn nằm trong cây; server bốc **ngẫu nhiên** một lá trong `[baseStep, baseStep + 256)` và chỉ chấp nhận đúng lá đó. Browser suy ra mã của lá ấy từ `totpSecret` đã giải mã.
+
+Cả hai proof đều bị ràng buộc vào cùng một `nonce` dùng một lần của rotation challenge, nên không thể phát lại. Tính tươi mới đến từ `nonce` chứ không phải từ `timestep` — đó là lý do một proof trên cây đã hết hạn từ nhiều giờ trước vẫn an toàn.
+
+Cổng này chạy **trước** proof của epoch mới và **trước** mọi lệnh gọi RPC, nên một submission giả mạo không bao giờ chạm tới chain và không bao giờ ghi đè `Factor.merkleRoot`.
+
+**Phạm vi bảo vệ — phát biểu trung thực.** Continuity proof chứng minh **sở hữu epoch đã đăng ký**, tức khả năng `eth_decrypt` envelope bằng ví đã bind — **không phải** sở hữu TOTP secret. Vì lá cây là `Poseidon(code, timestep)` với `code` chỉ 6 chữ số, ai nắm được `treeJson` đã giải mã là nắm toàn bộ 256 mã của epoch đó.
+
+Ranh giới mô hình đe dọa: kẻ tấn công có **khóa riêng của ví** thì đã sở hữu factor dưới mọi thiết kế trong repo này, vì envelope được mã hóa bằng chính khóa đó. Thứ mà cổng này chặn được — và trước đây không chặn — là: **mật khẩu cộng một chữ ký SIWE bị phishing, không có `eth_decrypt` và không có khóa ví.** Ràng buộc rotation vào chính TOTP secret đòi thêm public signal `secretCommitment` trong mạch, tức phải setup lại ceremony và bắt mọi người dùng đăng ký lại; xem chương hướng phát triển.
+
 ## 7. Trạng thái triển khai
 
 | Khả năng | Trạng thái hiện tại |
@@ -228,7 +244,7 @@ Cơ chế rotation được triển khai theo các điều kiện chấp nhận 
 2. Sau khi tree đầu tiên hết dải timestep, cùng Authenticator vẫn tạo mã dùng được với root mới.
 3. TOTP secret không xuất hiện trong request plaintext, log, database plaintext hoặc blockchain.
 4. API không có khóa hoặc API nào cho phép giải mã credential envelope.
-5. Root mới chỉ được chấp nhận sau khi receipt on-chain hợp lệ và sender là ví đã bind.
+5. Root mới chỉ được chấp nhận sau khi **continuity proof trên root hiện tại hợp lệ** (mục 6.4), rồi mới đến receipt on-chain hợp lệ với sender là ví đã bind. Chỉ riêng receipt là chưa đủ: registry chấp nhận bất kỳ root nào ví đăng ký, nên nếu thiếu continuity proof thì `newRoot` vẫn là giá trị client tự chọn.
 6. Root, epoch, ciphertext và trạng thái factor được cập nhật nhất quán khi có lỗi hoặc transaction thất bại.
 7. Challenge cũ, nonce đã dùng và proof của epoch/root khác bị từ chối.
 8. Root cũ hết grace period sẽ bị thu hồi và không thể dùng cho login mới.

@@ -236,13 +236,13 @@ function toProofData(proof: any, publicSignals: string[]): ZkAuthProofData {
 }
 
 /**
- * Generate a real Groth16 zkAuth proof for the user-entered TOTP code.
- * Returns null if local tree is missing the challenged timestep/code leaf.
+ * Prove that `code` is the leaf of `treeJson` at one of `steps`, bound to the
+ * server-issued nonce. Returns null when no candidate step matches a leaf.
  */
-export async function generateZkAuthProofFromTree(
+export async function proveZkAuthLeaf(
   treeJson: string,
   code: string,
-  challenge: ZkAuthChallengeData
+  challenge: { merkleRoot: string; nonce: string; steps: number[] }
 ): Promise<ZkAuthProofResult | null> {
   if (!/^\d{6}$/.test(code)) return null;
 
@@ -250,7 +250,7 @@ export async function generateZkAuthProofFromTree(
   if (!tree.leaves || !tree.layers || tree.depth !== MERKLE_TREE_DEPTH) return null;
   if (tree.root !== challenge.merkleRoot) return null;
 
-  for (const timestep of [challenge.timestep, challenge.timestep - 1, challenge.timestep + 1]) {
+  for (const timestep of challenge.steps) {
     const leafHash = await poseidonHash([code, timestep]);
     const leafIndex = tree.leaves.indexOf(leafHash);
     if (leafIndex === -1) continue;
@@ -277,4 +277,36 @@ export async function generateZkAuthProofFromTree(
   }
 
   return null;
+}
+
+/**
+ * Open one server-named leaf of an epoch whose codes are no longer current,
+ * deriving that leaf's code from the stored TOTP secret. This is what proves the
+ * caller holds the enrolled epoch when rotating an already-expired tree.
+ */
+export async function proveZkAuthSampledLeaf(
+  treeJson: string,
+  totpSecret: string,
+  step: number,
+  merkleRoot: string,
+  nonce: string
+): Promise<ZkAuthProofResult | null> {
+  const code = await generateTotp(totpSecret, step);
+  return proveZkAuthLeaf(treeJson, code, { merkleRoot, nonce, steps: [step] });
+}
+
+/**
+ * Generate a real Groth16 zkAuth proof for the user-entered TOTP code.
+ * Returns null if local tree is missing the challenged timestep/code leaf.
+ */
+export async function generateZkAuthProofFromTree(
+  treeJson: string,
+  code: string,
+  challenge: ZkAuthChallengeData
+): Promise<ZkAuthProofResult | null> {
+  return proveZkAuthLeaf(treeJson, code, {
+    merkleRoot: challenge.merkleRoot,
+    nonce: challenge.nonce,
+    steps: [challenge.timestep, challenge.timestep - 1, challenge.timestep + 1],
+  });
 }
