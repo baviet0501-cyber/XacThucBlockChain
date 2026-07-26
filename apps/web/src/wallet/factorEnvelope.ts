@@ -38,7 +38,12 @@ export interface ZkAuthFactorPayloadV2 {
   walletAddress: string;
   merkleRoot: string;
   baseStep: number;
-  treeJson: string;
+  /**
+   * Legacy envelopes carry the serialized tree (~60 KB); new ones omit it and
+   * readers rebuild it from (totpSecret, baseStep) — deterministic and ~40 ms
+   * at depth 8. Both shapes stay valid.
+   */
+  treeJson?: string;
   totpSecret: string;
   epoch: number;
 }
@@ -118,22 +123,29 @@ export function validateZkAuthPayload(value: unknown): ZkAuthFactorPayload {
     throw new Error("Invalid zkAuth factor payload");
   }
 
+  const hasTree = typeof value.treeJson === "string";
   const commonValid =
     isFieldDecimal(value.merkleRoot, true) &&
-    typeof value.baseStep === "number" && Number.isSafeInteger(value.baseStep) && value.baseStep >= 0 &&
-    typeof value.treeJson === "string";
+    typeof value.baseStep === "number" && Number.isSafeInteger(value.baseStep) && value.baseStep >= 0;
   const v1Valid =
-    value.version === 1 &&
+    value.version === 1 && hasTree &&
     hasExactKeys(value, ["version", "factorType", "walletAddress", "merkleRoot", "baseStep", "treeJson"]);
+  // v2 may omit the tree: the secret regenerates it deterministically. The two
+  // accepted key sets stay EXACT so an extra key still rejects the payload.
+  const v2Keys = hasTree
+    ? ["version", "factorType", "walletAddress", "merkleRoot", "baseStep", "treeJson", "totpSecret", "epoch"]
+    : ["version", "factorType", "walletAddress", "merkleRoot", "baseStep", "totpSecret", "epoch"];
   const v2Valid =
     value.version === 2 &&
-    hasExactKeys(value, ["version", "factorType", "walletAddress", "merkleRoot", "baseStep", "treeJson", "totpSecret", "epoch"]) &&
+    hasExactKeys(value, v2Keys) &&
     typeof value.totpSecret === "string" && BASE32_SECRET_PATTERN.test(value.totpSecret) &&
     typeof value.epoch === "number" && Number.isSafeInteger(value.epoch) && value.epoch >= 0;
 
   if (!commonValid || (!v1Valid && !v2Valid)) throw new Error("Invalid zkAuth factor payload");
   normalizeAddress(value.walletAddress);
-  validateTree(value.treeJson as string, value.merkleRoot as string, value.baseStep as number);
+  if (hasTree) {
+    validateTree(value.treeJson as string, value.merkleRoot as string, value.baseStep as number);
+  }
   return value as unknown as ZkAuthFactorPayload;
 }
 

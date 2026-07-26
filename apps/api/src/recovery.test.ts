@@ -71,7 +71,7 @@ function post(body: Record<string, unknown>) {
 const strandedFactors = {
   "expired payload-v1 zkAuth": [{
     id: "factor-v1", userId, type: "zk_totp", status: "active",
-    commitment: null, merkleRoot: "root-v1", zkAuthPreviousRoot: null,
+    commitment: null, merkleRoot: "71", zkAuthPreviousRoot: null,
   }],
   "lost wallet with a ZKPass factor": [{
     id: "factor-zkpass", userId, type: "zk_passwordless", status: "active",
@@ -79,7 +79,7 @@ const strandedFactors = {
   }],
   "payload-v2 zkAuth whose wallet cannot decrypt": [{
     id: "factor-v2", userId, type: "zk_totp", status: "active",
-    commitment: null, merkleRoot: "root-v2", zkAuthPreviousRoot: "root-v1",
+    commitment: null, merkleRoot: "72", zkAuthPreviousRoot: "71",
   }],
 };
 

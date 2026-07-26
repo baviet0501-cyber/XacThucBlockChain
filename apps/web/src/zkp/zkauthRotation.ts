@@ -49,12 +49,17 @@ export async function createZkAuthRotationSubmission(input: {
 
   const { createZkAuthEpoch, proveZkAuthLeaf, proveZkAuthSampledLeaf } = await import("./zkauth");
 
+  // Legacy envelopes carried the serialized tree; new ones rebuild it from the
+  // secret at the payload's own baseStep — deterministic, ~40 ms at depth 8.
+  const currentTreeJson = payload.treeJson
+    ?? (await createZkAuthEpoch(payload.totpSecret, payload.baseStep, payload.epoch)).treeJson;
+
   // Prove we hold the epoch that is being retired, before spending any gas on
   // the new one. While the epoch is live the typed code is itself a leaf; once
   // it has expired the server names a leaf and we derive its code from the
   // decrypted secret.
   const continuity = input.challenge.continuityMode === "live"
-    ? await proveZkAuthLeaf(payload.treeJson, input.token, {
+    ? await proveZkAuthLeaf(currentTreeJson, input.token, {
         merkleRoot: input.challenge.currentRoot,
         nonce: input.challenge.nonce,
         steps: [
@@ -64,7 +69,7 @@ export async function createZkAuthRotationSubmission(input: {
         ],
       })
     : await proveZkAuthSampledLeaf(
-        payload.treeJson,
+        currentTreeJson,
         payload.totpSecret,
         input.challenge.continuityStep,
         input.challenge.currentRoot,
@@ -84,13 +89,13 @@ export async function createZkAuthRotationSubmission(input: {
     input.challenge.nextEpoch
   );
   const publicKey = await getEncryptionPublicKey(provider, account);
+  // No treeJson in the re-encrypted envelope either — see the enrollment path.
   const credentialEnvelope = encryptedFactorEnvelope(encryptFactorPayload(publicKey, {
     version: 2,
     factorType: "zk_totp",
     walletAddress: account,
     merkleRoot: epoch.merkleRoot,
     baseStep: epoch.baseStep,
-    treeJson: epoch.treeJson,
     totpSecret: payload.totpSecret,
     epoch: epoch.epoch,
   }));

@@ -234,7 +234,7 @@ function toProofData(proof: any, publicSignals: string[]): ZkAuthProofData {
       [proof.pi_b[1][0] as string, proof.pi_b[1][1] as string],
     ],
     pi_c: [proof.pi_c[0] as string, proof.pi_c[1] as string],
-    // snarkjs/circom order: [nullifier, root, timestep, nonce]
+    // snarkjs/circom order: [proofBinding (circuit signal `nullifier`), root, timestep, nonce]
     pub_signals: publicSignals.map(String),
   };
 }

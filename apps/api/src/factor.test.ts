@@ -237,6 +237,27 @@ describe("independent wallet-scoped ZK factors", () => {
     expect((prisma.factor.create as any).mock.calls[1][0].data.walletBindingId).toBe("binding-1");
   });
 
+  it("rejects zkAuth enrollment whose merkleRoot is a non-canonical field-element alias", async () => {
+    // "0456" verifies identically to "456" inside snarkjs (mod-p reduction),
+    // but the browser only ever regenerates the canonical string — persisting
+    // the alias would strand the factor forever.
+    const response = await request(app)
+      .post("/v1/factors/zkauth/enroll")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .set("User-Agent", userAgent)
+      .send({
+        merkleRoot: "0456",
+        baseStep: Math.floor(Date.now() / 30_000),
+        payloadVersion: 2,
+        circuitVersion: "v1.0.0",
+        walletProofToken: await walletProof("enroll"),
+        credentialEnvelope: encryptedEnvelope,
+      });
+
+    expect(response.status).toBe(422);
+    expect(prisma.factor.create).not.toHaveBeenCalled();
+  });
+
   it("does not activate ZKPass enrollment with an invalid proof", async () => {
     const enrollmentId = "a".repeat(32);
     (verifyZKPassProof as any).mockResolvedValueOnce(false);
@@ -414,7 +435,7 @@ describe("independent wallet-scoped ZK factors", () => {
       status: "active",
       walletBindingId: binding.id,
       walletBinding: binding,
-      merkleRoot: "enrolled-root",
+      merkleRoot: "7",
       zkAuthBaseStep: baseStep,
       zkAuthEpoch: 0,
       zkAuthPayloadVersion: 2,
@@ -437,7 +458,7 @@ describe("independent wallet-scoped ZK factors", () => {
       pi_a: ["1", "2"],
       pi_b: [["1", "2"], ["3", "4"]],
       pi_c: ["5", "6"],
-      pub_signals: ["nullifier", root, String(timestep), prepared.body.nonce],
+      pub_signals: ["11", root, String(timestep), prepared.body.nonce],
     });
 
     const response = await request(app)
@@ -447,12 +468,12 @@ describe("independent wallet-scoped ZK factors", () => {
       .send({
         factorId,
         rotationChallengeId: prepared.body.rotationChallengeId,
-        newRoot: "attacker-root",
+        newRoot: "6666666666",
         newBaseStep: prepared.body.nextBaseStep,
         newEpoch: prepared.body.nextEpoch,
         timestep: prepared.body.timestep,
-        proof: forged("attacker-root", prepared.body.timestep),
-        continuityProof: forged("attacker-root", prepared.body.continuityStep),
+        proof: forged("6666666666", prepared.body.timestep),
+        continuityProof: forged("6666666666", prepared.body.continuityStep),
         credentialEnvelope: encryptedEnvelope,
       });
 

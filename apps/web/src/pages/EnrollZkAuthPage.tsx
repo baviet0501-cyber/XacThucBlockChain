@@ -70,13 +70,14 @@ const defaultServices: EnrollZkAuthServices = {
   async encrypt({ provider, account, operation }, artifacts) {
     const publicKey = await operation?.run(() => getEncryptionPublicKey(provider, account))
       ?? await getEncryptionPublicKey(provider, account);
+    // No treeJson: the envelope shrinks from ~60 KB to ~200 bytes and readers
+    // rebuild the tree from the secret deterministically.
     return encryptedFactorEnvelope(encryptFactorPayload(publicKey, {
       version: 2,
       factorType: "zk_totp",
       walletAddress: account,
       merkleRoot: artifacts.merkleRoot,
       baseStep: artifacts.baseStep,
-      treeJson: artifacts.treeJson,
       totpSecret: artifacts.totpSecret,
       epoch: artifacts.epoch,
     }));

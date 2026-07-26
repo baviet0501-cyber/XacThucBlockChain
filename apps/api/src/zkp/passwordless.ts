@@ -1,12 +1,8 @@
 import * as snarkjs from "snarkjs";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { sha256Hex, randomToken } from "../security.js";
 import { config } from "../config.js";
-import { AppError } from "@blockchain-mfa/shared";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+import { AppError, BN254_FIELD_PRIME, isCanonicalFieldElement } from "@blockchain-mfa/shared";
+import { loadVerificationKey } from "./verification-keys.js";
 
 // ─── Types ──────────────────────────────────────────
 
@@ -24,9 +20,7 @@ export interface ZKPassPublicSignals {
   nonce: string;
 }
 
-const FIELD_PRIME = BigInt(
-  "21888242871839275222246405745257275088548364400416034343698204186575808495617"
-);
+const FIELD_PRIME = BN254_FIELD_PRIME;
 
 // ─── Verification Key ───────────────────────────────
 
@@ -34,28 +28,12 @@ let _vKey: any = null;
 
 function getVerificationKey(): any {
   if (_vKey) return _vKey;
-
-  // Look for verification_key.json in multiple locations
-  const possiblePaths = [
-    path.join(__dirname, "../../../zkp/build/verification_key.json"),
-    path.join(__dirname, "../../../zkp/verification_key.json"),
-    path.join(process.cwd(), "zkp/build/verification_key.json"),
-    path.join(process.cwd(), "zkp/verification_key.json"),
-    path.join(process.cwd(), "../../zkp/build/verification_key.json"),
-    path.join(process.cwd(), "../../zkp/verification_key.json"),
-  ];
-
-  for (const p of possiblePaths) {
-    if (fs.existsSync(p)) {
-      _vKey = JSON.parse(fs.readFileSync(p, "utf8"));
-      return _vKey;
-    }
+  _vKey = loadVerificationKey("verification_key.json");
+  if (!_vKey) {
+    // Dev may still use stub verification; every non-dev path must fail closed.
+    console.warn("⚠️  ZK verification key not found.");
   }
-
-  // No verification key found. Dev may still use stub verification; every
-  // non-dev path must fail closed.
-  console.warn("⚠️  ZK verification key not found.");
-  return null;
+  return _vKey;
 }
 
 export function hasVerificationKey(): boolean {
@@ -85,13 +63,7 @@ export function normalizeUidToField(uid: string): string {
 }
 
 export function isDecimalFieldElement(value: string): boolean {
-  if (!/^(0|[1-9]\d*)$/.test(value)) return false;
-  try {
-    const asBigInt = BigInt(value);
-    return asBigInt >= 0n && asBigInt < FIELD_PRIME;
-  } catch {
-    return false;
-  }
+  return isCanonicalFieldElement(value);
 }
 
 /**

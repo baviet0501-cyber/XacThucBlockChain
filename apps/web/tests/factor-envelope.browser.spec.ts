@@ -71,25 +71,59 @@ test("accepts strict legacy and rotatable zkAuth payloads", async ({ page }) => 
       totpSecret: "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",
       epoch: 3,
     });
+    // New envelopes omit the tree entirely; the secret regenerates it.
+    const treeless = validateZkAuthPayload({
+      version: 2,
+      factorType: "zk_totp",
+      walletAddress,
+      merkleRoot: "1",
+      baseStep: 100,
+      totpSecret: "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",
+      epoch: 3,
+    });
     let rejectedExtraKey = false;
     try {
       validateZkAuthPayload({ ...rotatable, plaintext: "leak" });
     } catch {
       rejectedExtraKey = true;
     }
+    let rejectedTreelessExtraKey = false;
+    try {
+      validateZkAuthPayload({ ...treeless, plaintext: "leak" });
+    } catch {
+      rejectedTreelessExtraKey = true;
+    }
+    let rejectedTreelessV1 = false;
+    try {
+      validateZkAuthPayload({
+        version: 1,
+        factorType: "zk_totp",
+        walletAddress,
+        merkleRoot: "1",
+        baseStep: 100,
+      });
+    } catch {
+      rejectedTreelessV1 = true;
+    }
     return {
       legacyRotatable: isRotatableZkAuthPayload(legacy),
       v2Rotatable: isRotatableZkAuthPayload(rotatable),
+      treelessRotatable: isRotatableZkAuthPayload(treeless),
       epoch: rotatable.version === 2 ? rotatable.epoch : -1,
       rejectedExtraKey,
+      rejectedTreelessExtraKey,
+      rejectedTreelessV1,
     };
   });
 
   expect(result).toEqual({
     legacyRotatable: false,
     v2Rotatable: true,
+    treelessRotatable: true,
     epoch: 3,
     rejectedExtraKey: true,
+    rejectedTreelessExtraKey: true,
+    rejectedTreelessV1: true,
   });
 });
 

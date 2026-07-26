@@ -4,7 +4,11 @@ pragma circom 2.1.6;
 include "../node_modules/circomlib/circuits/poseidon.circom";
 
 // zkAuth: prove a TOTP code/timestep leaf is in the enrolled Poseidon tree.
-// Public inputs: root, timestep, nonce. Public output: nonce/root nullifier.
+// Public inputs: root, timestep, nonce. Public output: Poseidon(root, timestep,
+// nonce) — a binding over the public inputs, kept under the historical signal
+// name `nullifier` so the compiled artifacts stay valid. It derives from
+// nothing private, so it is NOT a nullifier in the usual sense; the API calls
+// it `proofBinding`.
 template ZkAuth(depth) {
     signal input root;
     signal input timestep;

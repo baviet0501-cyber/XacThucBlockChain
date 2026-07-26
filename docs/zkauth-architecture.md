@@ -105,12 +105,12 @@ Password đúng
 
 Private witness gồm mã TOTP và Merkle path. Public signals của circuit gồm:
 
-- `nullifier`
+- `proofBinding` — `Poseidon(root, timestep, nonce)`; trong mạch, signal này vẫn mang tên lịch sử `nullifier` (đổi tên signal sẽ phải sinh lại artifact), nhưng nó chỉ dẫn xuất từ **public input**, không chứa gì bí mật, nên **không phải nullifier** theo nghĩa thông thường và không dùng để chống chi tiêu hai lần.
 - `root`
 - `timestep`
 - `nonce`
 
-API đối chiếu `root`, `timestep` và `nonce` trong public signals với challenge được cấp. Nonce phải là ngẫu nhiên, ngắn hạn và chỉ dùng một lần. Nullifier cần được kiểm tra/chống tái sử dụng theo policy của factor khi hoàn thiện cơ chế replay protection.
+API đối chiếu `root`, `timestep` và `nonce` trong public signals với challenge được cấp; cả bốn signal phải là field element chuẩn tắc (thập phân, không số 0 dẫn đầu, < p) — snarkjs reduce mod p nên các biến thể alias phải bị chặn trước khi so sánh chuỗi. Chống dùng lại: nonce là ngẫu nhiên, ngắn hạn, chỉ dùng một lần; và sau mỗi lần verify thành công, bộ ba `(factor, root, timestep)` bị khóa trong store 10 phút — cùng một mã 6 số không thể tạo phiên thứ hai kể cả dưới một challenge mới. (Store không có thao tác set-if-absent nguyên tử; hai request trùng nhau tuyệt đối vẫn có thể cùng qua — hạn chế đã biết của prototype.)
 
 ### 4.3 Phần nào thực sự on-chain?
 
@@ -152,12 +152,11 @@ Cách này không làm blockchain ngừng hoạt động, nhưng làm yếu mụ
   totpSecret,
   merkleRoot,
   baseStep,
-  treeJson,
   epoch
 }
 ```
 
-API chỉ nhìn thấy ciphertext. `totpSecret` chỉ xuất hiện sau khi MetaMask giải mã envelope trong browser.
+Envelope mới **không chứa `treeJson`**: cây là hàm tất định của `(totpSecret, baseStep)` nên browser dựng lại trong ~40 ms khi giải mã, và envelope teo từ ~60 KB xuống ~200 byte — MetaMask giải mã nhanh hơn hẳn. Envelope v2 cũ (có kèm `treeJson`) vẫn được chấp nhận và tự chuyển sang dạng gọn ở lần xoay kế tiếp. API chỉ nhìn thấy ciphertext. `totpSecret` chỉ xuất hiện sau khi MetaMask giải mã envelope trong browser.
 
 Envelope phải ràng buộc tối thiểu `factorType`, `walletAddress`, `merkleRoot`, `baseStep`, `epoch` và version để client có thể từ chối bundle sai ví, sai factor hoặc bị rollback.
 

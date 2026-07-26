@@ -27,7 +27,7 @@ vi.mock("./zkp/zkauth-proof.js", () => ({
   normalizeZkAuthPublicSignals: (signals: string[]) =>
     signals.length === 4
       ? {
-          nullifier: signals[0],
+          proofBinding: signals[0],
           root: signals[1],
           timestep: signals[2],
           nonce: signals[3],
@@ -141,10 +141,15 @@ describe("independent ZK factor completion", () => {
     await Promise.all([
       getStore().del(`zkpass:challenge:${challengeId}`),
       getStore().del(`zkauth:challenge:${challengeId}`),
-      getStore().del(`zkauth:verified:${challengeId}:${zkauthFactorId}`),
       // Per-factor and deliberately long-lived in production, so it has to be
       // cleared here or failed-rotation cases leak a 429 into later tests.
       getStore().del(`zkauth:rotation:denied:${zkauthFactorId}`),
+      // The used-code replay guard outlives a single test; clear the steps a
+      // test could plausibly submit around "now" or one successful login
+      // poisons every later verify in the same 30-second window.
+      ...Array.from({ length: 9 }, (_, i) =>
+        getStore().del(`zkauth:used:${zkauthFactorId}:7:${Math.floor(Date.now() / 30_000) - 4 + i}`)
+      ),
     ]);
 
     const passwordHash = await hashPassword("SecurePass123");
@@ -184,7 +189,7 @@ describe("independent ZK factor completion", () => {
         type: "zk_totp",
         status: "active",
         label: "zkAuth-300",
-        merkleRoot: "root",
+        merkleRoot: "7",
         zkAuthBaseStep: Math.floor(Date.now() / 30_000) - 1,
         zkAuthEpoch: 0,
         zkAuthPayloadVersion: 2,
@@ -314,7 +319,7 @@ describe("independent ZK factor completion", () => {
       .send({ challengeId, factorId: zkauthFactorId, walletProofToken: await loginWalletProof() });
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({
-      merkleRoot: "root",
+      merkleRoot: "7",
       baseStep: factors[zkauthFactorId].zkAuthBaseStep,
       credentialEnvelope: encryptedEnvelope,
     });
@@ -393,7 +398,7 @@ describe("independent ZK factor completion", () => {
     };
     const zkauthProof = {
       ...proof,
-      pub_signals: ["nullifier", "root", String(issued.body.timestep), issued.body.nonce],
+      pub_signals: ["11", "7", String(issued.body.timestep), issued.body.nonce],
     };
 
     const response = await request(app)
@@ -434,7 +439,7 @@ describe("independent ZK factor completion", () => {
     const issued = await issueZkAuthChallenge();
     const zkauthProof = {
       ...proof,
-      pub_signals: ["nullifier", "root", String(issued.body.timestep), issued.body.nonce],
+      pub_signals: ["11", "7", String(issued.body.timestep), issued.body.nonce],
     };
 
     const response = await request(app)
@@ -462,7 +467,7 @@ describe("independent ZK factor completion", () => {
         challengeId,
         factorId: zkauthFactorId,
         timestep: tooFar,
-        proof: { ...proof, pub_signals: ["nullifier", "root", String(tooFar), issued.body.nonce] },
+        proof: { ...proof, pub_signals: ["11", "7", String(tooFar), issued.body.nonce] },
       });
     expect(rejected.status).toBe(401);
     expect(rejected.body.error?.code ?? rejected.body.code).toBe("FACTOR_005");
@@ -478,7 +483,7 @@ describe("independent ZK factor completion", () => {
         challengeId,
         factorId: zkauthFactorId,
         timestep: skewed,
-        proof: { ...proof, pub_signals: ["nullifier", "root", String(skewed), issued.body.nonce] },
+        proof: { ...proof, pub_signals: ["11", "7", String(skewed), issued.body.nonce] },
       });
     expect(accepted.status).toBe(200);
     expect(accepted.body.status).toBe("authenticated");
@@ -503,18 +508,18 @@ describe("independent ZK factor completion", () => {
         challengeId,
         factorId: zkauthFactorId,
         rotationChallengeId: issued.body.rotationChallengeId,
-        newRoot: "new-root",
+        newRoot: "8",
         newBaseStep: issued.body.nextBaseStep,
         newEpoch: issued.body.nextEpoch,
         timestep: submitStep,
-        proof: { ...proof, pub_signals: ["nullifier", "new-root", String(submitStep), issued.body.nonce] },
-        continuityProof: { ...proof, pub_signals: ["nullifier", "root", String(issued.body.continuityStep), issued.body.nonce] },
+        proof: { ...proof, pub_signals: ["11", "8", String(submitStep), issued.body.nonce] },
+        continuityProof: { ...proof, pub_signals: ["11", "7", String(issued.body.continuityStep), issued.body.nonce] },
         credentialEnvelope: encryptedEnvelope,
       });
 
     expect(rotated.status).toBe(200);
     expect(rotated.body.status).toBe("authenticated");
-    expect(factors[zkauthFactorId].merkleRoot).toBe("new-root");
+    expect(factors[zkauthFactorId].merkleRoot).toBe("8");
   });
 
   it("rejects a rotation whose timestep has fallen outside the submit-time window", async () => {
@@ -534,18 +539,18 @@ describe("independent ZK factor completion", () => {
         challengeId,
         factorId: zkauthFactorId,
         rotationChallengeId: issued.body.rotationChallengeId,
-        newRoot: "new-root",
+        newRoot: "8",
         newBaseStep: issued.body.nextBaseStep,
         newEpoch: issued.body.nextEpoch,
         timestep: staleStep,
-        proof: { ...proof, pub_signals: ["nullifier", "new-root", String(staleStep), issued.body.nonce] },
-        continuityProof: { ...proof, pub_signals: ["nullifier", "root", String(issued.body.continuityStep), issued.body.nonce] },
+        proof: { ...proof, pub_signals: ["11", "8", String(staleStep), issued.body.nonce] },
+        continuityProof: { ...proof, pub_signals: ["11", "7", String(issued.body.continuityStep), issued.body.nonce] },
         credentialEnvelope: encryptedEnvelope,
       });
 
     expect(rejected.status).toBe(401);
     expect(rejected.body.error?.code ?? rejected.body.code).toBe("FACTOR_005");
-    expect(factors[zkauthFactorId].merkleRoot).toBe("root");
+    expect(factors[zkauthFactorId].merkleRoot).toBe("7");
     expect(prisma.session.create).not.toHaveBeenCalled();
   });
 
@@ -560,7 +565,7 @@ describe("independent ZK factor completion", () => {
     expect(issued.status).toBe(200);
     expect(issued.body).toMatchObject({
       mode: "rotate",
-      currentRoot: "root",
+      currentRoot: "7",
       currentEpoch: 0,
       nextEpoch: 1,
       payloadVersion: 2,
@@ -573,17 +578,17 @@ describe("independent ZK factor completion", () => {
 
     const rotationProof = {
       ...proof,
-      pub_signals: ["nullifier", "new-root", String(issued.body.timestep), issued.body.nonce],
+      pub_signals: ["11", "8", String(issued.body.timestep), issued.body.nonce],
     };
     const continuityProof = {
       ...proof,
-      pub_signals: ["nullifier", "root", String(issued.body.continuityStep), issued.body.nonce],
+      pub_signals: ["11", "7", String(issued.body.continuityStep), issued.body.nonce],
     };
     const body = {
       challengeId,
       factorId: zkauthFactorId,
       rotationChallengeId: issued.body.rotationChallengeId,
-      newRoot: "new-root",
+      newRoot: "8",
       newBaseStep: issued.body.nextBaseStep,
       newEpoch: issued.body.nextEpoch,
       timestep: issued.body.timestep,
@@ -604,25 +609,25 @@ describe("independent ZK factor completion", () => {
     expect(rotated.status).toBe(200);
     expect(rotated.body.status).toBe("authenticated");
     expect(factors[zkauthFactorId]).toMatchObject({
-      merkleRoot: "new-root",
+      merkleRoot: "8",
       zkAuthEpoch: 1,
-      zkAuthPreviousRoot: "root",
+      zkAuthPreviousRoot: "7",
       // Legacy rows have no anchor; rotation adopts the pre-rotation root — the
       // last one the chain knows — exactly once. It must never become new-root.
-      zkAuthAnchorRoot: "root",
+      zkAuthAnchorRoot: "7",
     });
     expect(prisma.session.create).toHaveBeenCalledTimes(1);
     expect(replay.status).toBe(400);
   });
 
   it("fail-closes login on the enrollment anchor, not the rotated epoch root", async () => {
-    factors[zkauthFactorId].zkAuthAnchorRoot = "anchor-root";
+    factors[zkauthFactorId].zkAuthAnchorRoot = "9";
     const issued = await issueZkAuthChallenge();
     (chainClient.merkleRootRegistry.verifyActiveRoot as any).mockResolvedValue(false);
 
     const zkauthProof = {
       ...proof,
-      pub_signals: ["nullifier", "root", String(issued.body.timestep), issued.body.nonce],
+      pub_signals: ["11", "7", String(issued.body.timestep), issued.body.nonce],
     };
     const denied = await request(app)
       .post("/v1/zkauth/verify")
@@ -633,8 +638,8 @@ describe("independent ZK factor completion", () => {
     expect(denied.body.error?.code ?? denied.body.code).toBe("FACTOR_003");
     const rootsChecked = (chainClient.merkleRootRegistry.verifyActiveRoot as any).mock.calls
       .map((call: any[]) => call[0]);
-    expect(rootsChecked).toContain("anchor-root");
-    expect(rootsChecked).not.toContain("root");
+    expect(rootsChecked).toContain("9");
+    expect(rootsChecked).not.toContain("7");
     expect(prisma.session.create).not.toHaveBeenCalled();
   });
 
@@ -679,13 +684,13 @@ describe("independent ZK factor completion", () => {
         challengeId,
         factorId: zkauthFactorId,
         rotationChallengeId: issued.body.rotationChallengeId,
-        newRoot: "new-root",
+        newRoot: "8",
         newBaseStep: issued.body.nextBaseStep,
         newEpoch: issued.body.nextEpoch,
         timestep: issued.body.timestep,
         proof: {
           ...proof,
-          pub_signals: ["nullifier", "new-root", String(issued.body.timestep), issued.body.nonce],
+          pub_signals: ["11", "8", String(issued.body.timestep), issued.body.nonce],
         },
         credentialEnvelope: encryptedEnvelope,
       };
@@ -694,6 +699,36 @@ describe("independent ZK factor completion", () => {
       }
       return body;
     }
+
+    it("rejects a rotation whose newRoot is a non-canonical alias of a field element", async () => {
+      const issued = await expiredRotationChallenge();
+      const body = submissionFor(issued, [
+        "11",
+        "7",
+        String(issued.body.continuityStep),
+        issued.body.nonce,
+      ]);
+      // "08" reduces to the same field element as "8" inside snarkjs, but it is
+      // a different STRING everywhere this API compares or stores roots — if it
+      // slipped through, the factor's DB root could never be regenerated by the
+      // browser again.
+      body.newRoot = "08";
+      (body.proof as { pub_signals: string[] }).pub_signals = [
+        "11",
+        "08",
+        String(issued.body.timestep),
+        issued.body.nonce,
+      ];
+
+      const response = await request(app)
+        .post("/v1/zkauth/rotate-and-verify")
+        .set("User-Agent", userAgent)
+        .send(body);
+
+      expect(response.status).toBe(422);
+      expect(factors[zkauthFactorId].merkleRoot).toBe("7");
+      expect(prisma.session.create).not.toHaveBeenCalled();
+    });
 
     // The confirmed attack: password plus one phished SIWE signature, then a
     // self-generated tree. Without the continuity gate this issued a session and
@@ -705,15 +740,15 @@ describe("independent ZK factor completion", () => {
         .post("/v1/zkauth/rotate-and-verify")
         .set("User-Agent", userAgent)
         .send(submissionFor(issued, [
-          "nullifier",
-          "attacker-root",
+          "11",
+          "6666666666",
           String(issued.body.continuityStep),
           issued.body.nonce,
         ]));
 
       expect(response.status).toBe(401);
       expect(response.body.error?.code ?? response.body.code).toBe("FACTOR_009");
-      expect(factors[zkauthFactorId].merkleRoot).toBe("root");
+      expect(factors[zkauthFactorId].merkleRoot).toBe("7");
       expect(prisma.session.create).not.toHaveBeenCalled();
     });
 
@@ -726,7 +761,7 @@ describe("independent ZK factor completion", () => {
         .send(submissionFor(issued));
 
       expect(response.status).toBe(422);
-      expect(factors[zkauthFactorId].merkleRoot).toBe("root");
+      expect(factors[zkauthFactorId].merkleRoot).toBe("7");
       expect(prisma.session.create).not.toHaveBeenCalled();
     });
 
@@ -737,14 +772,14 @@ describe("independent ZK factor completion", () => {
         .post("/v1/zkauth/rotate-and-verify")
         .set("User-Agent", userAgent)
         .send(submissionFor(issued, [
-          "nullifier",
-          "root",
+          "11",
+          "7",
           String(issued.body.continuityStep + 1),
           issued.body.nonce,
         ]));
 
       expect(response.status).toBe(401);
-      expect(factors[zkauthFactorId].merkleRoot).toBe("root");
+      expect(factors[zkauthFactorId].merkleRoot).toBe("7");
     });
 
     it("rejects a continuity proof bound to a stale nonce", async () => {
@@ -754,20 +789,20 @@ describe("independent ZK factor completion", () => {
         .post("/v1/zkauth/rotate-and-verify")
         .set("User-Agent", userAgent)
         .send(submissionFor(issued, [
-          "nullifier",
-          "root",
+          "11",
+          "7",
           String(issued.body.continuityStep),
           "9999999999",
         ]));
 
       expect(response.status).toBe(401);
-      expect(factors[zkauthFactorId].merkleRoot).toBe("root");
+      expect(factors[zkauthFactorId].merkleRoot).toBe("7");
     });
 
     it("throttles rotation challenges after repeated denials and clears on success", async () => {
       const forgedContinuity = (issued: request.Response) => [
-        "nullifier",
-        "attacker-root",
+        "11",
+        "6666666666",
         String(issued.body.continuityStep),
         issued.body.nonce,
       ];
@@ -806,8 +841,8 @@ describe("independent ZK factor completion", () => {
         .post("/v1/zkauth/rotate-and-verify")
         .set("User-Agent", userAgent)
         .send(submissionFor(issued, [
-          "nullifier",
-          "root",
+          "11",
+          "7",
           String(issued.body.continuityStep),
           issued.body.nonce,
         ]));
@@ -824,8 +859,8 @@ describe("independent ZK factor completion", () => {
         .post("/v1/zkauth/rotate-and-verify")
         .set("User-Agent", userAgent)
         .send(submissionFor(issued, [
-          "nullifier",
-          "attacker-root",
+          "11",
+          "6666666666",
           String(issued.body.continuityStep),
           issued.body.nonce,
         ]));
@@ -836,9 +871,9 @@ describe("independent ZK factor completion", () => {
 
       expect(denial).toBeDefined();
       expect(denial.reason).toBe("FACTOR_009");
-      expect(denial.merkleRoot).toBe("root");
+      expect(denial.merkleRoot).toBe("7");
       const serialised = JSON.stringify(denial);
-      expect(serialised).not.toContain("attacker-root");
+      expect(serialised).not.toContain("6666666666");
       expect(serialised).not.toContain("pub_signals");
       expect(serialised).not.toContain(encryptedEnvelope.ciphertext);
     });
@@ -851,14 +886,14 @@ describe("independent ZK factor completion", () => {
         .post("/v1/zkauth/rotate-and-verify")
         .set("User-Agent", userAgent)
         .send(submissionFor(issued, [
-          "nullifier",
-          "attacker-root",
+          "11",
+          "6666666666",
           String(issued.body.continuityStep),
           issued.body.nonce,
         ]));
 
       const verifiedRoots = vi.mocked(verifyZkAuthGroth16Proof).mock.calls.map((call) => call[1]);
-      expect(verifiedRoots).not.toContain("new-root");
+      expect(verifiedRoots).not.toContain("8");
     });
   });
 
@@ -869,14 +904,14 @@ describe("independent ZK factor completion", () => {
     const issued = await issueZkAuthChallenge();
     factors[zkauthFactorId] = {
       ...factors[zkauthFactorId],
-      merkleRoot: "new-root",
+      merkleRoot: "8",
       zkAuthEpoch: 1,
-      zkAuthPreviousRoot: "root",
+      zkAuthPreviousRoot: "7",
       zkAuthPreviousValidUntil: new Date(Date.now() + offsetMs),
     };
     const oldRootProof = {
       ...proof,
-      pub_signals: ["nullifier", "root", String(issued.body.timestep), issued.body.nonce],
+      pub_signals: ["11", "7", String(issued.body.timestep), issued.body.nonce],
     };
 
     const response = await request(app)
@@ -1005,6 +1040,37 @@ describe("independent ZK factor completion", () => {
 
     expect(first.status).toBe(200);
     expect(replay.status).toBe(400);
+    expect(prisma.session.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses to mint a second session from the same authenticator code under a fresh challenge", async () => {
+    const issued = await issueZkAuthChallenge();
+    const zkauthProof = {
+      ...proof,
+      pub_signals: ["11", "7", String(issued.body.timestep), issued.body.nonce],
+    };
+    const first = await request(app)
+      .post("/v1/zkauth/verify")
+      .set("User-Agent", userAgent)
+      .send({ challengeId, factorId: zkauthFactorId, timestep: issued.body.timestep, proof: zkauthProof });
+    expect(first.status).toBe(200);
+
+    // A brand-new password challenge and a fresh nonce — everything is valid
+    // except that this exact code window already completed a login.
+    challenge.status = "pending";
+    challenge.attempts = 0;
+    const second = await issueZkAuthChallenge();
+    const replayProof = {
+      ...proof,
+      pub_signals: ["11", "7", String(issued.body.timestep), second.body.nonce],
+    };
+    const replay = await request(app)
+      .post("/v1/zkauth/verify")
+      .set("User-Agent", userAgent)
+      .send({ challengeId, factorId: zkauthFactorId, timestep: issued.body.timestep, proof: replayProof });
+
+    expect(replay.status).toBe(401);
+    expect(replay.body.error?.code ?? replay.body.code).toBe("FACTOR_005");
     expect(prisma.session.create).toHaveBeenCalledTimes(1);
   });
 });

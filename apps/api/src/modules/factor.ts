@@ -17,7 +17,7 @@ import { getStore } from "../store.js";
 import { verifyWalletProof, walletProofStoreKey } from "../wallet-tokens.js";
 import { generateNonce, verifyZKPassProof } from "../zkp/passwordless.js";
 import { verifyZkAuthGroth16Proof } from "../zkp/zkauth-proof.js";
-import { AppError, FactorType, FactorStatus, ZK_TOTP_SKEW_STEPS, ZK_TOTP_TIMESTEPS } from "@blockchain-mfa/shared";
+import { AppError, FactorType, FactorStatus, ZK_TOTP_SKEW_STEPS, ZK_TOTP_TIMESTEPS, isCanonicalFieldElement } from "@blockchain-mfa/shared";
 import { parseEncryptedFactorEnvelope } from "../factor-envelope.js";
 import {
   confirmWalletScopedTransaction,
@@ -170,7 +170,7 @@ const zkpassEnrollSchema = z.object({
 }).strict();
 
 const zkauthEnrollSchema = z.object({
-  merkleRoot: z.string(),
+  merkleRoot: z.string().refine(isCanonicalFieldElement, "merkleRoot must be a canonical BN254 field element"),
   baseStep: z.number().int(),
   payloadVersion: z.literal(2),
   circuitVersion: z.string(),
@@ -194,7 +194,7 @@ const zkauthRotationPrepareSchema = z.object({
 const zkauthRotationSubmitSchema = z.object({
   factorId: z.string().uuid(),
   rotationChallengeId: z.string().uuid(),
-  newRoot: z.string(),
+  newRoot: z.string().refine(isCanonicalFieldElement, "newRoot must be a canonical BN254 field element"),
   newBaseStep: z.number().int().nonnegative(),
   newEpoch: z.number().int().nonnegative(),
   timestep: z.number().int().nonnegative(),

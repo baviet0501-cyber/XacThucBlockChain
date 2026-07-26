@@ -501,6 +501,36 @@ export const RATE_LIMIT_MAX_REQUESTS = 300;
 export const PASSWORD_MIN_LENGTH = 8;
 export const ZK_MERKLE_TREE_DEPTH = 8;
 export const ZK_TOTP_TIMESTEPS = 256;
+
+/** BN254 (alt_bn128) scalar field prime — the field every Groth16 signal lives in. */
+export const BN254_FIELD_PRIME = BigInt(
+  "21888242871839275222246405745257275088548364400416034343698204186575808495617"
+);
+
+const CANONICAL_FIELD_ELEMENT_PATTERN = /^(0|[1-9][0-9]*)$/;
+
+/**
+ * Canonical BN254 field element: decimal digits, no leading zeros, < p.
+ * snarkjs reduces proof signals mod p before verifying, so "x + p" and
+ * leading-zero aliases of x all verify as x — but the API compares and stores
+ * roots as STRINGS. Accepting a non-canonical alias therefore verifies today
+ * and strands the factor forever, because the browser only ever regenerates
+ * the canonical form. Every externally supplied field element must pass this.
+ */
+export function isCanonicalFieldElement(value: string): boolean {
+  return CANONICAL_FIELD_ELEMENT_PATTERN.test(value) && BigInt(value) < BN254_FIELD_PRIME;
+}
+
+/** Parse any BigInt-accepted encoding into the canonical form, or null. */
+export function toCanonicalFieldElement(value: string): string | null {
+  try {
+    const parsed = BigInt(value);
+    if (parsed < 0n || parsed >= BN254_FIELD_PRIME) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
 /**
  * How many 30-second steps a submitted zkAuth timestep may differ from the
  * verifier's clock. Freshness comes from the single-use challenge nonce, not

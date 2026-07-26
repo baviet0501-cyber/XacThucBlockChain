@@ -27,6 +27,7 @@ import type { Eip1193Provider } from "../wallet/metamask";
 import {
   decryptZkAuthEnvelope,
   decryptZkPassEnvelope,
+  isRotatableZkAuthPayload,
   type ZkAuthFactorPayload,
   type ZkPassFactorPayload,
 } from "../wallet/factorEnvelope";
@@ -51,7 +52,7 @@ export interface IndependentLoginServices {
   resetFactors(data: { challengeId: string; recoveryCode: string }): Promise<{ status: string }>;
   zkauthRotateAndVerify(data: ZkAuthLoginRotationRequest): Promise<FactorAuthenticationResponse>;
   decryptZkPass(provider: Eip1193Provider, account: string, challenge: ZkPassChallengeResponse): Promise<ZkPassFactorPayload>;
-  decryptZkAuth(provider: Eip1193Provider, account: string, challenge: ZkAuthVerifyChallengeResponse): Promise<ZkAuthFactorPayload>;
+  decryptZkAuth(provider: Eip1193Provider, account: string, challenge: ZkAuthVerifyChallengeResponse): Promise<ZkAuthFactorPayload & { treeJson: string }>;
   buildZkPassProof(input: ZkPassProofInput, secret: string): Promise<ZkProofData>;
   buildZkAuthProof(input: ZkAuthProofInput, token: string, treeJson: string): Promise<{ proof: ZkProofData; timestep: number } | null>;
   buildZkAuthRotation(
@@ -83,7 +84,15 @@ const defaultServices: IndependentLoginServices = {
     if (payload.merkleRoot !== challenge.merkleRoot || payload.baseStep !== challenge.baseStep) {
       throw new Error("This zkAuth factor changed while signing in — it may have rotated in another session. Start the sign-in again.");
     }
-    return payload;
+    if (payload.treeJson) return { ...payload, treeJson: payload.treeJson };
+    if (!isRotatableZkAuthPayload(payload)) {
+      throw new Error("Invalid zkAuth factor payload");
+    }
+    // New envelopes omit the tree; rebuild it from the secret at the payload's
+    // own baseStep so the root matches the enrolled epoch.
+    const { createZkAuthEpoch } = await import("../zkp/zkauth");
+    const rebuilt = await createZkAuthEpoch(payload.totpSecret, payload.baseStep, payload.epoch);
+    return { ...payload, treeJson: rebuilt.treeJson };
   },
   async buildZkPassProof({ uid, nonce }, secret) {
     const zkp = await import("../zkp");

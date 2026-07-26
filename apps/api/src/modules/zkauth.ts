@@ -4,7 +4,7 @@ import { prisma } from "../db/prisma.js";
 import { wrap } from "../middleware/async.js";
 import { sha256Hex } from "../security.js";
 import { getStore } from "../store.js";
-import { AppError, ChallengeStatus, FactorType, FactorStatus, ZK_TOTP_SKEW_STEPS } from "@blockchain-mfa/shared";
+import { AppError, ChallengeStatus, FactorType, FactorStatus, ZK_TOTP_SKEW_STEPS, isCanonicalFieldElement } from "@blockchain-mfa/shared";
 import { createZkAuthChallenge } from "../zkp/zkauth.js";
 import { normalizeZkAuthPublicSignals, verifyZkAuthGroth16Proof } from "../zkp/zkauth-proof.js";
 import { beginMfaProofAttempt, completeMfaChallenge } from "./mfa-completion.js";
@@ -15,6 +15,13 @@ import {
   currentZkAuthTimestep,
   isZkAuthExpired,
 } from "./zkauth-rotation.js";
+
+/**
+ * How long a successfully used (factor, root, timestep) triple stays blocked.
+ * Comfortably beyond the accepted skew window; upstream zkAuth enforces
+ * monotonic timesteps on-chain — this store key is the off-chain answer.
+ */
+const USED_CODE_TTL_MS = 10 * 60_000;
 
 const challengeSchema = z.object({
   challengeId: z.string().uuid(),
@@ -46,7 +53,7 @@ const rotateAndVerifySchema = z.object({
   challengeId: z.string().uuid(),
   factorId: z.string().uuid(),
   rotationChallengeId: z.string().uuid(),
-  newRoot: z.string(),
+  newRoot: z.string().refine(isCanonicalFieldElement, "newRoot must be a canonical BN254 field element"),
   newBaseStep: z.number().int().nonnegative(),
   newEpoch: z.number().int().nonnegative(),
   timestep: z.number().int().nonnegative(),
@@ -202,10 +209,22 @@ export function registerZkAuthRoutes(router: Router): Router {
         throw new AppError("FACTOR_003", 403, "This zkAuth epoch has been replaced by a newer one — start the sign-in again to use the current epoch");
       }
 
+      // One session per (factor, root, code window): a code that already
+      // completed a login cannot complete another one, even under a fresh
+      // challenge. Checked before the expensive proof verification; only
+      // MARKED after it succeeds, so a failed attempt does not burn the code.
+      // The store has no set-if-absent primitive, so two perfectly concurrent
+      // verifies could both pass — an accepted prototype limitation.
+      const usedCodeKey = `zkauth:used:${factorId}:${merkleRoot}:${timestep}`;
+      if (await store.get(usedCodeKey)) {
+        throw new AppError("FACTOR_005", 401, "This authenticator code was already used to sign in — wait for the next code and try again");
+      }
+
       const isValid = await verifyZkAuthGroth16Proof(proof, merkleRoot, timestep, nonce);
       if (!isValid) {
         throw new AppError("FACTOR_005", 401, "Invalid zkAuth proof");
       }
+      await store.set(usedCodeKey, "1", USED_CODE_TTL_MS);
 
       const completion = await completeMfaChallenge(attempt, req, res);
       await store.del(`zkauth:challenge:${challengeId}`);
