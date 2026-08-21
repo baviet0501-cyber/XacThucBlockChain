@@ -2,10 +2,9 @@ import React, { useState, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   UserPlus,
-  Smartphone,
-  KeyRound,
+  ShieldCheck,
   Fingerprint,
-  ScrollText,
+  KeyRound,
   Check,
   ArrowLeft,
   ArrowRight,
@@ -25,8 +24,8 @@ interface Step {
   detail: string;
 }
 
-const icons = [UserPlus, Smartphone, KeyRound, Fingerprint, ScrollText];
-const paths = ["/register", "/enroll/zkauth", "/login", "/enroll/zkpass", "/audit"];
+const icons = [UserPlus, ShieldCheck, Fingerprint, KeyRound];
+const paths = ["/register", "/security", "/login", "/security"];
 
 export function OnboardingPage() {
   const { t } = useI18n();
@@ -66,14 +65,6 @@ export function OnboardingPage() {
         action: t("onboarding.s4.action"),
         path: paths[3],
         detail: t("onboarding.s4.detail"),
-      },
-      {
-        title: t("onboarding.s5.title"),
-        description: t("onboarding.s5.desc"),
-        icon: icons[4],
-        action: t("onboarding.s5.action"),
-        path: paths[4],
-        detail: t("onboarding.s5.detail"),
       },
     ],
     [t],

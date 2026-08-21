@@ -220,7 +220,9 @@ export function registerAuditRoutes(router: Router): Router {
         successRate: totalEvents > 0 ? (successCount / totalEvents) * 100 : 0,
         anchoredCount,
         simulatedCount,
-        failedCount: failedAnchor,
+        // `failedCount` is the authentication outcome metric shown in the UI.
+        // Anchor failures remain part of the retry metrics below.
+        failedCount: failureCount,
         retryDueCount,
         retryScheduledCount,
         queuedCount,

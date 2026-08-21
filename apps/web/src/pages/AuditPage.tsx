@@ -58,7 +58,7 @@ export function AuditPage() {
 
       {/* Stats */}
       {stats && (
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-7">
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
           <StatCard
             label={t("audit.stat.total")}
             value={stats.totalEvents}
@@ -81,31 +81,17 @@ export function AuditPage() {
             loading={loading}
           />
           <StatCard
-            label={t("audit.stat.simulated")}
-            value={stats.simulatedCount}
+            label={t("audit.stat.failed")}
+            value={stats.failedCount}
             icon={AlertCircle}
-            tone="yellow"
+            tone="red"
             loading={loading}
           />
           <StatCard
-            label={t("audit.stat.queued")}
-            value={stats.queuedCount}
+            label={t("audit.stat.pendingRetry")}
+            value={stats.queuedCount + stats.retryDueCount + stats.retryScheduledCount}
             icon={Clock3}
             tone="yellow"
-            loading={loading}
-          />
-          <StatCard
-            label={t("audit.stat.retryDue")}
-            value={stats.retryDueCount}
-            icon={AlertCircle}
-            tone="yellow"
-            loading={loading}
-          />
-          <StatCard
-            label={t("audit.stat.retryScheduled")}
-            value={stats.retryScheduledCount}
-            icon={Clock3}
-            tone="primary"
             loading={loading}
           />
         </div>

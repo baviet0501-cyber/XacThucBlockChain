@@ -145,7 +145,7 @@ describe("Audit API", () => {
       expect(res.body.totalEvents).toBe(10);
       expect(res.body.anchoredCount).toBe(4);
       expect(res.body.simulatedCount).toBe(2);
-      expect(res.body.failedCount).toBe(1);
+      expect(res.body.failedCount).toBe(3);
       expect(res.body.retryDueCount).toBe(2);
       expect(res.body.retryScheduledCount).toBe(1);
       expect(res.body.queuedCount).toBe(3);
