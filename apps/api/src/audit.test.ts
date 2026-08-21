@@ -149,6 +149,11 @@ describe("Audit API", () => {
       expect(res.body.retryDueCount).toBe(2);
       expect(res.body.retryScheduledCount).toBe(1);
       expect(res.body.queuedCount).toBe(3);
+      const countCalls = (prisma.authEvent.count as any).mock.calls;
+      expect(countCalls[3][0].where).toMatchObject({
+        anchorStatus: "anchored",
+        outcome: "success",
+      });
     });
   });
 

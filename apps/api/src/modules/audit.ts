@@ -153,7 +153,7 @@ export function registerAuditRoutes(router: Router): Router {
             where: { ...userFilter, outcome: "failure" },
           }),
           prisma.authEvent.count({
-            where: { ...userFilter, anchorStatus: "anchored" },
+            where: { ...userFilter, anchorStatus: "anchored", outcome: "success" },
           }),
           prisma.authEvent.count({
             where: { ...userFilter, anchorStatus: "simulated" },
