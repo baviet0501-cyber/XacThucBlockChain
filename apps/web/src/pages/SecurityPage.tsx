@@ -260,7 +260,8 @@ export function SecurityPage() {
   const getEnrollRoute = (factor: FactorInfo) => factor.type === "zk_totp" ? "/enroll/zkauth" : "/enroll/zkpass";
 
   return (
-    <div className="space-y-8 animate-fade-in">
+    <div className="relative space-y-8 animate-fade-in">
+      <div className="pointer-events-none absolute -inset-x-8 -top-12 -z-10 h-64 bg-[radial-gradient(circle_at_20%_20%,rgba(99,102,241,0.10),transparent_35%),radial-gradient(circle_at_85%_15%,rgba(6,182,212,0.08),transparent_30%)]" />
       {/* Header */}
       <div>
         <h1 className="text-title text-text">{t("security.title")}</h1>
@@ -268,7 +269,7 @@ export function SecurityPage() {
       </div>
 
       {failedFactors.length > 0 && (
-        <Card>
+        <Card variant="elevated">
           <CardHeader>
             <div>
               <CardTitle>{t("security.failedFactors")}</CardTitle>
@@ -311,7 +312,7 @@ export function SecurityPage() {
       )}
 
       {upgradeFactors.length > 0 && (
-        <Card>
+        <Card variant="elevated">
           <CardHeader>
             <div>
               <CardTitle>Security upgrade required</CardTitle>
@@ -336,7 +337,7 @@ export function SecurityPage() {
       )}
 
       {/* Factors */}
-      <Card>
+      <Card variant="elevated">
         <CardHeader>
           <div>
             <CardTitle>{t("security.factors")}</CardTitle>
@@ -471,7 +472,7 @@ export function SecurityPage() {
       </Card>
 
       {/* Security Tips */}
-      <Card>
+      <Card variant="elevated">
         <CardHeader>
           <CardTitle>{t("security.tipsTitle")}</CardTitle>
         </CardHeader>

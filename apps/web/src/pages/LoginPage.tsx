@@ -319,7 +319,7 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
     const isZkPass = selectedFactor.type === "zk_passwordless";
     return (
       <AuthShell>
-        <Card padding="lg" className="animate-fade-in">
+        <Card variant="elevated" padding="lg" className="animate-fade-in">
           <button
             className="mb-5 text-sm font-medium text-text-subtle hover:text-text"
             onClick={() => {
@@ -418,7 +418,7 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
 
   return (
     <AuthShell>
-      <Card padding="lg" className="animate-fade-in">
+      <Card variant="elevated" padding="lg" className="animate-fade-in">
         <div className="mb-8">
           <h1 className="text-subtitle text-text">{t("login.welcome")}</h1>
           <p className="mt-1 text-sm text-text-muted">{t("login.subtitle")}</p>
@@ -463,9 +463,12 @@ export function LoginPage({ onLogin, services = defaultServices }: LoginPageProp
 
 function AuthShell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="relative flex min-h-screen">
+    <div className="relative flex min-h-screen overflow-hidden bg-bg">
       <BrandPanel title="Independent ZK authentication" subtitle="Choose ZKPass or zkAuth after your password is verified." />
-      <div className="flex w-full items-center justify-center bg-bg p-6 lg:w-1/2"><div className="w-full max-w-[420px]">{children}</div></div>
+      <div className="relative flex w-full items-center justify-center overflow-hidden bg-bg p-6 lg:w-1/2">
+        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_15%_20%,rgba(99,102,241,0.12),transparent_32%),radial-gradient(circle_at_85%_80%,rgba(6,182,212,0.10),transparent_30%)]" />
+        <div className="relative w-full max-w-[420px]">{children}</div>
+      </div>
       <div className="absolute right-4 top-4 z-20"><LocaleToggle /></div>
     </div>
   );

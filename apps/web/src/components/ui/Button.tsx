@@ -20,14 +20,14 @@ const base =
 
 const variants: Record<Variant, string> = {
   primary:
-    "bg-gradient-to-b from-primary-500 to-primary-600 text-white shadow-sm shadow-primary-500/20 " +
-    "hover:from-primary-600 hover:to-primary-700 hover:shadow-md hover:shadow-primary-500/25",
+    "bg-gradient-to-r from-primary-500 via-indigo-500 to-accent-purple-600 text-white shadow-md shadow-primary-500/20 " +
+    "hover:from-primary-600 hover:via-indigo-600 hover:to-accent-purple-700 hover:shadow-lg hover:shadow-primary-500/30",
   secondary:
     "bg-surface-card text-text border border-border-default shadow-xs " +
-    "hover:bg-surface-card-hover hover:border-border-strong",
+    "hover:bg-surface-card-hover hover:border-primary-400/50 dark:hover:border-primary-400/40",
   outline:
     "bg-transparent text-text border border-border-strong " +
-    "hover:bg-surface-card-hover hover:border-border-default",
+    "hover:bg-primary-500/10 hover:border-primary-400/60 dark:hover:bg-primary-400/10",
   ghost: "text-text-muted hover:bg-surface-card-hover hover:text-text",
   danger:
     "bg-gradient-to-b from-accent-red-500 to-accent-red-600 text-white shadow-sm shadow-accent-red-500/20 " +

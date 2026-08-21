@@ -61,9 +61,17 @@ export function ForgotPasswordPage({ services = defaultServices }: { services?: 
   return (
     <div className="relative flex min-h-screen">
       <BrandPanel title={t("forgot.brandTitle")} subtitle={t("forgot.brandSubtitle")} />
-      <div className="flex w-full items-center justify-center bg-bg p-6 lg:w-1/2"><Card padding="lg" className="w-full max-w-[420px] animate-fade-in">
-        <h1 className="text-subtitle text-text">{t("forgot.title")}</h1>
-        <p className="mt-1 text-sm text-text-muted">{t("forgot.lead")}</p>
+      <div className="relative flex w-full items-center justify-center overflow-hidden bg-bg p-6 lg:w-1/2"><div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_20%_20%,rgba(99,102,241,0.12),transparent_35%),radial-gradient(circle_at_80%_80%,rgba(6,182,212,0.10),transparent_30%)]" /><Card variant="elevated" padding="lg" className="relative w-full max-w-[420px] animate-fade-in">
+        <div className="mb-6 flex items-start gap-3">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary-500/10 text-primary-500 ring-1 ring-primary-400/20">
+            <KeyRound className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <div>
+            <p className="mb-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-primary-500">Account recovery</p>
+            <h1 className="text-subtitle text-text">{t("forgot.title")}</h1>
+            <p className="mt-1 text-sm text-text-muted">{t("forgot.lead")}</p>
+          </div>
+        </div>
         {completed ? (
           <div className="mt-6 space-y-4"><p className="text-sm text-accent-green-600">{t("forgot.done")}</p><Button className="w-full" onClick={() => navigate("/login")}>{t("forgot.backToSignIn")}</Button></div>
         ) : !requested ? (

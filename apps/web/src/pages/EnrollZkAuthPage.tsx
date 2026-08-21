@@ -241,7 +241,7 @@ export function EnrollZkAuthPage({ services = defaultServices }: { services?: En
         onRestart={restartEnrollment}
         onManage={() => navigate("/security")}
       >
-        <Card padding="lg">
+          <Card variant="elevated" padding="lg">
           {recoveryCodes ? (
             <div className="space-y-5">
               <h2 className="text-lg font-semibold text-text">{t("enroll.recovery.title")}</h2>

@@ -155,7 +155,7 @@ export function EnrollZkPassPage({ services = defaultServices }: { services?: En
         onRestart={restartEnrollment}
         onManage={() => navigate("/security")}
       >
-        <Card padding="lg">
+        <Card variant="elevated" padding="lg">
           <div className="space-y-4">
             <p className="text-sm text-text-muted">{t("enroll.zkpass.explain")}</p>
             <FlowProgress steps={steps} activeId={stage} failed={Boolean(error)} />

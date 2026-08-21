@@ -14,11 +14,11 @@ export interface CardProps {
 }
 
 const variants: Record<Variant, string> = {
-  default: "bg-surface-card border border-border-default shadow-sm",
+  default: "bg-surface-card border border-border-default shadow-sm dark:shadow-black/20",
   elevated:
-    "bg-surface-card border border-border-default shadow-lg",
-  outlined: "bg-surface-card border-2 border-border-strong shadow-xs",
-  glass: "glass border border-border-strong shadow-md",
+    "bg-surface-card border border-border-default shadow-xl shadow-slate-950/10 dark:shadow-black/40",
+  outlined: "bg-surface-card border-2 border-border-strong shadow-xs dark:border-white/15",
+  glass: "glass border border-border-strong shadow-lg shadow-primary-950/10 dark:shadow-black/30",
 };
 
 const paddings: Record<Padding, string> = {

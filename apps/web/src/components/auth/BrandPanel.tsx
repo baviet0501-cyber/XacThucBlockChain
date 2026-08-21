@@ -32,7 +32,7 @@ export function BrandPanel({
   ];
 
   return (
-    <div className="relative hidden w-1/2 flex-col justify-between overflow-hidden bg-gradient-to-br from-primary-800 via-primary-900 to-surface-950 p-12 text-white lg:flex">
+    <div className="relative hidden w-1/2 flex-col justify-between overflow-hidden bg-gradient-to-br from-slate-950 via-primary-950 to-indigo-950 p-12 text-white lg:flex">
       {/* Animated gradient background */}
       <div
         className="absolute inset-0 opacity-60 animate-gradient-shift"

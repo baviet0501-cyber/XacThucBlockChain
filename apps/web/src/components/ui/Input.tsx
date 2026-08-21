@@ -41,8 +41,8 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
             className={cn(
               "w-full h-11 rounded-lg border bg-input-bg text-sm text-text transition-all duration-200",
               "placeholder:text-text-subtle disabled:cursor-not-allowed disabled:opacity-60",
-              "focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent",
-              "shadow-xs",
+              "focus:outline-none focus:ring-2 focus:ring-primary-400/60 focus:border-primary-400/60",
+              "focus:shadow-[0_0_0_3px_rgba(99,102,241,0.12)] shadow-xs",
               Icon ? "pl-9" : "px-3.5",
               trailingIcon ? "pr-10" : Icon ? "pr-3.5" : "",
               error
