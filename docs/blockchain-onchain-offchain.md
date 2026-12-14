@@ -1,99 +1,98 @@
-# Ranh gioi on-chain/off-chain cua ZK factors doc lap
+# Ranh giới on-chain / off-chain của các ZK factor độc lập
 
-Tai lieu nay mo ta ranh gioi hien tai cua he thong. Tai khoan bat dau bang email/password; MetaMask chi duoc dung de rang buoc cac ZK factor tu nguyen voi registry on-chain.
+Tài liệu này mô tả ranh giới hiện tại của hệ thống. Tài khoản bắt đầu bằng email/password; MetaMask chỉ được dùng để ràng buộc các ZK factor tùy chọn với registry on-chain.
 
-## Luong xac thuc
+## Luồng xác thực
 
 ```text
 email/password registration
   -> password login
-     -> no active ZK factor: application session (1/1)
-     -> active ZK factor(s): choose ZKPass OR zkAuth
+     -> không có ZK factor active: application session (1/1)
+     -> có ZK factor active: chọn ZKPass HOẶC zkAuth
         -> login SIWE + MetaMask eth_decrypt
-        -> one factor-specific Groth16 proof
+        -> một Groth16 proof theo factor đã chọn
         -> application session
 ```
 
-Dang ky khong yeu cau MetaMask, wallet, hay ZK factor. Neu tai khoan co factor ZK dang active, password dung tao ra factor picker va challenge ngan han. Nguoi dung chon dung mot factor ZKPass hoac zkAuth; khong co flow ZKPass roi zkAuth, va khong co yeu cau cung hoan thanh ca hai proof.
+Đăng ký không yêu cầu MetaMask, ví, hay ZK factor. Nếu tài khoản có factor ZK đang active, password đúng tạo ra màn hình chọn factor và challenge ngắn hạn. Người dùng chọn đúng một factor ZKPass hoặc zkAuth; không có luồng ZKPass rồi mới tới zkAuth, và không yêu cầu hoàn thành đồng thời cả hai proof.
 
-## Rang buoc MetaMask
+## Ràng buộc MetaMask
 
-Enroll, revoke, va moi lan dung ZK factor deu co SIWE wallet proof mot lan, duoc rang buoc voi user, dia chi, IP/User-Agent, muc dich (`enroll`, `revoke`, hoac `login`), MFA challenge, va TTL.
+Enroll, revoke, xoay epoch (khi cần) và mỗi lần dùng ZK factor đều có SIWE wallet proof một lần, được ràng buộc với user, địa chỉ ví, IP/User-Agent, mục đích (`enroll`, `revoke`, `rotate`, hoặc `login`), MFA challenge và TTL.
 
-- Factor dau tien tao `WalletBinding` cho mot dia chi MetaMask duy nhat cua tai khoan.
-- Factor thu hai phai dung cung dia chi da bind; mot dia chi khac bi tu choi.
-- Revoke kiem tra lai cung binding va chi thu hoi factor duoc chon. Revoke ZKPass va revoke zkAuth la doc lap.
-- Khong co wallet recovery, rebind, recovery setup token, hay route recovery. Mat wallet da bind khong the duoc thay the bang flow nay.
+- Factor đầu tiên tạo `WalletBinding` cho một địa chỉ MetaMask duy nhất của tài khoản.
+- Factor thứ hai phải dùng cùng địa chỉ đã bind; địa chỉ khác bị từ chối.
+- Revoke kiểm tra lại cùng binding và chỉ thu hồi factor được chọn. Revoke ZKPass và revoke zkAuth là độc lập.
+- Không hỗ trợ luồng rebind ví trực tiếp giữ nguyên factor cũ (`POST /v1/auth/recovery/start` và `/rebind` trả `404`). Khi mất ví đã bind, người dùng dùng recovery code một lần qua `POST /v1/auth/recovery/reset-factors` để thu hồi toàn bộ ZK factor và `WalletBinding` mà không cấp session, sau đó đăng nhập lại bằng password và enroll ví mới.
 
-## Du lieu on-chain
+## Dữ liệu on-chain
 
 ### CommitmentRegistry (ZKPass)
 
-- Luu commitment theo `(wallet, commitment)`.
-- `register` luu record duoi `msg.sender`; contract khong biet den `WalletBinding` cua API va khong the tu kiem tra binding do.
-- API chi chap nhan enroll/revoke sau khi kiem tra SIWE wallet proof khop `WalletBinding`; day la policy cua ung dung, khong phai quyen han duoc contract enforce.
-- `revoke` cho phep wallet cua record hoac contract owner thu hoi commitment cua bat ky wallet. Owner la quyen quan tri on-chain, khong phai recovery/rebind flow.
-- Event chi chua wallet va public commitment/UID hash; khong chua email plaintext, passphrase, hay ZK secret.
+- Lưu commitment theo `(wallet, commitment)`.
+- `register` lưu bản ghi dưới `msg.sender`; contract không biết đến `WalletBinding` của API và không tự kiểm tra binding đó.
+- API chỉ chấp nhận enroll/revoke sau khi kiểm tra SIWE wallet proof khớp `WalletBinding`; đây là policy ở tầng ứng dụng, không phải quyền hạn do contract enforce.
+- `revoke` cho phép ví của bản ghi hoặc contract owner thu hồi commitment của bất kỳ ví nào. Owner là quyền quản trị on-chain (đồng thời được API dùng best-effort khi reset factor bằng recovery code), không phải luồng rebind ví.
+- Event chỉ chứa địa chỉ ví và public commitment/UID hash; không chứa email plaintext, passphrase, hay ZK secret.
 
 ### MerkleRootRegistry (zkAuth)
 
-- Luu root theo `(wallet, root)`.
-- Registry giu **root neo cua factor** — root epoch 0, ghi dung mot lan bang `setRoot` luc enroll (`zkAuthAnchorRoot`). Xoay epoch khong bao gio ghi vao day; root cua cac epoch sau chi ton tai trong database cua API va duoc continuity proof bao dam.
-- `setRoot` luu root duoi `msg.sender`; tuong tu `CommitmentRegistry`, registry khong co thong tin `WalletBinding` cua API.
-- API enforce SIWE proof va `WalletBinding` cho enroll/revoke, nhung `revokeRoot` cho phep wallet cua record hoac contract owner thu hoi root cua bat ky wallet.
-- Khong luu TOTP generator secret, ma TOTP, leaf, tree, hay proof witness.
+- Lưu root theo `(wallet, root)`.
+- Registry giữ **root neo của factor** — root epoch 0, ghi đúng một lần bằng `setRoot` lúc enroll (`zkAuthAnchorRoot`). Xoay epoch không ghi thêm lên chain; root của các epoch sau chỉ tồn tại trong database của API và được bảo đảm bằng continuity proof.
+- `setRoot` lưu root dưới `msg.sender`; tương tự `CommitmentRegistry`, registry không có thông tin `WalletBinding` của API.
+- API enforce SIWE proof và `WalletBinding` cho enroll/revoke, còn `revokeRoot` trên contract cho phép ví của bản ghi hoặc contract owner thu hồi root của bất kỳ ví nào.
+- Không lưu TOTP secret, mã TOTP, leaf, tree, hay proof witness.
 
 ### AuthAuditTrail
 
-- Neo event hash va public metadata cho audit.
-- Khong phai noi verify toan bo Groth16 proof va khong thay the factor registry.
-- Ba duong cung goi anchor: send fire-and-forget luc tao event, interval worker, va route reconcile cua admin. API lease row truoc khi gui transaction bang mot CAS `updateMany` day `nextAnchorAttemptAt` len 5 phut, nen reconcile khong nhat lai row dang cho receipt. Lease o database, khong o process, nen no chan ca truong hop nhieu instance. Revert "already anchored" cua contract con lai la lop cuoi, va no chi bat sau khi gas da tieu.
+- Neo event hash và metadata công khai cho kiểm toán (audit).
+- Không phải nơi verify toàn bộ Groth16 proof và không thay thế factor registry.
+- Ba đường cùng gọi anchor: gửi fire-and-forget lúc tạo event, interval worker, và route reconcile của admin. API lease row trước khi gửi transaction bằng một CAS `updateMany` đẩy `nextAnchorAttemptAt` lên 5 phút, nên reconcile không nhặt lại row đang chờ receipt. Lease nằm ở database (không ở process), nên chặn được cả trường hợp nhiều instance. Revert `"already anchored"` của contract còn lại là lớp bảo vệ cuối cùng.
 
-## Du lieu API va browser
+## Dữ liệu API và trình duyệt
 
-| Noi luu tru | Du lieu va trach nhiem |
+| Nơi lưu trữ | Dữ liệu và trách nhiệm |
 | --- | --- |
-| API/database | Password credential hash, session, `WalletBinding`, public commitment/root, root epoch hien tai + previous-root grace cua zkAuth, factor lifecycle, ciphertext rieng cua tung factor, receipt/transaction metadata, reset-OTP hash, va audit event. |
-| On-chain | Wallet-scoped ZKPass commitment hoac zkAuth anchor root (root luc enroll), va audit anchor cong khai. |
-| Browser/MetaMask | MetaMask private key, ZKPass UID/secret da giai ma, zkAuth tree/TOTP material da giai ma, plaintext witness, va du lieu proving tam thoi. |
+| API / Database | Password hash, session, `WalletBinding`, public commitment/root, root epoch hiện tại + cửa sổ grace của root cũ (zkAuth), factor lifecycle, ciphertext envelope riêng của từng factor, receipt/transaction metadata, reset-OTP hash, recovery-code hash, và audit event. |
+| On-chain | Wallet-scoped ZKPass commitment hoặc zkAuth anchor root (root lúc enroll), và audit anchor công khai. |
+| Browser / MetaMask | MetaMask private key, ZKPass UID/secret đã giải mã, zkAuth tree/TOTP material đã giải mã, plaintext witness, và dữ liệu proving tạm thời. |
 
-ZKPass UID duoc API sinh ngau nhien, con ZK secret duoc browser sinh bang CSPRNG. ZKPass payload va zkAuth tree payload duoc ma hoa rieng cho public encryption key cua MetaMask; API chi luu ciphertext. Khi login, SIWE xac nhan dung wallet binding, sau do `eth_decrypt` mo dung payload trong bo nho de tao proof. Khong co passphrase fallback va khong luu plaintext tree trong `localStorage`.
+ZKPass UID do API sinh ngẫu nhiên, còn ZK secret do browser sinh bằng CSPRNG. ZKPass payload và zkAuth tree payload được mã hóa riêng cho public encryption key của MetaMask (`x25519-xsalsa20-poly1305`); API chỉ lưu ciphertext. Khi đăng nhập, SIWE xác nhận đúng wallet binding, sau đó `eth_decrypt` mở đúng payload trong bộ nhớ để tạo proof. Không có passphrase fallback và không lưu plaintext tree trong `localStorage`.
 
-## Enroll va revoke factor
+## Enroll và revoke factor
 
-`GET /v1/factors/enrollment/metadata` la endpoint da xac thuc va chi tra public enrollment metadata: `chainId`, co can client transaction hay khong, va trong strict mode la dia chi registry phu hop.
+`GET /v1/factors/enrollment/metadata` là endpoint đã xác thực và chỉ trả public enrollment metadata: `chainId`, có cần client transaction hay không, và trong strict mode là địa chỉ registry tương ứng.
 
-Trong strict mode, browser thuc hien dung mot flow theo factor:
+Trong strict mode, browser thực hiện đúng một luồng theo factor:
 
-1. Lay authenticated public enrollment metadata.
-2. Lay MetaMask enrollment proof cho dia chi bind (hoac tao binding o factor dau tien).
-3. Gui mot giao dich registry cho factor duoc chon: `register` commitment cho ZKPass hoac `setRoot` cho zkAuth.
-4. Cho receipt thanh cong trong browser, gui transaction hash cung request enroll; API kiem tra receipt, sender, registry dich, va state on-chain truoc khi xac nhan factor. zkAuth sau do can proof xac nhan rieng.
+1. Lấy authenticated public enrollment metadata.
+2. Lấy MetaMask enrollment proof cho địa chỉ đã bind (hoặc tạo binding ở factor đầu tiên).
+3. Gửi một giao dịch registry cho factor được chọn: `register` commitment cho ZKPass hoặc `setRoot` cho zkAuth.
+4. Chờ receipt thành công trong browser, gửi transaction hash cùng request enroll; API kiểm tra receipt, sender, registry đích, calldata và trạng thái on-chain trước khi kích hoạt factor. zkAuth sau đó cần proof xác nhận riêng.
 
-Browser khong goi blockchain-status de quyet dinh enrollment. Metadata public da xac thuc va receipt cua giao dich registry tuong ung la dau vao cua flow nay.
+Browser không gọi endpoint `blockchain/status` để quyết định enrollment. Metadata công khai đã xác thực và receipt của giao dịch registry tương ứng là đầu vào chính thức của luồng này.
 
-## Password reset
+## Password reset và Recovery code
 
-Password reset thay the wallet recovery. Request reset khong tiet lo email co ton tai hay khong. Voi tai khoan ton tai, API luu hash cua OTP mot lan co han va confirm hop le se doi password, revoke session dang active, nhung khong thay doi hay bypass ZK factor.
+- **Password reset:** Request reset không tiết lộ email có tồn tại hay không. Với tài khoản tồn tại, API lưu hash của OTP một lần có hạn; confirm hợp lệ sẽ đổi password và thu hồi mọi session đang active, nhưng không thay đổi hay bypass ZK factor. Response luôn là `{ status: "accepted" }` và UI không hiển thị OTP. API terminal chỉ log development OTP kèm email đã che khi chạy qua `npm run dev`; `npm start` và production không log.
+- **Recovery code (cứu tài khoản khóa MFA / mất ví):** Khi enroll ZKPass hoặc zkAuth, hệ thống cấp 8 recovery code một lần (có thể tạo lại khi đã đăng nhập qua `POST /v1/factors/recovery-codes/regenerate`). Khi mất ví hoặc không giải mã được envelope, người dùng dùng 1 recovery code cùng MFA challenge đang chờ qua `POST /v1/auth/recovery/reset-factors` để thu hồi toàn bộ ZK factor, xóa envelope, gỡ `WalletBinding`, thu hồi session và best-effort revoke state on-chain. Endpoint cố tình **không cấp session** nên không phải đường tắt vượt qua MFA.
 
-Response request reset luon la `{ status: "accepted" }` va UI khong bao gio hien OTP. Voi tai khoan ton tai, API terminal chi log development OTP kem email da mask khi API chay qua `npm run dev`; `npm start`, npm lifecycle khong dat hoac khong phai development, tai khoan khong ton tai, va production deu khong log. Sau nay Supabase hoac email provider se phu trach delivery va provider-side delivery/storage boundary.
+## Giới hạn bảo mật
 
-## Gioi han bao mat
+- MetaMask và browser là ranh giới cho private key và plaintext ZK payload. API nhận ciphertext nhưng không nhận secret/tree đã giải mã.
+- `eth_getEncryptionPublicKey` và `eth_decrypt` là RPC MetaMask đã deprecated; prototype fail closed nếu ví không hỗ trợ.
+- Groth16 được verify ở API; registry on-chain quản lý quyền sở hữu commitment/root công khai, không phải verifier trustless của toàn bộ proof.
+- Browser proving tải WASM/zkey lớn và tốn CPU/RAM; cần benchmark trên thiết bị mục tiêu.
+- Mất ví đã bind không thể giải mã envelope cũ. Đường ra duy nhất là `POST /v1/auth/recovery/reset-factors`: recovery code thu hồi mọi ZK factor và `WalletBinding`, sau đó user đăng nhập lại bằng password và enroll ví mới.
+- Challenge và wallet proof được bind vào cặp `(IP, User-Agent)` qua SHA-256. Cả hai giá trị đều do client gửi và có thể bị giả mạo nếu attacker ở cùng vị trí mạng, nên ràng buộc này chỉ chặn replay từ một client **khác**. Mọi module dùng chung một helper (`apps/api/src/request-context.ts`) với placeholder `"unknown"`.
+- API không gọi `app.set("trust proxy")`. Đặt sau reverse proxy thì `req.ip` là địa chỉ của proxy, nên rate-limit bucket và context hash gom về một giá trị cho mỗi proxy. **Cố ý không sửa mặc định:** bật trust proxy sai số hop khiến client tự giả mạo `X-Forwarded-For` để vừa né rate limit vừa đầu độc context binding; giá trị đúng phụ thuộc từng cấu hình triển khai cụ thể.
+- `NODE_ENV=production` mà thiếu `REDIS_URL` vẫn chạy tiếp bằng store in-memory thay vì fail closed. **Cố ý giữ cho bản demo đơn instance:** rate limit, wallet challenge và state single-use của proof/nonce khi đó chỉ tồn tại trong từng process — nhiều instance sẽ không chia sẻ và restart sẽ mất.
+- Access token và refresh token đã tách key: khi không đặt `REFRESH_JWT_SECRET`, API tự derive `sha256(JWT_SECRET + ":refresh")` thay vì dùng lại `JWT_SECRET`.
 
-- MetaMask va browser la ranh gioi cho private key va plaintext ZK payload. API nhan ciphertext nhung khong nhan secret/tree da giai ma.
-- `eth_getEncryptionPublicKey` va `eth_decrypt` la RPC MetaMask da deprecated; prototype fail closed neu wallet khong ho tro.
-- Groth16 duoc verify o API; registry on-chain quan ly ownership cua commitment/root cong khai, khong la verifier trustless cua toan bo proof.
-- Browser proving tai WASM/zkey lon va ton CPU/RAM; can benchmark tren thiet bi muc tieu.
-- Mat wallet da bind khong the giai ma envelope cu. Duong ra duy nhat la `/auth/recovery/reset-factors`: recovery code revoke moi ZK factor va chinh `WalletBinding`, roi user enroll lai bang wallet moi. Endpoint nay khong mint session, nen no khong phai duong tat qua MFA.
-- Challenge va wallet proof duoc bind vao cap (IP, User-Agent) qua sha256. Ca hai gia tri deu do client gui va deu forge duoc boi ke o cung duong mang, nen rang buoc nay chi chan replay tu mot client **khac**, khong chan attacker o cung vi tri mang. Moi module dung chung mot helper (`apps/api/src/request-context.ts`) va cung mot placeholder `"unknown"`; truoc day `wallet-challenges.ts` hash chuoi rong nen client khong gui User-Agent bi 403 vinh vien.
-- API khong goi `app.set("trust proxy")`. Dat sau reverse proxy thi `req.ip` la dia chi cua proxy, nen rate-limit bucket va context hash gom ve mot gia tri cho moi proxy. **Co y khong sua**: bat trust proxy ma sai so hop khien client tu forge `X-Forwarded-For` de vua ne rate limit vua dau doc context binding, va gia tri dung phu thuoc tung deployment.
-- `NODE_ENV=production` ma thieu `REDIS_URL` van chay tiep bang store in-memory thay vi fail closed. **Co y khong sua**: rate limit, wallet challenge, va state single-use cua proof/nonce khi do chi ton tai trong tung process — nhieu instance khong chia se, restart la mat.
-- Access token va refresh token da tach key: khi khong dat `REFRESH_JWT_SECRET`, API derive `sha256(JWT_SECRET + ":refresh")` thay vi dung lai `JWT_SECRET`. Deploy lan dau se lam moi refresh token cu het hieu luc — cac session do phai dang nhap lai mot lan.
+## Checklist triển khai strict mode
 
-## Strict deployment checklist
-
-1. Deploy `CommitmentRegistry`, `MerkleRootRegistry`, va audit contract tren network cau hinh.
-2. Dat public contract addresses, RPC, va strict-mode environment trong file `.env` bi git-ignore; khong commit private key.
-3. Tao va dang nhap tai khoan chi bang password.
-4. Enroll tung ZK factor tuy chon voi dia chi MetaMask da bind, xac nhan dung registry transaction va receipt cua factor do.
-5. Kiem thu password-only login, factor picker, one-factor ZKPass login, one-factor zkAuth login, va revoke doc lap tung factor.
+1. Deploy `CommitmentRegistry`, `MerkleRootRegistry`, và `AuthAuditTrail` trên mạng cấu hình (zkSync Era Sepolia, chainId `300`).
+2. Đặt địa chỉ contract công khai, `RPC_URL`, `PRIVATE_KEY`, `BLOCKCHAIN_MODE=strict`, `ZKPASS_PROOF_MODE=real` trong `apps/api/.env` (được git-ignore); không commit private key.
+3. Tạo và đăng nhập tài khoản chỉ bằng password.
+4. Enroll từng ZK factor tùy chọn với địa chỉ MetaMask đã bind, xác nhận đúng registry transaction và receipt của factor đó, đồng thời lưu lại 8 recovery code.
+5. Kiểm thử password-only login, factor picker, one-factor ZKPass login, one-factor zkAuth login, revoke độc lập từng factor, và luồng `POST /v1/auth/recovery/reset-factors`.

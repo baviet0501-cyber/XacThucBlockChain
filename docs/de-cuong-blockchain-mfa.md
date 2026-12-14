@@ -11,7 +11,7 @@ Mục tiêu cụ thể:
 - Factor đầu tiên tạo `WalletBinding`; factor thứ hai và mọi revoke phải chứng minh cùng địa chỉ MetaMask đã bind.
 - ZKPass dùng UID opaque do API sinh và secret ngẫu nhiên do browser sinh. ZKPass payload và zkAuth tree được mã hóa riêng bằng MetaMask; API chỉ lưu ciphertext.
 - Strict mode dùng metadata enroll công khai đã xác thực, một giao dịch registry theo factor, và receipt trước khi API xác nhận state.
-- Password reset dùng OTP một lần; không còn wallet recovery, recovery code, hay rebind route.
+- Password reset dùng OTP một lần; recovery khi mất ví/khóa MFA dùng 8 recovery code một lần qua `POST /v1/auth/recovery/reset-factors` (revoke mọi ZK factor và `WalletBinding`, không tạo session); các route rebind cũ `/start` và `/rebind` trả `404`.
 - Có kiểm thử tự động, manual MetaMask/testnet, reconciliation, và tài liệu threat model trung thực.
 
 Phạm vi v1 không gồm WalletConnect, hardware wallet, MetaMask Snap, social recovery, hoặc Groth16 verifier on-chain.
@@ -64,11 +64,10 @@ authenticated user
 - `CommitmentRegistry.revoke` và `MerkleRootRegistry.revokeRoot` cho phép wallet của record hoặc contract owner revoke một record của bất kỳ wallet nào. Owner authority là quyền quản trị on-chain, không phải recovery/rebind.
 - `AuthAuditTrail` neo public audit hash; không thay thế Groth16 verification ở API.
 
-### 3.4. Password reset
+### 3.4. Password reset và Recovery code
 
-`POST /v1/auth/password-reset/request` không tiết lộ email có tồn tại hay không. Với account tồn tại, API tạo OTP hash một lần có hạn; confirm hợp lệ đổi password và revoke session đang active nhưng không thay đổi factor hoặc wallet binding.
-
-Response luôn là `{ status: "accepted" }` và UI không hiển thị OTP. Với account tồn tại, API terminal chỉ log development OTP kèm email đã mask khi API chạy qua `npm run dev`; `npm start`, npm lifecycle không đặt hoặc không phải development, account không tồn tại, và production đều không log. Sau này Supabase hoặc email provider sẽ phụ trách delivery và provider-side delivery/storage boundary. `POST /v1/auth/recovery/start` và `POST /v1/auth/recovery/rebind` bị loại bỏ và trả `404`.
+- **Password reset:** `POST /v1/auth/password-reset/request` không tiết lộ email có tồn tại hay không. Với account tồn tại, API tạo OTP hash một lần có hạn; confirm hợp lệ đổi password và revoke session đang active nhưng không thay đổi factor hoặc wallet binding. Response luôn là `{ status: "accepted" }` và UI không hiển thị OTP. Với account tồn tại, API terminal chỉ log development OTP kèm email đã mask khi API chạy qua `npm run dev`; `npm start`, npm lifecycle không đặt hoặc không phải development, account không tồn tại, và production đều không log. Sau này Supabase hoặc email provider sẽ phụ trách delivery và provider-side delivery/storage boundary.
+- **Recovery khi mất ví / khóa MFA:** Mỗi tài khoản enroll ZKPass hoặc zkAuth được cấp 8 recovery code một lần (có thể tạo lại khi đã đăng nhập qua `POST /v1/factors/recovery-codes/regenerate`). Khi mất ví MetaMask hoặc không thể giải mã envelope, người dùng nhập recovery code kèm MFA challenge đang chờ qua `POST /v1/auth/recovery/reset-factors` để thu hồi toàn bộ ZK factor, xóa ciphertext envelope, gỡ `WalletBinding`, thu hồi session đang mở và best-effort revoke state on-chain. Endpoint cố tình **không cấp session** để recovery code không trở thành đường tắt vượt qua MFA; người dùng đăng nhập lại bằng password và enroll ví mới. Các route rebind cũ `POST /v1/auth/recovery/start` và `POST /v1/auth/recovery/rebind` trả `404`.
 
 ## 4. Triển khai
 
@@ -89,7 +88,7 @@ Response luôn là `{ status: "accepted" }` và UI không hiển thị OTP. Vớ
 - Decrypted ZKPass secret và zkAuth tree không xuất hiện trong request API; ciphertext envelope được phép xuất hiện.
 - ZKPass/zkAuth strict enrollment kiểm tra registry transaction và receipt riêng theo factor.
 - Revoke độc lập từng factor; owner authority của registry được kiểm thử ở contract layer.
-- Password reset OTP một lần, giới hạn attempt, không enumeration, revoke session, và recovery/rebind routes trả `404`.
+- Password reset OTP một lần, giới hạn attempt, không enumeration, revoke session; recovery code teardown qua `POST /v1/auth/recovery/reset-factors` (single-use, giới hạn attempt, không cấp session) và legacy `/start`, `/rebind` trả `404`.
 
 ### 5.2. Manual MetaMask/browser
 

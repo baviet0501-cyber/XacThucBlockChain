@@ -22,7 +22,7 @@ ZKPass enrollment has no UID or passphrase input. The API creates an opaque UUID
 
 The encryption boundary is MetaMask-specific and uses the deprecated `eth_getEncryptionPublicKey` and `eth_decrypt` RPC methods. Unsupported wallets fail closed; the application never falls back to a passphrase or plaintext browser storage.
 
-See [`docs/zkauth-architecture.md`](docs/zkauth-architecture.md) for the detailed zkAuth data flow. Each Merkle tree still covers 256 codes (~128 minutes), but wallet-encrypted epoch rotation now lets the same Authenticator continue without rescanning its QR. Rotation can run proactively from Security or during login after expiry; the previous root receives a short grace period and is then revoked by the bound wallet.
+See [`docs/zkauth-architecture.md`](docs/zkauth-architecture.md) for the detailed zkAuth data flow. Each Merkle tree covers 256 codes (~128 minutes), and wallet-encrypted epoch rotation lets the same Authenticator continue without rescanning its QR. Rotation runs proactively from Security or during login after expiry as an API + ZK continuity-proof operation (no gas, no per-epoch on-chain transaction): the blockchain anchors only the initial enrollment root (`zkAuthAnchorRoot`) as the factor identity, while the previous epoch root receives a short database-level grace window.
 
 ## Strict blockchain enrollment
 
@@ -34,18 +34,31 @@ In strict mode, the browser uses this factor-specific workflow:
 
 The enrollment UI uses authenticated public enrollment metadata and the relevant registry receipt. It does not use the operational blockchain-status endpoint as an enrollment authority.
 
-## Password reset and removed wallet recovery
+## Password reset and account recovery
 
-Lost-wallet recovery and wallet rebind are removed. `POST /v1/auth/recovery/start` and `POST /v1/auth/recovery/rebind` return `404`; an account cannot replace its bound wallet through this application flow.
+Legacy wallet-rebind routes (`POST /v1/auth/recovery/start` and `POST /v1/auth/recovery/rebind`) are removed and return `404`; an account cannot silently swap its bound wallet while keeping existing factors.
 
-Use the password reset endpoints instead:
+Two explicit, separated flows handle password loss and locked-out MFA factors:
 
 | Endpoint | Purpose |
 | --- | --- |
 | `POST /v1/auth/password-reset/request` | Accepts an email without revealing whether the account exists and creates a one-time reset OTP for an existing account. |
 | `POST /v1/auth/password-reset/confirm` | Consumes a valid OTP, changes the password, and revokes active sessions. It does not enroll, remove, or bypass ZK factors. |
+| `POST /v1/auth/recovery/reset-factors` | Redeems a single-use recovery code against a pending password-login MFA challenge to revoke all ZK factors, delete encrypted envelopes, unbind the wallet, revoke active sessions, and best-effort revoke on-chain state. Deliberately mints **no session** — the user then signs in with password only and re-enrolls with a new wallet. |
+| `POST /v1/factors/recovery-codes/regenerate` | Authenticated endpoint to regenerate the 8 one-time recovery codes for an account with an active ZK factor. |
 
-The request response is always `{ status: "accepted" }`, and the UI never displays the OTP. For a known account, the API terminal logs a development OTP with a masked email only when the API runs through `npm run dev`; `npm start`, an unset or non-development npm lifecycle, an unknown account, and production do not log it. A future Supabase or email provider integration owns OTP delivery and its provider-side delivery/storage boundary.
+For password reset, the request response is always `{ status: "accepted" }`, and the UI never displays the OTP. For a known account, the API terminal logs a development OTP with a masked email only when the API runs through `npm run dev`; `npm start`, an unset or non-development npm lifecycle, an unknown account, and production do not log it. A future Supabase or email provider integration owns OTP delivery and its provider-side delivery/storage boundary.
+
+## Documentation & Deployments
+
+- [Đề cương hệ thống (VI)](docs/de-cuong-blockchain-mfa.md)
+- [Ranh giới on-chain / off-chain (VI)](docs/blockchain-onchain-offchain.md)
+- [Kiến trúc zkAuth & xoay epoch (VI)](docs/zkauth-architecture.md)
+- [Kịch bản demo & kiểm thử](docs/demo-script-blockchain-mfa.md)
+- Deployed zkSync Era Sepolia contracts (Chain ID `300`): [`apps/contracts/deployments/zkSyncTestnet.json`](apps/contracts/deployments/zkSyncTestnet.json)
+  - `AuthAuditTrail`: `0xd1eedfbcF376818a9bdaf9a9B7ad157a8C69E749`
+  - `CommitmentRegistry`: `0x220A5D0ca2E6631b3537f15aAf908D44e7243908`
+  - `MerkleRootRegistry`: `0xAFB3924101313f26499735bAA6F87d3314D2D66F`
 
 ## Workspace
 
